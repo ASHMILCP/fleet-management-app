@@ -8,11 +8,13 @@ import {
   LoginAuditItem,
   VehicleOdometerLog,
   OdometerReportRow,
+  FuelLog,
+  Vehicle,
   Profile,
   Company,
   ReportFilterCriteria,
 } from '@/types';
-import { getTodayDateIST, formatDateIST, formatDateTimeIST, formatCurrencyINR } from '@/lib/timezone';
+import { getTodayDateIST, formatDateIST, formatTimeIST, formatDateTimeIST, formatCurrencyINR } from '@/lib/timezone';
 import {
   exportToExcel,
   exportWorkingHoursToExcel,
@@ -74,6 +76,7 @@ import {
 export default function AdminReportsPage() {
   const [drivers, setDrivers] = useState<Profile[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [displayMode, setDisplayMode] = useState<'auto' | 'cards' | 'table'>('auto');
 
@@ -88,6 +91,8 @@ export default function AdminReportsPage() {
   const [selectedDriverId, setSelectedDriverId] = useState<string>('ALL');
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>('ALL');
   const [selectedDutyType, setSelectedDutyType] = useState<'ALL' | 'NAVY' | 'UBER'>('ALL');
+  const [selectedFuelType, setSelectedFuelType] = useState<'ALL' | 'CNG' | 'PETROL'>('ALL');
+  const [selectedVehicleId, setSelectedVehicleId] = useState<string>('ALL');
 
   // Password visibility map for driver credentials inspection
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
@@ -102,7 +107,8 @@ export default function AdminReportsPage() {
   // Report datasets
   const [reportItems, setReportItems] = useState<DetailedReportItem[]>([]);
   const [workingHoursItems, setWorkingHoursItems] = useState<DutySessionReportItem[]>([]);
-  const [odometerRows, setOdometerRows] = useState<OdometerReportRow[]>([]);
+  const [rawOdometerLogs, setRawOdometerLogs] = useState<VehicleOdometerLog[]>([]);
+  const [rawFuelLogs, setRawFuelLogs] = useState<FuelLog[]>([]);
   const [loginAuditItems, setLoginAuditItems] = useState<LoginAuditItem[]>([]);
 
   // Selected driver object if specific driver is selected
@@ -140,51 +146,11 @@ export default function AdminReportsPage() {
       ]);
 
       const currentVehicles = FleetStore.getVehicles();
-      const vehicleMap = new Map(currentVehicles.map((v) => [v.id, v]));
-      const driverMap = new Map(currentDrivers.map((d) => [d.id, d]));
-
-      const filteredOdo: OdometerReportRow[] = allOdoLogs
-        .filter((o) => {
-          if (filterCriteria.startDate && o.log_date < filterCriteria.startDate) return false;
-          if (filterCriteria.endDate && o.log_date > filterCriteria.endDate) return false;
-          if (filterCriteria.driverId !== 'ALL' && o.driver_id !== filterCriteria.driverId) return false;
-          return true;
-        })
-        .sort((a, b) => (b.log_date > a.log_date ? 1 : b.log_date < a.log_date ? -1 : 0))
-        .map((o) => {
-          const v = vehicleMap.get(o.vehicle_id);
-          const drv = o.driver_id ? driverMap.get(o.driver_id) : undefined;
-          const fuelAmt = allFuelLogs
-            .filter(
-              (f) =>
-                f.log_date === o.log_date &&
-                ((o.vehicle_id && f.vehicle_id === o.vehicle_id) || (o.driver_id && f.driver_id === o.driver_id))
-            )
-            .reduce((sum, f) => sum + Number(f.amount || 0), 0);
-          const costPerKm = o.daily_km > 0 && fuelAmt > 0 ? parseFloat((fuelAmt / o.daily_km).toFixed(2)) : 0;
-
-          return {
-            id: o.id,
-            log_date: o.log_date,
-            vehicle_id: o.vehicle_id,
-            vehicle_reg: v?.registration_number || 'Unassigned',
-            vehicle_model: v?.model,
-            driver_id: o.driver_id,
-            driver_name: drv?.full_name || 'Driver',
-            opening_odometer: o.opening_odometer ?? null,
-            closing_odometer: Number(o.closing_odometer || 0),
-            daily_km: Number(o.daily_km || 0),
-            fuel_amount: parseFloat(fuelAmt.toFixed(2)),
-            fuel_cost_per_km: costPerKm,
-            source: o.source,
-            notes: o.notes,
-            raw: o,
-          };
-        });
-
+      setVehicles(currentVehicles);
       setReportItems(tripData);
       setWorkingHoursItems(hoursData);
-      setOdometerRows(filteredOdo);
+      setRawOdometerLogs(allOdoLogs);
+      setRawFuelLogs(allFuelLogs);
       setLoginAuditItems(loginsData);
     } catch (err) {
       console.error('Error refreshing report data:', err);
@@ -353,6 +319,8 @@ export default function AdminReportsPage() {
     setSelectedDriverId('ALL');
     setSelectedCompanyId('ALL');
     setSelectedDutyType('ALL');
+    setSelectedFuelType('ALL');
+    setSelectedVehicleId('ALL');
   };
 
   const togglePasswordVisibility = (driverId: string) => {
@@ -362,16 +330,129 @@ export default function AdminReportsPage() {
     }));
   };
 
+  // Fuel breakdown across date/driver/vehicle filter (always available as CNG vs Petrol split)
+  const periodFuelLogsAllTypes = useMemo(() => {
+    return rawFuelLogs
+      .filter((f) => {
+        if (startDate && f.log_date < startDate) return false;
+        if (endDate && f.log_date > endDate) return false;
+        if (selectedDriverId !== 'ALL' && f.driver_id !== selectedDriverId) return false;
+        if (selectedVehicleId !== 'ALL' && f.vehicle_id !== selectedVehicleId) return false;
+        return true;
+      })
+      .sort((a, b) => (b.log_date > a.log_date ? 1 : b.log_date < a.log_date ? -1 : (b.created_at || '').localeCompare(a.created_at || '')));
+  }, [rawFuelLogs, startDate, endDate, selectedDriverId, selectedVehicleId]);
+
+  const periodFuelBreakdown = useMemo(() => {
+    let cngTotal = 0;
+    let petrolTotal = 0;
+    let cngKg = 0;
+    let petrolLiters = 0;
+    for (const f of periodFuelLogsAllTypes) {
+      const amt = Number(f.amount || 0);
+      const qty = Number(f.liters_or_kg || 0);
+      if (f.fuel_type === 'PETROL') {
+        petrolTotal += amt;
+        petrolLiters += qty;
+      } else {
+        cngTotal += amt;
+        cngKg += qty;
+      }
+    }
+    return {
+      cngTotal: parseFloat(cngTotal.toFixed(2)),
+      petrolTotal: parseFloat(petrolTotal.toFixed(2)),
+      combinedTotal: parseFloat((cngTotal + petrolTotal).toFixed(2)),
+      cngKg: parseFloat(cngKg.toFixed(2)),
+      petrolLiters: parseFloat(petrolLiters.toFixed(2)),
+    };
+  }, [periodFuelLogsAllTypes]);
+
+  const filteredFuelSlips = useMemo(() => {
+    if (selectedFuelType === 'ALL') return periodFuelLogsAllTypes;
+    return periodFuelLogsAllTypes.filter((f) => (f.fuel_type || 'CNG') === selectedFuelType);
+  }, [periodFuelLogsAllTypes, selectedFuelType]);
+
+  const odometerRows: OdometerReportRow[] = useMemo(() => {
+    const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
+    const driverMap = new Map(drivers.map((d) => [d.id, d]));
+
+    return rawOdometerLogs
+      .filter((o) => {
+        if (startDate && o.log_date < startDate) return false;
+        if (endDate && o.log_date > endDate) return false;
+        if (selectedDriverId !== 'ALL' && o.driver_id !== selectedDriverId) return false;
+        if (selectedVehicleId !== 'ALL' && o.vehicle_id !== selectedVehicleId) return false;
+        return true;
+      })
+      .sort((a, b) => (b.log_date > a.log_date ? 1 : b.log_date < a.log_date ? -1 : 0))
+      .map((o) => {
+        const v = vehicleMap.get(o.vehicle_id);
+        const drv = o.driver_id ? driverMap.get(o.driver_id) : undefined;
+        const matchedFuel = rawFuelLogs.filter(
+          (f) =>
+            f.log_date === o.log_date &&
+            ((o.vehicle_id && f.vehicle_id === o.vehicle_id) || (o.driver_id && f.driver_id === o.driver_id))
+        );
+        const cngAmt = matchedFuel
+          .filter((f) => (f.fuel_type || 'CNG') === 'CNG')
+          .reduce((sum, f) => sum + Number(f.amount || 0), 0);
+        const petrolAmt = matchedFuel
+          .filter((f) => f.fuel_type === 'PETROL')
+          .reduce((sum, f) => sum + Number(f.amount || 0), 0);
+        const activeFuelAmt =
+          selectedFuelType === 'CNG'
+            ? cngAmt
+            : selectedFuelType === 'PETROL'
+            ? petrolAmt
+            : cngAmt + petrolAmt;
+        const dailyKm = Number(o.daily_km || 0);
+        const costPerKm =
+          dailyKm > 0 && activeFuelAmt > 0 ? parseFloat((activeFuelAmt / dailyKm).toFixed(2)) : 0;
+
+        return {
+          id: o.id,
+          log_date: o.log_date,
+          vehicle_id: o.vehicle_id,
+          vehicle_reg: v?.registration_number || 'Unassigned',
+          vehicle_model: v?.model,
+          driver_id: o.driver_id,
+          driver_name: drv?.full_name || 'Driver',
+          opening_odometer: o.opening_odometer ?? null,
+          closing_odometer: Number(o.closing_odometer || 0),
+          daily_km: dailyKm,
+          cng_amount: parseFloat(cngAmt.toFixed(2)),
+          petrol_amount: parseFloat(petrolAmt.toFixed(2)),
+          fuel_amount: parseFloat(activeFuelAmt.toFixed(2)),
+          fuel_cost_per_km: costPerKm,
+          source: o.source,
+          notes: o.notes,
+          raw: o,
+        };
+      });
+  }, [rawOdometerLogs, rawFuelLogs, vehicles, drivers, startDate, endDate, selectedDriverId, selectedVehicleId, selectedFuelType]);
+
   const odometerTotalKm = useMemo(
     () => odometerRows.reduce((sum, r) => sum + Number(r.daily_km || 0), 0),
     [odometerRows]
   );
-  const odometerTotalFuel = useMemo(
-    () => odometerRows.reduce((sum, r) => sum + Number(r.fuel_amount || 0), 0),
-    [odometerRows]
-  );
+  const activePeriodFuelTotal =
+    selectedFuelType === 'CNG'
+      ? periodFuelBreakdown.cngTotal
+      : selectedFuelType === 'PETROL'
+      ? periodFuelBreakdown.petrolTotal
+      : periodFuelBreakdown.combinedTotal;
   const odometerAvgCostPerKm =
-    odometerTotalKm > 0 ? parseFloat((odometerTotalFuel / odometerTotalKm).toFixed(2)) : 0;
+    odometerTotalKm > 0 ? parseFloat((activePeriodFuelTotal / odometerTotalKm).toFixed(2)) : 0;
+
+  const handleDeleteFuelSlip = async (fuelId: string) => {
+    if (!window.confirm('Are you sure you want to delete this fuel entry?')) return;
+    await Promise.all([
+      FleetStore.deleteFuelLogAsync(fuelId),
+      deleteFuelLogAction(fuelId),
+    ]);
+    await refreshReportData();
+  };
 
   const handleDeleteOdometerRow = async (row: OdometerReportRow) => {
     if (!window.confirm(`Delete odometer reading for ${row.vehicle_reg} on ${row.log_date}?`)) return;
@@ -807,7 +888,7 @@ export default function AdminReportsPage() {
             </select>
           </div>
 
-          {/* Company or Duty Type Filter */}
+          {/* Company, Duty Type, or Fuel Type Filter */}
           {activeTab === 'hours' ? (
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1.5 uppercase">
@@ -821,6 +902,21 @@ export default function AdminReportsPage() {
                 <option value="ALL">All Duty Shifts (Navy &amp; Uber)</option>
                 <option value="NAVY">🛡️ Navy Duty Only</option>
                 <option value="UBER">🚕 Uber Duty Only</option>
+              </select>
+            </div>
+          ) : activeTab === 'odometer' ? (
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5 uppercase">
+                Fuel Expense Filter
+              </label>
+              <select
+                value={selectedFuelType}
+                onChange={(e) => setSelectedFuelType(e.target.value as 'ALL' | 'CNG' | 'PETROL')}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none font-semibold"
+              >
+                <option value="ALL">All Fuels (CNG + Petrol)</option>
+                <option value="CNG">CNG Only</option>
+                <option value="PETROL">Petrol Only</option>
               </select>
             </div>
           ) : (
@@ -911,7 +1007,9 @@ export default function AdminReportsPage() {
             <div className="text-xl sm:text-2xl font-black text-amber-950 font-mono mt-1 truncate">
               {formatCurrencyINR(totalFuel)}
             </div>
-            <div className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 sm:mt-1 truncate">Fuel expenditure</div>
+            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 sm:mt-1 truncate">
+              CNG: {formatCurrencyINR(periodFuelBreakdown.cngTotal)} &bull; Petrol: {formatCurrencyINR(periodFuelBreakdown.petrolTotal)}
+            </div>
           </div>
 
           <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-amber-300 shadow-xs bg-amber-50/30">
@@ -1773,17 +1871,56 @@ export default function AdminReportsPage() {
 
       {activeTab === 'odometer' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
-              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                Odometer Entries
+          {/* QUICK FUEL & VEHICLE FILTER BAR */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 shadow-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mr-1">
+                Filter Fuel:
               </span>
-              <div className="text-xl sm:text-2xl font-black text-slate-900 mt-1 font-mono">
-                {odometerRows.length}
-              </div>
-              <span className="text-[11px] text-slate-400">Closing readings logged</span>
+              {(['ALL', 'CNG', 'PETROL'] as const).map((fType) => (
+                <button
+                  key={fType}
+                  type="button"
+                  onClick={() => setSelectedFuelType(fType)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                    selectedFuelType === fType
+                      ? fType === 'CNG'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : fType === 'PETROL'
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                        : 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {fType === 'ALL'
+                    ? `All Fuels (${formatCurrencyINR(periodFuelBreakdown.combinedTotal)})`
+                    : fType === 'CNG'
+                    ? `CNG (${formatCurrencyINR(periodFuelBreakdown.cngTotal)})`
+                    : `Petrol (${formatCurrencyINR(periodFuelBreakdown.petrolTotal)})`}
+                </button>
+              ))}
             </div>
 
+            {vehicles.length > 0 && (
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Vehicle:</span>
+                <select
+                  value={selectedVehicleId}
+                  onChange={(e) => setSelectedVehicleId(e.target.value)}
+                  className="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                >
+                  <option value="ALL">All Vehicles ({vehicles.length})</option>
+                  {vehicles.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.registration_number} ({v.fuel_type})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="bg-gradient-to-br from-emerald-600 to-teal-700 p-4 sm:p-5 rounded-2xl text-white shadow-md">
               <span className="text-xs font-semibold text-emerald-100 uppercase tracking-wider">
                 Total Vehicle Running KM
@@ -1791,27 +1928,63 @@ export default function AdminReportsPage() {
               <div className="text-xl sm:text-2xl font-black mt-1 font-mono">
                 {odometerTotalKm.toFixed(1)} km
               </div>
-              <span className="text-[11px] text-emerald-100">Calculated Today - Yesterday</span>
+              <span className="text-[11px] text-emerald-100">
+                {odometerRows.length} reading(s) &bull; Today - Yesterday
+              </span>
             </div>
 
-            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
-              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                Fuel Expense (Matched Days)
+            <button
+              type="button"
+              onClick={() => setSelectedFuelType((prev) => (prev === 'CNG' ? 'ALL' : 'CNG'))}
+              className={`text-left p-4 sm:p-5 rounded-2xl border shadow-xs transition-all ${
+                selectedFuelType === 'CNG'
+                  ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-500/20'
+                  : 'bg-white border-slate-200/80 hover:border-emerald-300'
+              }`}
+            >
+              <span className="text-xs font-semibold text-emerald-700 uppercase tracking-wider flex items-center justify-between">
+                <span>CNG Expense</span>
+                <Fuel className="w-3.5 h-3.5 text-emerald-600" />
               </span>
-              <div className="text-xl sm:text-2xl font-black text-amber-700 mt-1 font-mono">
-                {formatCurrencyINR(odometerTotalFuel)}
+              <div className="text-xl sm:text-2xl font-black text-emerald-950 mt-1 font-mono">
+                {formatCurrencyINR(periodFuelBreakdown.cngTotal)}
               </div>
-              <span className="text-[11px] text-slate-400">Across logged dates</span>
-            </div>
+              <span className="text-[11px] text-slate-500">
+                {periodFuelBreakdown.cngKg > 0 ? `${periodFuelBreakdown.cngKg.toFixed(1)} Kg` : 'Click to filter CNG'}
+              </span>
+            </button>
 
-            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
-              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                Avg Fuel Cost / KM
+            <button
+              type="button"
+              onClick={() => setSelectedFuelType((prev) => (prev === 'PETROL' ? 'ALL' : 'PETROL'))}
+              className={`text-left p-4 sm:p-5 rounded-2xl border shadow-xs transition-all ${
+                selectedFuelType === 'PETROL'
+                  ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-500/20'
+                  : 'bg-white border-slate-200/80 hover:border-amber-300'
+              }`}
+            >
+              <span className="text-xs font-semibold text-amber-700 uppercase tracking-wider flex items-center justify-between">
+                <span>Petrol Expense</span>
+                <Fuel className="w-3.5 h-3.5 text-amber-600" />
               </span>
-              <div className="text-xl sm:text-2xl font-black text-blue-700 mt-1 font-mono">
-                {formatCurrencyINR(odometerAvgCostPerKm)}
+              <div className="text-xl sm:text-2xl font-black text-amber-950 mt-1 font-mono">
+                {formatCurrencyINR(periodFuelBreakdown.petrolTotal)}
               </div>
-              <span className="text-[11px] text-slate-400">Odometer distance efficiency</span>
+              <span className="text-[11px] text-slate-500">
+                {periodFuelBreakdown.petrolLiters > 0 ? `${periodFuelBreakdown.petrolLiters.toFixed(1)} L` : 'Click to filter Petrol'}
+              </span>
+            </button>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-blue-200 shadow-xs bg-blue-50/20">
+              <span className="text-xs font-semibold text-blue-700 uppercase tracking-wider">
+                {selectedFuelType === 'ALL' ? 'Fuel Cost / KM (Total)' : `${selectedFuelType} Cost / KM`}
+              </span>
+              <div className="text-xl sm:text-2xl font-black text-blue-900 mt-1 font-mono">
+                ₹{odometerAvgCostPerKm.toFixed(2)} <span className="text-xs font-bold text-slate-500">/KM</span>
+              </div>
+              <span className="text-[11px] text-slate-500">
+                {formatCurrencyINR(activePeriodFuelTotal)} &divide; {odometerTotalKm.toFixed(1)} km
+              </span>
             </div>
           </div>
 
@@ -1820,11 +1993,11 @@ export default function AdminReportsPage() {
               <div className="flex items-center gap-2">
                 <Gauge className="w-5 h-5 text-emerald-600" />
                 <span className="font-bold text-slate-800 text-sm sm:text-base">
-                  Vehicle Odometer &amp; Daily Running KM Ledger ({odometerRows.length})
+                  Vehicle Odometer &amp; Daily Fuel Cost Ledger ({odometerRows.length})
                 </span>
               </div>
             }
-            subtitle="Daily Vehicle KM = Today Closing Odometer - Previous Closing Odometer"
+            subtitle="Daily Vehicle KM = Today Closing Odometer - Previous Closing Odometer | Cost/KM calculated from fuel vs daily KM"
             action={
               <Button
                 variant="outline"
@@ -1858,8 +2031,16 @@ export default function AdminReportsPage() {
                       <th className="py-3.5 px-4">Driver</th>
                       <th className="py-3.5 px-4 text-right">Prev Odometer</th>
                       <th className="py-3.5 px-4 text-right">Closing Odometer</th>
-                      <th className="py-3.5 px-4 text-right">Daily Running KM</th>
-                      <th className="py-3.5 px-4 text-right">Fuel</th>
+                      <th className="py-3.5 px-4 text-right">Daily KM</th>
+                      {selectedFuelType !== 'PETROL' && (
+                        <th className="py-3.5 px-4 text-right text-emerald-700">CNG (₹)</th>
+                      )}
+                      {selectedFuelType !== 'CNG' && (
+                        <th className="py-3.5 px-4 text-right text-amber-700">Petrol (₹)</th>
+                      )}
+                      <th className="py-3.5 px-4 text-right">
+                        {selectedFuelType === 'ALL' ? 'Total Fuel' : `${selectedFuelType} Fuel`}
+                      </th>
                       <th className="py-3.5 px-4 text-right">Cost/KM</th>
                       <th className="py-3.5 px-4 text-center">Source</th>
                       <th className="py-3.5 px-4 text-right">Actions</th>
@@ -1890,10 +2071,20 @@ export default function AdminReportsPage() {
                             ? `${row.daily_km.toFixed(1)} km`
                             : '0.0 km'}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono text-xs text-amber-700 font-semibold">
+                        {selectedFuelType !== 'PETROL' && (
+                          <td className="py-3.5 px-4 text-right font-mono text-xs text-emerald-700 font-semibold">
+                            {row.cng_amount > 0 ? formatCurrencyINR(row.cng_amount) : '-'}
+                          </td>
+                        )}
+                        {selectedFuelType !== 'CNG' && (
+                          <td className="py-3.5 px-4 text-right font-mono text-xs text-amber-700 font-semibold">
+                            {row.petrol_amount > 0 ? formatCurrencyINR(row.petrol_amount) : '-'}
+                          </td>
+                        )}
+                        <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-900 font-bold">
                           {row.fuel_amount > 0 ? formatCurrencyINR(row.fuel_amount) : '-'}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono text-xs text-blue-700 font-semibold">
+                        <td className="py-3.5 px-4 text-right font-mono text-xs text-blue-700 font-bold">
                           {row.fuel_cost_per_km > 0 ? formatCurrencyINR(row.fuel_cost_per_km) : '-'}
                         </td>
                         <td className="py-3.5 px-4 text-center">
@@ -1935,6 +2126,118 @@ export default function AdminReportsPage() {
                         </td>
                       </tr>
                     ))}
+                  </tbody>
+                  <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-bold text-slate-900">
+                    <tr>
+                      <td className="py-3.5 px-4 text-xs uppercase">Total ({odometerRows.length})</td>
+                      <td colSpan={4} className="py-3.5 px-4 text-xs text-slate-500">
+                        Includes matched-day fuel on odometer rows; full period fuel in summary cards above
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono text-sm font-black text-emerald-800">
+                        {odometerTotalKm.toFixed(1)} km
+                      </td>
+                      {selectedFuelType !== 'PETROL' && (
+                        <td className="py-3.5 px-4 text-right font-mono text-xs text-emerald-800">
+                          {formatCurrencyINR(odometerRows.reduce((s, r) => s + r.cng_amount, 0))}
+                        </td>
+                      )}
+                      {selectedFuelType !== 'CNG' && (
+                        <td className="py-3.5 px-4 text-right font-mono text-xs text-amber-800">
+                          {formatCurrencyINR(odometerRows.reduce((s, r) => s + r.petrol_amount, 0))}
+                        </td>
+                      )}
+                      <td className="py-3.5 px-4 text-right font-mono text-xs font-black text-slate-900">
+                        {formatCurrencyINR(odometerRows.reduce((s, r) => s + r.fuel_amount, 0))}
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono text-xs font-black text-blue-800">
+                        {formatCurrencyINR(odometerAvgCostPerKm)}
+                      </td>
+                      <td colSpan={2}></td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </Card>
+
+          {/* INDIVIDUAL FUEL SLIPS LEDGER (CNG & PETROL FILTERABLE) */}
+          <Card
+            title={
+              <div className="flex items-center gap-2">
+                <Fuel className="w-5 h-5 text-amber-600" />
+                <span className="font-bold text-slate-800 text-sm sm:text-base">
+                  Fuel Expense Slips — {selectedFuelType === 'ALL' ? 'CNG & Petrol' : selectedFuelType} ({filteredFuelSlips.length})
+                </span>
+              </div>
+            }
+            subtitle={`Total in Filter: ${formatCurrencyINR(activePeriodFuelTotal)} (CNG: ${formatCurrencyINR(periodFuelBreakdown.cngTotal)} | Petrol: ${formatCurrencyINR(periodFuelBreakdown.petrolTotal)})`}
+          >
+            {filteredFuelSlips.length === 0 ? (
+              <div className="text-center py-8 text-slate-400">
+                <Fuel className="w-10 h-10 mx-auto mb-2 opacity-30 stroke-[1.5]" />
+                <p className="text-sm font-semibold text-slate-600">
+                  No {selectedFuelType === 'ALL' ? '' : `${selectedFuelType} `}fuel slips logged in selected period
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 text-slate-600 text-xs uppercase font-bold tracking-wider border-b border-slate-200">
+                    <tr>
+                      <th className="py-3 px-4">Date &amp; Time</th>
+                      <th className="py-3 px-4">Fuel Type</th>
+                      <th className="py-3 px-4">Driver</th>
+                      <th className="py-3 px-4">Vehicle</th>
+                      <th className="py-3 px-4 text-right">Quantity</th>
+                      <th className="py-3 px-4 text-right">Amount (₹)</th>
+                      <th className="py-3 px-4">Notes</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredFuelSlips.map((slip) => {
+                      const drv = drivers.find((d) => d.id === slip.driver_id);
+                      const veh = vehicles.find((v) => v.id === slip.vehicle_id);
+                      const isPetrol = slip.fuel_type === 'PETROL';
+                      return (
+                        <tr key={slip.id} className="hover:bg-slate-50/60 transition-colors">
+                          <td className="py-3 px-4 font-mono text-xs text-slate-800 whitespace-nowrap">
+                            <span className="font-bold">{slip.log_date}</span>{' '}
+                            <span className="text-slate-400">{formatTimeIST(slip.created_at)}</span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <Badge variant={isPetrol ? 'warning' : 'success'} size="sm">
+                              {slip.fuel_type}
+                            </Badge>
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-slate-800 whitespace-nowrap">
+                            {drv?.full_name || 'Driver'}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
+                            {veh?.registration_number || 'Assigned Car'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono text-xs text-slate-600">
+                            {slip.liters_or_kg ? `${slip.liters_or_kg} ${isPetrol ? 'L' : 'Kg'}` : '-'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono text-sm font-bold text-slate-900">
+                            {formatCurrencyINR(slip.amount)}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-500 max-w-xs truncate">
+                            {slip.notes || '-'}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteFuelSlip(slip.id)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                              title="Delete Fuel Slip"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

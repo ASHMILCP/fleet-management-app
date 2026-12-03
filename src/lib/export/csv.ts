@@ -239,7 +239,9 @@ export function exportOdometerLogsToCSV(
     'Previous Odometer (KM)',
     'Closing Odometer (KM)',
     'Daily Running KM',
-    'Fuel Expense (₹)',
+    'CNG Expense (₹)',
+    'Petrol Expense (₹)',
+    'Total Fuel (₹)',
     'Fuel Cost / KM (₹)',
     'Source',
     'Notes',
@@ -254,6 +256,8 @@ export function exportOdometerLogsToCSV(
       : 'Baseline',
     item.closing_odometer.toFixed(1),
     item.daily_km.toFixed(1),
+    (item.cng_amount || 0).toFixed(2),
+    (item.petrol_amount || 0).toFixed(2),
     item.fuel_amount.toFixed(2),
     item.fuel_cost_per_km.toFixed(2),
     item.source || 'LOGOUT',
@@ -261,6 +265,8 @@ export function exportOdometerLogsToCSV(
   ]);
 
   const totalKm = items.reduce((s, r) => s + Number(r.daily_km || 0), 0);
+  const totalCng = items.reduce((s, r) => s + Number(r.cng_amount || 0), 0);
+  const totalPetrol = items.reduce((s, r) => s + Number(r.petrol_amount || 0), 0);
   const totalFuel = items.reduce((s, r) => s + Number(r.fuel_amount || 0), 0);
   const avgFuelPerKm = totalKm > 0 ? (totalFuel / totalKm).toFixed(2) : '0.00';
 
@@ -271,6 +277,8 @@ export function exportOdometerLogsToCSV(
     '',
     '',
     totalKm.toFixed(1),
+    totalCng.toFixed(2),
+    totalPetrol.toFixed(2),
     totalFuel.toFixed(2),
     avgFuelPerKm,
     '',

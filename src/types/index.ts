@@ -69,6 +69,8 @@ export interface OdometerReportRow {
   opening_odometer: number | null;
   closing_odometer: number;
   daily_km: number;
+  cng_amount: number;
+  petrol_amount: number;
   fuel_amount: number;
   fuel_cost_per_km: number;
   source?: OdometerLogSource;
@@ -200,6 +202,10 @@ export interface AdminSummaryMetrics {
   todayKm: number;
   todayOdometerCount?: number;
   todayFuelExpense: number;
+  todayCngExpense?: number;
+  todayPetrolExpense?: number;
+  todayCngKg?: number;
+  todayPetrolLiters?: number;
   todayFuelCostPerKm: number;
   todayNavyRevenue?: number;
   todayNavyExtraHoursText?: string;

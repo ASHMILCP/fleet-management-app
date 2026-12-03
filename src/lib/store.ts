@@ -3720,6 +3720,49 @@ export class FleetStore {
     return items;
   }
 
+  // Helper: Summarize CNG vs Petrol spend & quantity across a list of fuel rows
+  private static _summarizeFuelLogsByType(fuelRows: any[]): {
+    totalExpense: number;
+    cngExpense: number;
+    petrolExpense: number;
+    cngKg: number;
+    petrolLiters: number;
+  } {
+    let totalExpense = 0;
+    let cngExpense = 0;
+    let petrolExpense = 0;
+    let cngKg = 0;
+    let petrolLiters = 0;
+
+    for (const f of fuelRows) {
+      if (!f) continue;
+      const amt = Number(f.amount || 0);
+      totalExpense += amt;
+
+      let qty = Number(f.liters_or_kg || f.quantity || 0);
+      if (!qty && f.notes) {
+        const match = String(f.notes).match(/^([\d.]+)\s*(?:L|Kg|L\/Kg)\b/i);
+        if (match) qty = parseFloat(match[1]) || 0;
+      }
+
+      if ((f.fuel_type || 'CNG').toUpperCase() === 'PETROL') {
+        petrolExpense += amt;
+        petrolLiters += qty;
+      } else {
+        cngExpense += amt;
+        cngKg += qty;
+      }
+    }
+
+    return {
+      totalExpense: parseFloat(totalExpense.toFixed(2)),
+      cngExpense: parseFloat(cngExpense.toFixed(2)),
+      petrolExpense: parseFloat(petrolExpense.toFixed(2)),
+      cngKg: parseFloat(cngKg.toFixed(2)),
+      petrolLiters: parseFloat(petrolLiters.toFixed(2)),
+    };
+  }
+
   // Admin Metrics (Cloud-First)
   static async fetchAdminMetricsAsync(): Promise<AdminSummaryMetrics> {
     const today = getTodayDateIST();
@@ -3787,7 +3830,8 @@ export class FleetStore {
 
         const rawFuel = Array.isArray(fRes.data) ? fRes.data : [];
         const fuel = rawFuel.filter((f: any) => !deletedIds.has(f.id));
-        const todayFuelExpense = fuel.reduce((sum: number, f: any) => sum + Number(f.amount || 0), 0);
+        const fuelSummary = this._summarizeFuelLogsByType(fuel);
+        const todayFuelExpense = fuelSummary.totalExpense;
         const todayFuelCostPerKm = todayKm > 0 ? parseFloat((todayFuelExpense / todayKm).toFixed(2)) : 0;
 
         let todayUberEarnings = 0;
@@ -3857,6 +3901,10 @@ export class FleetStore {
           todayKm,
           todayOdometerCount,
           todayFuelExpense,
+          todayCngExpense: fuelSummary.cngExpense,
+          todayPetrolExpense: fuelSummary.petrolExpense,
+          todayCngKg: fuelSummary.cngKg,
+          todayPetrolLiters: fuelSummary.petrolLiters,
           todayFuelCostPerKm,
           todayNavyRevenue: navyToday.totalRevenue,
           todayNavyExtraHoursText: navyToday.extraHoursText,
@@ -3916,7 +3964,8 @@ export class FleetStore {
     const todayKm = parseFloat((odometerDailyKm + fallbackTripsKm).toFixed(2));
 
     const fuelToday = this.getFuelLogs().filter((f) => f.log_date === today);
-    const todayFuelExpense = fuelToday.reduce((sum, f) => sum + Number(f.amount || 0), 0);
+    const fuelSummary = this._summarizeFuelLogsByType(fuelToday);
+    const todayFuelExpense = fuelSummary.totalExpense;
 
     const todayFuelCostPerKm = todayKm > 0 ? parseFloat((todayFuelExpense / todayKm).toFixed(2)) : 0;
 
@@ -3961,6 +4010,10 @@ export class FleetStore {
       todayKm,
       todayOdometerCount,
       todayFuelExpense,
+      todayCngExpense: fuelSummary.cngExpense,
+      todayPetrolExpense: fuelSummary.petrolExpense,
+      todayCngKg: fuelSummary.cngKg,
+      todayPetrolLiters: fuelSummary.petrolLiters,
       todayFuelCostPerKm,
       todayNavyRevenue: navyToday.totalRevenue,
       todayNavyExtraHoursText: navyToday.extraHoursText,

@@ -47,7 +47,10 @@ export default function AdminDashboard() {
     onDutyDrivers: 0,
     todayTrips: 0,
     todayKm: 0,
+    todayOdometerCount: 0,
     todayFuelExpense: 0,
+    todayCngExpense: 0,
+    todayPetrolExpense: 0,
     todayFuelCostPerKm: 0,
   });
   const [activeSessions, setActiveSessions] = useState<DutySession[]>([]);
@@ -355,7 +358,11 @@ export default function AdminDashboard() {
         <StatCard
           title="Today's KM Logged"
           value={`${metrics.todayKm.toFixed(1)} KM`}
-          subtitle="Total fleet distance traveled"
+          subtitle={
+            metrics.todayOdometerCount && metrics.todayOdometerCount > 0
+              ? `From ${metrics.todayOdometerCount} closing odometer reading(s)`
+              : 'Total fleet distance traveled'
+          }
           icon={<Gauge className="w-5 h-5" />}
           variant="blue"
         />
@@ -364,7 +371,7 @@ export default function AdminDashboard() {
         <StatCard
           title="Today's Fuel Expense"
           value={formatCurrencyINR(metrics.todayFuelExpense)}
-          subtitle="Total CNG & Petrol spend today"
+          subtitle={`CNG: ${formatCurrencyINR(metrics.todayCngExpense || 0)} | Petrol: ${formatCurrencyINR(metrics.todayPetrolExpense || 0)}`}
           icon={<Fuel className="w-5 h-5" />}
           variant="amber"
         />

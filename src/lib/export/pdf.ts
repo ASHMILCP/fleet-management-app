@@ -369,13 +369,15 @@ export function exportOdometerLogsToPDF(
   doc.text(`Generated: ${formatDateTimeIST(new Date().toISOString())} (IST)`, 40, 80);
 
   const totalKm = items.reduce((s, r) => s + Number(r.daily_km || 0), 0);
+  const totalCng = items.reduce((s, r) => s + Number(r.cng_amount || 0), 0);
+  const totalPetrol = items.reduce((s, r) => s + Number(r.petrol_amount || 0), 0);
   const totalFuel = items.reduce((s, r) => s + Number(r.fuel_amount || 0), 0);
   const costPerKm = totalKm > 0 ? totalFuel / totalKm : 0;
 
   doc.setFontSize(10);
   doc.setTextColor(30, 41, 59);
   doc.text(
-    `Entries: ${items.length}   |   Total Vehicle KM: ${totalKm.toFixed(1)} km   |   Fuel: ₹${totalFuel.toLocaleString('en-IN')}   |   Avg Fuel/KM: ₹${costPerKm.toFixed(2)}`,
+    `Entries: ${items.length}   |   Odometer KM: ${totalKm.toFixed(1)} km   |   CNG: ₹${totalCng.toLocaleString('en-IN')}   |   Petrol: ₹${totalPetrol.toLocaleString('en-IN')}   |   Total Fuel: ₹${totalFuel.toLocaleString('en-IN')}   |   Fuel/KM: ₹${costPerKm.toFixed(2)}`,
     40,
     102
   );
@@ -389,6 +391,8 @@ export function exportOdometerLogsToPDF(
       : 'Baseline',
     item.closing_odometer.toLocaleString(),
     `${item.daily_km.toFixed(1)} km`,
+    (item.cng_amount || 0) > 0 ? `₹${(item.cng_amount || 0).toFixed(0)}` : '₹0',
+    (item.petrol_amount || 0) > 0 ? `₹${(item.petrol_amount || 0).toFixed(0)}` : '₹0',
     item.fuel_amount > 0 ? `₹${item.fuel_amount.toFixed(0)}` : '₹0',
     item.fuel_cost_per_km > 0 ? `₹${item.fuel_cost_per_km.toFixed(2)}` : '-',
     item.source || 'LOGOUT',
@@ -402,6 +406,8 @@ export function exportOdometerLogsToPDF(
     '',
     '',
     `${totalKm.toFixed(1)} km`,
+    `₹${totalCng.toFixed(2)}`,
+    `₹${totalPetrol.toFixed(2)}`,
     `₹${totalFuel.toFixed(2)}`,
     `₹${costPerKm.toFixed(2)}`,
     '',
@@ -415,10 +421,12 @@ export function exportOdometerLogsToPDF(
         'Date',
         'Vehicle',
         'Driver',
-        'Prev Odometer',
-        'Closing Odometer',
+        'Prev Odo',
+        'Closing Odo',
         'Daily KM',
-        'Fuel',
+        'CNG (₹)',
+        'Petrol (₹)',
+        'Total Fuel',
         'Cost/KM',
         'Source',
         'Notes',

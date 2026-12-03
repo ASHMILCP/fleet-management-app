@@ -193,13 +193,17 @@ export function exportOdometerLogsToExcel(
         : 'Baseline',
     'Closing Odometer (KM)': item.closing_odometer,
     'Daily Running KM': item.daily_km,
-    'Fuel Expense (₹)': item.fuel_amount,
+    'CNG Expense (₹)': item.cng_amount || 0,
+    'Petrol Expense (₹)': item.petrol_amount || 0,
+    'Total Fuel (₹)': item.fuel_amount,
     'Fuel Cost / KM (₹)': item.fuel_cost_per_km,
     'Source': item.source || 'LOGOUT',
     'Notes': item.notes || '',
   }));
 
   const totalKm = items.reduce((s, r) => s + Number(r.daily_km || 0), 0);
+  const totalCng = items.reduce((s, r) => s + Number(r.cng_amount || 0), 0);
+  const totalPetrol = items.reduce((s, r) => s + Number(r.petrol_amount || 0), 0);
   const totalFuel = items.reduce((s, r) => s + Number(r.fuel_amount || 0), 0);
 
   dataRows.push({
@@ -209,7 +213,9 @@ export function exportOdometerLogsToExcel(
     'Previous Odometer (KM)': '',
     'Closing Odometer (KM)': '' as any,
     'Daily Running KM': parseFloat(totalKm.toFixed(1)),
-    'Fuel Expense (₹)': parseFloat(totalFuel.toFixed(2)),
+    'CNG Expense (₹)': parseFloat(totalCng.toFixed(2)),
+    'Petrol Expense (₹)': parseFloat(totalPetrol.toFixed(2)),
+    'Total Fuel (₹)': parseFloat(totalFuel.toFixed(2)),
     'Fuel Cost / KM (₹)': totalKm > 0 ? parseFloat((totalFuel / totalKm).toFixed(2)) : 0,
     'Source': '' as any,
     'Notes': '',
