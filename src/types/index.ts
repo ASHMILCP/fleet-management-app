@@ -35,7 +35,45 @@ export interface Vehicle {
   model: string;
   fuel_type: FuelType;
   is_active: boolean;
+  current_odometer?: number | null;
   created_at: string;
+}
+
+export type OdometerLogSource = 'LOGOUT' | 'MANUAL' | 'ADMIN';
+
+export interface VehicleOdometerLog {
+  id: string;
+  vehicle_id: string;
+  driver_id?: string | null;
+  duty_session_id?: string | null;
+  log_date: string; // YYYY-MM-DD (IST)
+  opening_odometer?: number | null; // Previous / Yesterday closing odometer
+  closing_odometer: number; // Today closing odometer
+  daily_km: number; // closing_odometer - opening_odometer (0 if baseline/first reading)
+  source?: OdometerLogSource;
+  notes?: string;
+  created_at: string;
+  updated_at?: string;
+  vehicle?: Vehicle;
+  driver?: Profile;
+}
+
+export interface OdometerReportRow {
+  id: string;
+  log_date: string;
+  vehicle_id: string;
+  vehicle_reg: string;
+  vehicle_model?: string;
+  driver_id?: string | null;
+  driver_name: string;
+  opening_odometer: number | null;
+  closing_odometer: number;
+  daily_km: number;
+  fuel_amount: number;
+  fuel_cost_per_km: number;
+  source?: OdometerLogSource;
+  notes?: string;
+  raw: VehicleOdometerLog;
 }
 
 export interface Company {
@@ -60,6 +98,7 @@ export interface DutySession {
   end_time?: string | null;
   status: DutyStatus;
   total_km?: number;
+  odometer_end?: number | null;
   total_working_minutes?: number;
   base_revenue?: number;
   extra_minutes?: number;
@@ -139,6 +178,9 @@ export interface DriverTodaySummary {
   workingHoursDecimal: number;
   totalTrips: number;
   totalKm: number;
+  todayOdometerClosing?: number | null;
+  previousOdometerReading?: number | null;
+  previousOdometerDate?: string | null;
   fuelExpense: number;
   fuelCostPerKm: number; // fuelExpense / totalKm
   uberEarnings: number;
@@ -156,6 +198,7 @@ export interface AdminSummaryMetrics {
   onDutyUberDrivers?: number;
   todayTrips: number;
   todayKm: number;
+  todayOdometerCount?: number;
   todayFuelExpense: number;
   todayFuelCostPerKm: number;
   todayNavyRevenue?: number;
@@ -258,6 +301,7 @@ export interface DutyNotification {
   duration_text?: string;
   notes?: string;
   total_km?: number;
+  odometer_end?: number;
   read?: boolean;
 }
 

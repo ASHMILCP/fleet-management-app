@@ -3,7 +3,8 @@
 import React, { useState, useEffect } from 'react';
 import { DutySession, Vehicle, DutyType } from '@/types';
 import { FleetStore } from '@/lib/store';
-import { formatTimeIST } from '@/lib/timezone';
+import { getTodayDateIST, formatTimeIST } from '@/lib/timezone';
+import { PreviousOdometerResult, computeDailyKmFromOdometer } from '@/lib/odometer';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -38,9 +39,12 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
   const [isEndNavyModalOpen, setIsEndNavyModalOpen] = useState<boolean>(false);
   const [isEndUberModalOpen, setIsEndUberModalOpen] = useState<boolean>(false);
 
-  // Uber Logout Daily KM
-  const [uberDailyKm, setUberDailyKm] = useState<string>('');
+  // Logout Odometer Reading & Notes (for final Navy-only logout OR final Uber logout)
+  const [closingOdometer, setClosingOdometer] = useState<string>('');
+  const [navyLogoutNotes, setNavyLogoutNotes] = useState<string>('');
   const [uberLogoutNotes, setUberLogoutNotes] = useState<string>('');
+  const [previousOdo, setPreviousOdo] = useState<PreviousOdometerResult | null>(null);
+  const [isLoadingPrevOdo, setIsLoadingPrevOdo] = useState<boolean>(false);
   const [kmError, setKmError] = useState<string>('');
 
   const [elapsedTime, setElapsedTime] = useState<string>('00:00:00');
@@ -169,16 +173,62 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
     }
   };
 
-  // LOGOUT NAVY DUTY
+  const openLogoutModal = async (target: 'NAVY' | 'UBER') => {
+    setClosingOdometer('');
+    setKmError('');
+    setNavyLogoutNotes('');
+    setUberLogoutNotes('');
+    setPreviousOdo(null);
+
+    if (target === 'NAVY') {
+      setIsEndNavyModalOpen(true);
+    } else {
+      setIsEndUberModalOpen(true);
+    }
+
+    const vId = activeSession?.vehicle_id || selectedVehicleId;
+    if (vId) {
+      setIsLoadingPrevOdo(true);
+      try {
+        const prev = await FleetStore.getPreviousVehicleOdometerAsync(vId, getTodayDateIST());
+        setPreviousOdo(prev);
+      } catch (err) {
+        console.warn('Could not load previous odometer:', err);
+      } finally {
+        setIsLoadingPrevOdo(false);
+      }
+    }
+  };
+
+  // LOGOUT NAVY DUTY (FINAL LOGOUT OF DAY WHEN NOT SWITCHING TO UBER)
   const handleEndNavyDuty = async () => {
+    const parsedOdo = parseFloat(closingOdometer);
+    if (isNaN(parsedOdo) || parsedOdo <= 0) {
+      setKmError('Please enter a valid current odometer reading (greater than 0)');
+      return;
+    }
+    if (previousOdo && parsedOdo < previousOdo.reading) {
+      setKmError(
+        `Closing odometer (${parsedOdo.toLocaleString()} km) cannot be less than previous reading (${previousOdo.reading.toLocaleString()} km)`
+      );
+      return;
+    }
+
     setIsSubmitting(true);
+    setKmError('');
     try {
       const driver = FleetStore.getDrivers().find((d) => d.id === driverId) || FleetStore.getCurrentUser();
       const vehicle = vehicles.find((v) => v.id === activeSession?.vehicle_id);
       const finishedDuration = elapsedTime;
       const endTimestamp = new Date().toISOString();
+      const calculatedKm = previousOdo ? computeDailyKmFromOdometer(parsedOdo, previousOdo.reading) : 0;
 
-      await FleetStore.endDutyAsync(driverId);
+      await FleetStore.endDutyAsync(
+        driverId,
+        undefined,
+        navyLogoutNotes.trim() || undefined,
+        parsedOdo
+      );
       setIsEndNavyModalOpen(false);
 
       await broadcastDutyNotification({
@@ -193,22 +243,32 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         session_id: activeSession?.id,
         timestamp: endTimestamp,
         duration_text: finishedDuration,
+        total_km: calculatedKm,
+        odometer_end: parsedOdo,
       });
 
+      setClosingOdometer('');
+      setNavyLogoutNotes('');
       await loadDutyState();
       if (onDutyChanged) onDutyChanged();
     } catch (err: any) {
-      alert(`Could not end Navy duty: ${err.message || 'Unknown error'}`);
+      setKmError(err?.message || 'Could not end Navy duty');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // LOGOUT UBER DUTY WITH DAILY TOTAL KM RUN TODAY
+  // LOGOUT UBER DUTY (FINAL LOGOUT OF DAY WITH ODOMETER -> AUTO-CALCULATED DAILY KM)
   const handleEndUberDuty = async () => {
-    const parsedKm = parseFloat(uberDailyKm);
-    if (isNaN(parsedKm) || parsedKm <= 0) {
-      setKmError('Please enter a valid Daily Total KM run today (greater than 0)');
+    const parsedOdo = parseFloat(closingOdometer);
+    if (isNaN(parsedOdo) || parsedOdo <= 0) {
+      setKmError('Please enter a valid current odometer reading (greater than 0)');
+      return;
+    }
+    if (previousOdo && parsedOdo < previousOdo.reading) {
+      setKmError(
+        `Closing odometer (${parsedOdo.toLocaleString()} km) cannot be less than previous reading (${previousOdo.reading.toLocaleString()} km)`
+      );
       return;
     }
 
@@ -220,8 +280,14 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       const vehicle = vehicles.find((v) => v.id === activeSession?.vehicle_id);
       const finishedDuration = elapsedTime;
       const endTimestamp = new Date().toISOString();
+      const calculatedKm = previousOdo ? computeDailyKmFromOdometer(parsedOdo, previousOdo.reading) : 0;
 
-      await FleetStore.endDutyAsync(driverId, parsedKm, uberLogoutNotes.trim() || undefined);
+      await FleetStore.endDutyAsync(
+        driverId,
+        undefined,
+        uberLogoutNotes.trim() || undefined,
+        parsedOdo
+      );
       setIsEndUberModalOpen(false);
 
       await broadcastDutyNotification({
@@ -236,15 +302,16 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         session_id: activeSession?.id,
         timestamp: endTimestamp,
         duration_text: finishedDuration,
-        total_km: parsedKm,
+        total_km: calculatedKm,
+        odometer_end: parsedOdo,
       });
 
-      setUberDailyKm('');
+      setClosingOdometer('');
       setUberLogoutNotes('');
       await loadDutyState();
       if (onDutyChanged) onDutyChanged();
     } catch (err: any) {
-      alert(`Could not end Uber duty: ${err.message || 'Unknown error'}`);
+      setKmError(err?.message || 'Could not end Uber duty');
     } finally {
       setIsSubmitting(false);
     }
@@ -305,10 +372,10 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                 <span>Switch to Uber Login</span>
               </button>
 
-              {/* LOGOUT NAVY DUTY */}
+              {/* LOGOUT NAVY DUTY (FINAL LOGOUT WHEN NOT SWITCHING TO UBER) */}
               <button
                 type="button"
-                onClick={() => setIsEndNavyModalOpen(true)}
+                onClick={() => openLogoutModal('NAVY')}
                 className="px-6 py-4 bg-white text-rose-700 hover:bg-rose-50 font-bold rounded-2xl shadow-xl transition-all flex items-center justify-center gap-2.5 text-sm border-2 border-rose-200 active:scale-95"
               >
                 <Square className="w-4 h-4 text-rose-600 fill-current" />
@@ -355,19 +422,15 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
               </p>
             </div>
 
-            {/* END UBER DUTY BUTTON (PROMPTS FOR DAILY TOTAL KM RUN TODAY) */}
+            {/* END UBER DUTY BUTTON (PROMPTS FOR CLOSING ODOMETER READING) */}
             <div className="w-full md:w-auto">
               <button
                 type="button"
-                onClick={() => {
-                  setUberDailyKm('');
-                  setKmError('');
-                  setIsEndUberModalOpen(true);
-                }}
+                onClick={() => openLogoutModal('UBER')}
                 className="w-full sm:w-auto px-8 py-5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-950 font-black rounded-2xl shadow-xl hover:shadow-2xl transition-all duration-200 flex items-center justify-center gap-3 text-base border border-emerald-300 active:scale-95 group"
               >
                 <Gauge className="w-5 h-5 group-hover:scale-110 transition-transform" />
-                <span>LOGOUT UBER &amp; SUBMIT DAILY KM</span>
+                <span>LOGOUT UBER &amp; SUBMIT ODOMETER</span>
               </button>
             </div>
           </div>
@@ -571,22 +634,103 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         </div>
       </Modal>
 
-      {/* MODAL 3: LOGOUT NAVY DUTY */}
+      {/* MODAL 3: LOGOUT NAVY DUTY (WITH CLOSING ODOMETER WHEN NOT SWITCHING TO UBER) */}
       <Modal
         isOpen={isEndNavyModalOpen}
         onClose={() => setIsEndNavyModalOpen(false)}
-        title="Logout Navy Duty?"
-        subtitle="Confirm completion of current Navy shift"
+        title="Logout Navy Duty & Submit Odometer"
+        subtitle="Confirm completion of day & enter vehicle's closing odometer reading"
       >
         <div className="space-y-4">
-          <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
-            <div className="text-sm text-amber-900">
-              <p className="font-semibold">End Navy duty session?</p>
-              <p className="text-xs text-amber-700 mt-1">
-                Your Navy duty duration for this shift is <strong>{elapsedTime}</strong>. Total working minutes will be saved to your daily summary and admin reports.
-              </p>
+          <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-2xl flex items-center justify-between text-xs text-blue-900">
+            <div>
+              <span className="font-semibold block">Navy Shift Duration:</span>
+              <span className="font-mono text-base font-extrabold text-blue-900">{elapsedTime}</span>
             </div>
+            <div className="text-right">
+              <span className="text-slate-500 block">Current Vehicle:</span>
+              <span className="font-mono font-bold text-slate-800">{assignedVehicle?.registration_number || 'Fleet Car'}</span>
+            </div>
+          </div>
+
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between text-xs">
+            <div>
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 block">
+                Previous / Yesterday Odometer
+              </span>
+              {isLoadingPrevOdo ? (
+                <span className="text-slate-400 italic">Checking previous reading...</span>
+              ) : previousOdo ? (
+                <span className="font-mono font-bold text-slate-900 text-sm">
+                  {previousOdo.reading.toLocaleString()} km{' '}
+                  <span className="font-sans text-[11px] font-normal text-slate-500">
+                    {previousOdo.date ? `(${previousOdo.date})` : '(Vehicle Baseline)'}
+                  </span>
+                </span>
+              ) : (
+                <span className="font-semibold text-amber-700">
+                  First entry — will set baseline odometer
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-black text-slate-800 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
+              <Gauge className="w-4 h-4 text-blue-600" />
+              <span>Closing Odometer Reading (KM) *</span>
+            </label>
+            <div className="relative">
+              <input
+                type="number"
+                step="0.1"
+                min="0.1"
+                value={closingOdometer}
+                onChange={(e) => {
+                  setClosingOdometer(e.target.value);
+                  setKmError('');
+                }}
+                placeholder={previousOdo ? `e.g. ${previousOdo.reading + 85}` : 'e.g. 48520'}
+                className="w-full px-4 py-3 bg-slate-50 border-2 border-blue-500/40 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+                required
+                autoFocus
+              />
+              <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 uppercase">
+                KM
+              </span>
+            </div>
+            {closingOdometer && !isNaN(parseFloat(closingOdometer)) && parseFloat(closingOdometer) > 0 && (
+              <div className="mt-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-semibold flex items-center justify-between">
+                <span>Daily Vehicle Running KM:</span>
+                {previousOdo ? (
+                  <span className="font-mono font-black">
+                    {Math.max(0, parseFloat(closingOdometer) - previousOdo.reading).toFixed(1)} KM
+                  </span>
+                ) : (
+                  <span className="font-mono font-bold">Baseline set ({parseFloat(closingOdometer).toLocaleString()} km)</span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {kmError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-500 flex-shrink-0" />
+              <span>{kmError}</span>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
+              Notes (Optional)
+            </label>
+            <input
+              type="text"
+              value={navyLogoutNotes}
+              onChange={(e) => setNavyLogoutNotes(e.target.value)}
+              placeholder="e.g. Navy shift complete, vehicle parked"
+              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            />
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
@@ -599,18 +743,18 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
               isLoading={isSubmitting}
               leftIcon={<Square className="w-4 h-4" />}
             >
-              Confirm Logout Navy Duty
+              Submit Odometer &amp; Logout Navy
             </Button>
           </div>
         </div>
       </Modal>
 
-      {/* MODAL 4: LOGOUT UBER DUTY (WITH MANDATORY DAILY TOTAL KM RUN TODAY) */}
+      {/* MODAL 4: LOGOUT UBER DUTY (WITH VEHICLE CLOSING ODOMETER READING) */}
       <Modal
         isOpen={isEndUberModalOpen}
         onClose={() => setIsEndUberModalOpen(false)}
-        title="Logout Uber & Submit Daily Total KM"
-        subtitle="Enter today's total KM driven during your Uber shift"
+        title="Logout Uber & Submit Odometer Reading"
+        subtitle="Enter current odometer reading to calculate today's vehicle running KM"
       >
         <div className="space-y-4">
           <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between text-xs text-emerald-900">
@@ -624,23 +768,45 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
             </div>
           </div>
 
-          {/* DAILY TOTAL KM RUN TODAY INPUT */}
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between text-xs">
+            <div>
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 block">
+                Previous / Yesterday Odometer
+              </span>
+              {isLoadingPrevOdo ? (
+                <span className="text-slate-400 italic">Checking previous reading...</span>
+              ) : previousOdo ? (
+                <span className="font-mono font-bold text-slate-900 text-sm">
+                  {previousOdo.reading.toLocaleString()} km{' '}
+                  <span className="font-sans text-[11px] font-normal text-slate-500">
+                    {previousOdo.date ? `(${previousOdo.date})` : '(Vehicle Baseline)'}
+                  </span>
+                </span>
+              ) : (
+                <span className="font-semibold text-amber-700">
+                  First entry — will set baseline odometer
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* CLOSING ODOMETER READING INPUT */}
           <div>
             <label className="block text-xs font-black text-slate-800 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
               <Gauge className="w-4 h-4 text-emerald-600" />
-              <span>Daily Total KM Run Today *</span>
+              <span>Closing Odometer Reading (KM) *</span>
             </label>
             <div className="relative">
               <input
                 type="number"
                 step="0.1"
                 min="0.1"
-                value={uberDailyKm}
+                value={closingOdometer}
                 onChange={(e) => {
-                  setUberDailyKm(e.target.value);
+                  setClosingOdometer(e.target.value);
                   setKmError('');
                 }}
-                placeholder="e.g. 145.5"
+                placeholder={previousOdo ? `e.g. ${previousOdo.reading + 145}` : 'e.g. 48520'}
                 className="w-full px-4 py-3 bg-slate-50 border-2 border-emerald-500/40 focus:border-emerald-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
                 required
                 autoFocus
@@ -649,9 +815,18 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                 KM
               </span>
             </div>
-            <p className="text-[11px] text-slate-500 mt-1">
-              Enter the total odometer / trip meter KM driven today during your Uber shift.
-            </p>
+            {closingOdometer && !isNaN(parseFloat(closingOdometer)) && parseFloat(closingOdometer) > 0 && (
+              <div className="mt-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-semibold flex items-center justify-between">
+                <span>Daily Vehicle Running KM (Today - Prev):</span>
+                {previousOdo ? (
+                  <span className="font-mono font-black">
+                    {Math.max(0, parseFloat(closingOdometer) - previousOdo.reading).toFixed(1)} KM
+                  </span>
+                ) : (
+                  <span className="font-mono font-bold">Baseline set ({parseFloat(closingOdometer).toLocaleString()} km)</span>
+                )}
+              </div>
+            )}
           </div>
 
           {kmError && (
@@ -686,7 +861,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
               className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
               leftIcon={<CheckCircle2 className="w-4 h-4" />}
             >
-              Submit KM &amp; Logout Uber
+              Submit Odometer &amp; Logout Uber
             </Button>
           </div>
         </div>

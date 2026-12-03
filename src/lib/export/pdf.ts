@@ -1,4 +1,4 @@
-import { DetailedReportItem, DutySessionReportItem, LoginAuditItem, ReportFilterCriteria } from '@/types';
+import { DetailedReportItem, DutySessionReportItem, LoginAuditItem, OdometerReportRow, ReportFilterCriteria } from '@/types';
 import { formatDateTimeIST } from '@/lib/timezone';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -341,4 +341,114 @@ export function exportLoginDetailsToPDF(
 
   doc.save(filename);
 }
+
+export function exportOdometerLogsToPDF(
+  items: OdometerReportRow[],
+  filters?: ReportFilterCriteria,
+  filename: string = 'odometer-daily-km-report.pdf'
+) {
+  if (!items || items.length === 0) {
+    alert('No odometer logs available to export');
+    return;
+  }
+
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'pt',
+    format: 'a4',
+  });
+
+  doc.setFontSize(18);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Vehicle Odometer & Daily KM Report', 40, 45);
+
+  doc.setFontSize(10);
+  doc.setTextColor(100, 116, 139);
+  const dateRange = filters ? `Date Range: ${filters.startDate} to ${filters.endDate}` : 'All Dates';
+  doc.text(dateRange, 40, 65);
+  doc.text(`Generated: ${formatDateTimeIST(new Date().toISOString())} (IST)`, 40, 80);
+
+  const totalKm = items.reduce((s, r) => s + Number(r.daily_km || 0), 0);
+  const totalFuel = items.reduce((s, r) => s + Number(r.fuel_amount || 0), 0);
+  const costPerKm = totalKm > 0 ? totalFuel / totalKm : 0;
+
+  doc.setFontSize(10);
+  doc.setTextColor(30, 41, 59);
+  doc.text(
+    `Entries: ${items.length}   |   Total Vehicle KM: ${totalKm.toFixed(1)} km   |   Fuel: ₹${totalFuel.toLocaleString('en-IN')}   |   Avg Fuel/KM: ₹${costPerKm.toFixed(2)}`,
+    40,
+    102
+  );
+
+  const tableData = items.map((item) => [
+    item.log_date,
+    item.vehicle_reg || 'Unassigned',
+    item.driver_name || 'N/A',
+    item.opening_odometer !== null && item.opening_odometer !== undefined
+      ? item.opening_odometer.toLocaleString()
+      : 'Baseline',
+    item.closing_odometer.toLocaleString(),
+    `${item.daily_km.toFixed(1)} km`,
+    item.fuel_amount > 0 ? `₹${item.fuel_amount.toFixed(0)}` : '₹0',
+    item.fuel_cost_per_km > 0 ? `₹${item.fuel_cost_per_km.toFixed(2)}` : '-',
+    item.source || 'LOGOUT',
+    item.notes || '-',
+  ]);
+
+  tableData.push([
+    'TOTAL',
+    '',
+    `${items.length} Logs`,
+    '',
+    '',
+    `${totalKm.toFixed(1)} km`,
+    `₹${totalFuel.toFixed(2)}`,
+    `₹${costPerKm.toFixed(2)}`,
+    '',
+    '',
+  ]);
+
+  autoTable(doc, {
+    startY: 118,
+    head: [
+      [
+        'Date',
+        'Vehicle',
+        'Driver',
+        'Prev Odometer',
+        'Closing Odometer',
+        'Daily KM',
+        'Fuel',
+        'Cost/KM',
+        'Source',
+        'Notes',
+      ],
+    ],
+    body: tableData,
+    theme: 'grid',
+    headStyles: {
+      fillColor: [37, 99, 235],
+      textColor: 255,
+      fontStyle: 'bold',
+      fontSize: 9,
+    },
+    bodyStyles: {
+      fontSize: 8,
+      textColor: [51, 65, 85],
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    margin: { left: 40, right: 40 },
+    didParseCell: function (data) {
+      if (data.row.index === tableData.length - 1) {
+        data.cell.styles.fontStyle = 'bold';
+        data.cell.styles.fillColor = [226, 232, 240];
+      }
+    },
+  });
+
+  doc.save(filename);
+}
+
 

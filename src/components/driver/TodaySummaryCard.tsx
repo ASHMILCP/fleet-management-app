@@ -30,6 +30,8 @@ export const TodaySummaryCard: React.FC<TodaySummaryCardProps> = ({ summary }) =
     navyWorkingHoursText,
     uberWorkingHoursText,
     totalKm,
+    todayOdometerClosing,
+    previousOdometerReading,
     fuelExpense,
     uberEarnings = 0,
     uberRent = 0,
@@ -137,7 +139,21 @@ export const TodaySummaryCard: React.FC<TodaySummaryCardProps> = ({ summary }) =
                 <span className="text-xs font-bold text-emerald-700">KM</span>
               </div>
               <div className="text-[11px] text-emerald-700/80 font-medium">
-                Daily total KM run
+                {todayOdometerClosing !== null && todayOdometerClosing !== undefined && previousOdometerReading !== null && previousOdometerReading !== undefined ? (
+                  <span className="font-mono">
+                    {previousOdometerReading.toLocaleString()} &rarr; {todayOdometerClosing.toLocaleString()} km
+                  </span>
+                ) : todayOdometerClosing !== null && todayOdometerClosing !== undefined ? (
+                  <span className="font-mono">
+                    Odometer: {todayOdometerClosing.toLocaleString()} km
+                  </span>
+                ) : previousOdometerReading !== null && previousOdometerReading !== undefined ? (
+                  <span className="font-mono">
+                    Prev Odo: {previousOdometerReading.toLocaleString()} km
+                  </span>
+                ) : (
+                  'Daily total KM run'
+                )}
               </div>
             </div>
             <div className="mt-1.5 text-[10px] text-emerald-400">Mileage recorded today</div>

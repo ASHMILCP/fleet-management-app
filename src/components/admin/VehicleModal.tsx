@@ -22,6 +22,7 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
   const [registrationNumber, setRegistrationNumber] = useState('');
   const [model, setModel] = useState('');
   const [fuelType, setFuelType] = useState<FuelType>('CNG');
+  const [currentOdometer, setCurrentOdometer] = useState<string>('');
   const [isActive, setIsActive] = useState(true);
 
   useEffect(() => {
@@ -30,11 +31,17 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
         setRegistrationNumber(vehicle.registration_number);
         setModel(vehicle.model);
         setFuelType(vehicle.fuel_type);
+        setCurrentOdometer(
+          vehicle.current_odometer !== null && vehicle.current_odometer !== undefined
+            ? String(vehicle.current_odometer)
+            : ''
+        );
         setIsActive(vehicle.is_active);
       } else {
         setRegistrationNumber('');
         setModel('');
         setFuelType('CNG');
+        setCurrentOdometer('');
         setIsActive(true);
       }
     }
@@ -47,11 +54,18 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
       return;
     }
 
+    const parsedOdo = currentOdometer.trim() ? parseFloat(currentOdometer) : null;
+    if (parsedOdo !== null && (isNaN(parsedOdo) || parsedOdo < 0)) {
+      alert('Please enter a valid odometer reading');
+      return;
+    }
+
     FleetStore.saveVehicle({
       id: vehicle?.id,
       registration_number: registrationNumber.toUpperCase().trim(),
       model: model.trim(),
       fuel_type: fuelType,
+      current_odometer: parsedOdo,
       is_active: isActive,
     });
 
@@ -123,6 +137,24 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
               PETROL
             </button>
           </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
+            Current / Starting Odometer (KM)
+          </label>
+          <input
+            type="number"
+            step="0.1"
+            min="0"
+            value={currentOdometer}
+            onChange={(e) => setCurrentOdometer(e.target.value)}
+            placeholder="e.g. 48520 (Optional starting meter reading)"
+            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+          />
+          <p className="text-[11px] text-slate-500 mt-1">
+            Used as baseline to auto-calculate Day 1 KM. Automatically updates on driver logout.
+          </p>
         </div>
 
         <div className="flex items-center gap-3 pt-2">

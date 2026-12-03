@@ -6,19 +6,37 @@ import {
   DetailedReportItem,
   DutySessionReportItem,
   LoginAuditItem,
+  VehicleOdometerLog,
+  OdometerReportRow,
   Profile,
   Company,
   ReportFilterCriteria,
 } from '@/types';
 import { getTodayDateIST, formatDateIST, formatDateTimeIST, formatCurrencyINR } from '@/lib/timezone';
-import { exportToExcel, exportWorkingHoursToExcel, exportLoginDetailsToExcel } from '@/lib/export/excel';
-import { exportToCSV, exportWorkingHoursToCSV, exportLoginDetailsToCSV } from '@/lib/export/csv';
-import { exportToPDF, exportWorkingHoursToPDF, exportLoginDetailsToPDF } from '@/lib/export/pdf';
+import {
+  exportToExcel,
+  exportWorkingHoursToExcel,
+  exportLoginDetailsToExcel,
+  exportOdometerLogsToExcel,
+} from '@/lib/export/excel';
+import {
+  exportToCSV,
+  exportWorkingHoursToCSV,
+  exportLoginDetailsToCSV,
+  exportOdometerLogsToCSV,
+} from '@/lib/export/csv';
+import {
+  exportToPDF,
+  exportWorkingHoursToPDF,
+  exportLoginDetailsToPDF,
+  exportOdometerLogsToPDF,
+} from '@/lib/export/pdf';
 import { subscribeToDutyNotifications } from '@/lib/notifications';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { AddUberEarningsDialog } from '@/components/driver/AddUberEarningsDialog';
+import { AddOdometerDialog } from '@/components/driver/AddOdometerDialog';
 import { EditTripModal } from '@/components/admin/EditTripModal';
 import { EditDutySessionModal } from '@/components/admin/EditDutySessionModal';
 import { NavyDutyCalendar } from '@/components/shared/NavyDutyCalendar';
@@ -50,6 +68,7 @@ import {
   Edit2,
   Trash2,
   CalendarDays,
+  Gauge,
 } from 'lucide-react';
 
 export default function AdminReportsPage() {
@@ -58,8 +77,8 @@ export default function AdminReportsPage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [displayMode, setDisplayMode] = useState<'auto' | 'cards' | 'table'>('auto');
 
-  // Active Report Tab: 'trips' | 'hours' | 'calendar' | 'logins'
-  const [activeTab, setActiveTab] = useState<'trips' | 'hours' | 'calendar' | 'logins'>('trips');
+  // Active Report Tab: 'trips' | 'hours' | 'odometer' | 'calendar' | 'logins'
+  const [activeTab, setActiveTab] = useState<'trips' | 'hours' | 'odometer' | 'calendar' | 'logins'>('trips');
 
   // Filter state
   const today = getTodayDateIST();
@@ -77,10 +96,13 @@ export default function AdminReportsPage() {
   const [editingItem, setEditingItem] = useState<DetailedReportItem | null>(null);
   const [editingDutySession, setEditingDutySession] = useState<DutySessionReportItem | null>(null);
   const [isEditDutyModalOpen, setIsEditDutyModalOpen] = useState<boolean>(false);
+  const [isOdometerDialogOpen, setIsOdometerDialogOpen] = useState<boolean>(false);
+  const [editingOdometerLog, setEditingOdometerLog] = useState<VehicleOdometerLog | null>(null);
 
   // Report datasets
   const [reportItems, setReportItems] = useState<DetailedReportItem[]>([]);
   const [workingHoursItems, setWorkingHoursItems] = useState<DutySessionReportItem[]>([]);
+  const [odometerRows, setOdometerRows] = useState<OdometerReportRow[]>([]);
   const [loginAuditItems, setLoginAuditItems] = useState<LoginAuditItem[]>([]);
 
   // Selected driver object if specific driver is selected
@@ -109,14 +131,60 @@ export default function AdminReportsPage() {
       setDrivers(currentDrivers);
       setCompanies(currentCompanies);
 
-      const [tripData, hoursData, loginsData] = await Promise.all([
+      const [tripData, hoursData, loginsData, allOdoLogs, allFuelLogs] = await Promise.all([
         FleetStore.fetchDetailedReportsAsync(filterCriteria),
         FleetStore.fetchWorkingHoursReportsAsync(filterCriteria),
         FleetStore.fetchLoginAuditsAsync(filterCriteria),
+        FleetStore.fetchOdometerLogsAsync(),
+        FleetStore.fetchFuelLogsAsync(),
       ]);
+
+      const currentVehicles = FleetStore.getVehicles();
+      const vehicleMap = new Map(currentVehicles.map((v) => [v.id, v]));
+      const driverMap = new Map(currentDrivers.map((d) => [d.id, d]));
+
+      const filteredOdo: OdometerReportRow[] = allOdoLogs
+        .filter((o) => {
+          if (filterCriteria.startDate && o.log_date < filterCriteria.startDate) return false;
+          if (filterCriteria.endDate && o.log_date > filterCriteria.endDate) return false;
+          if (filterCriteria.driverId !== 'ALL' && o.driver_id !== filterCriteria.driverId) return false;
+          return true;
+        })
+        .sort((a, b) => (b.log_date > a.log_date ? 1 : b.log_date < a.log_date ? -1 : 0))
+        .map((o) => {
+          const v = vehicleMap.get(o.vehicle_id);
+          const drv = o.driver_id ? driverMap.get(o.driver_id) : undefined;
+          const fuelAmt = allFuelLogs
+            .filter(
+              (f) =>
+                f.log_date === o.log_date &&
+                ((o.vehicle_id && f.vehicle_id === o.vehicle_id) || (o.driver_id && f.driver_id === o.driver_id))
+            )
+            .reduce((sum, f) => sum + Number(f.amount || 0), 0);
+          const costPerKm = o.daily_km > 0 && fuelAmt > 0 ? parseFloat((fuelAmt / o.daily_km).toFixed(2)) : 0;
+
+          return {
+            id: o.id,
+            log_date: o.log_date,
+            vehicle_id: o.vehicle_id,
+            vehicle_reg: v?.registration_number || 'Unassigned',
+            vehicle_model: v?.model,
+            driver_id: o.driver_id,
+            driver_name: drv?.full_name || 'Driver',
+            opening_odometer: o.opening_odometer ?? null,
+            closing_odometer: Number(o.closing_odometer || 0),
+            daily_km: Number(o.daily_km || 0),
+            fuel_amount: parseFloat(fuelAmt.toFixed(2)),
+            fuel_cost_per_km: costPerKm,
+            source: o.source,
+            notes: o.notes,
+            raw: o,
+          };
+        });
 
       setReportItems(tripData);
       setWorkingHoursItems(hoursData);
+      setOdometerRows(filteredOdo);
       setLoginAuditItems(loginsData);
     } catch (err) {
       console.error('Error refreshing report data:', err);
@@ -294,6 +362,23 @@ export default function AdminReportsPage() {
     }));
   };
 
+  const odometerTotalKm = useMemo(
+    () => odometerRows.reduce((sum, r) => sum + Number(r.daily_km || 0), 0),
+    [odometerRows]
+  );
+  const odometerTotalFuel = useMemo(
+    () => odometerRows.reduce((sum, r) => sum + Number(r.fuel_amount || 0), 0),
+    [odometerRows]
+  );
+  const odometerAvgCostPerKm =
+    odometerTotalKm > 0 ? parseFloat((odometerTotalFuel / odometerTotalKm).toFixed(2)) : 0;
+
+  const handleDeleteOdometerRow = async (row: OdometerReportRow) => {
+    if (!window.confirm(`Delete odometer reading for ${row.vehicle_reg} on ${row.log_date}?`)) return;
+    await FleetStore.deleteOdometerLogAsync(row.id);
+    await refreshReportData();
+  };
+
   const driverFilePrefix = activeSelectedDriver
     ? `${activeSelectedDriver.username || activeSelectedDriver.full_name.toLowerCase().replace(/\s+/g, '-')}-`
     : '';
@@ -304,6 +389,11 @@ export default function AdminReportsPage() {
       exportWorkingHoursToExcel(
         workingHoursItems,
         `working-hours-${driverFilePrefix}${startDate}-to-${endDate}.xlsx`
+      );
+    } else if (activeTab === 'odometer') {
+      exportOdometerLogsToExcel(
+        odometerRows,
+        `odometer-daily-km-${driverFilePrefix}${startDate}-to-${endDate}.xlsx`
       );
     } else if (activeTab === 'logins') {
       exportLoginDetailsToExcel(
@@ -324,6 +414,11 @@ export default function AdminReportsPage() {
         workingHoursItems,
         `working-hours-${driverFilePrefix}${startDate}-to-${endDate}.csv`
       );
+    } else if (activeTab === 'odometer') {
+      exportOdometerLogsToCSV(
+        odometerRows,
+        `odometer-daily-km-${driverFilePrefix}${startDate}-to-${endDate}.csv`
+      );
     } else if (activeTab === 'logins') {
       exportLoginDetailsToCSV(
         loginAuditItems,
@@ -343,6 +438,12 @@ export default function AdminReportsPage() {
         workingHoursItems,
         filterCriteria,
         `working-hours-${driverFilePrefix}${startDate}-to-${endDate}.pdf`
+      );
+    } else if (activeTab === 'odometer') {
+      exportOdometerLogsToPDF(
+        odometerRows,
+        filterCriteria,
+        `odometer-daily-km-${driverFilePrefix}${startDate}-to-${endDate}.pdf`
       );
     } else if (activeTab === 'logins') {
       exportLoginDetailsToPDF(
@@ -412,6 +513,18 @@ export default function AdminReportsPage() {
           <Button
             variant="outline"
             size="sm"
+            onClick={() => {
+              setEditingOdometerLog(null);
+              setIsOdometerDialogOpen(true);
+            }}
+            className="border-blue-300 text-blue-700 bg-blue-50/70 hover:bg-blue-100 hover:text-blue-800 font-bold"
+            leftIcon={<Gauge className="w-4 h-4 text-blue-600" />}
+          >
+            + Add Odometer
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => setIsUberDialogOpen(true)}
             className="border-emerald-300 text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 hover:text-emerald-800 font-bold"
             leftIcon={<Car className="w-4 h-4 text-emerald-600" />}
@@ -469,6 +582,25 @@ export default function AdminReportsPage() {
               }`}
             >
               {workingHoursItems.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('odometer')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
+              activeTab === 'odometer'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <Gauge className="w-4 h-4" />
+            <span>Odometer &amp; Daily KM</span>
+            <span
+              className={`text-xs px-2 py-0.5 rounded-full ${
+                activeTab === 'odometer' ? 'bg-emerald-800 text-emerald-100' : 'bg-slate-200/70 text-slate-600'
+              }`}
+            >
+              {odometerRows.length}
             </span>
           </button>
 
@@ -1639,6 +1771,178 @@ export default function AdminReportsPage() {
         </Card>
       )}
 
+      {activeTab === 'odometer' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                Odometer Entries
+              </span>
+              <div className="text-xl sm:text-2xl font-black text-slate-900 mt-1 font-mono">
+                {odometerRows.length}
+              </div>
+              <span className="text-[11px] text-slate-400">Closing readings logged</span>
+            </div>
+
+            <div className="bg-gradient-to-br from-emerald-600 to-teal-700 p-4 sm:p-5 rounded-2xl text-white shadow-md">
+              <span className="text-xs font-semibold text-emerald-100 uppercase tracking-wider">
+                Total Vehicle Running KM
+              </span>
+              <div className="text-xl sm:text-2xl font-black mt-1 font-mono">
+                {odometerTotalKm.toFixed(1)} km
+              </div>
+              <span className="text-[11px] text-emerald-100">Calculated Today - Yesterday</span>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                Fuel Expense (Matched Days)
+              </span>
+              <div className="text-xl sm:text-2xl font-black text-amber-700 mt-1 font-mono">
+                {formatCurrencyINR(odometerTotalFuel)}
+              </div>
+              <span className="text-[11px] text-slate-400">Across logged dates</span>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                Avg Fuel Cost / KM
+              </span>
+              <div className="text-xl sm:text-2xl font-black text-blue-700 mt-1 font-mono">
+                {formatCurrencyINR(odometerAvgCostPerKm)}
+              </div>
+              <span className="text-[11px] text-slate-400">Odometer distance efficiency</span>
+            </div>
+          </div>
+
+          <Card
+            title={
+              <div className="flex items-center gap-2">
+                <Gauge className="w-5 h-5 text-emerald-600" />
+                <span className="font-bold text-slate-800 text-sm sm:text-base">
+                  Vehicle Odometer &amp; Daily Running KM Ledger ({odometerRows.length})
+                </span>
+              </div>
+            }
+            subtitle="Daily Vehicle KM = Today Closing Odometer - Previous Closing Odometer"
+            action={
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setEditingOdometerLog(null);
+                  setIsOdometerDialogOpen(true);
+                }}
+                className="text-blue-700 border-blue-200 bg-blue-50/70 hover:bg-blue-100"
+                leftIcon={<Gauge className="w-4 h-4" />}
+              >
+                + Add / Fix Reading
+              </Button>
+            }
+          >
+            {odometerRows.length === 0 ? (
+              <div className="text-center py-12 text-slate-400">
+                <Gauge className="w-12 h-12 mx-auto mb-2 opacity-30 stroke-[1.5]" />
+                <p className="text-base font-semibold text-slate-600">No odometer readings found in date range</p>
+                <p className="text-xs text-slate-400 mt-1">
+                  Odometer readings are recorded on driver final logout or manually via &ldquo;+ Add Odometer&rdquo;.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 text-slate-600 text-xs uppercase font-bold tracking-wider border-b border-slate-200">
+                    <tr>
+                      <th className="py-3.5 px-4">Date</th>
+                      <th className="py-3.5 px-4">Vehicle</th>
+                      <th className="py-3.5 px-4">Driver</th>
+                      <th className="py-3.5 px-4 text-right">Prev Odometer</th>
+                      <th className="py-3.5 px-4 text-right">Closing Odometer</th>
+                      <th className="py-3.5 px-4 text-right">Daily Running KM</th>
+                      <th className="py-3.5 px-4 text-right">Fuel</th>
+                      <th className="py-3.5 px-4 text-right">Cost/KM</th>
+                      <th className="py-3.5 px-4 text-center">Source</th>
+                      <th className="py-3.5 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {odometerRows.map((row) => (
+                      <tr key={row.id} className="hover:bg-slate-50/60 transition-colors">
+                        <td className="py-3.5 px-4 font-mono text-xs font-bold text-slate-900 whitespace-nowrap">
+                          {row.log_date}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono text-xs font-semibold text-slate-800 whitespace-nowrap">
+                          {row.vehicle_reg}
+                        </td>
+                        <td className="py-3.5 px-4 font-semibold text-slate-800 whitespace-nowrap">
+                          {row.driver_name}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-600">
+                          {row.opening_odometer !== null && row.opening_odometer !== undefined
+                            ? `${row.opening_odometer.toLocaleString()} km`
+                            : <span className="italic text-slate-400">Baseline</span>}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-xs font-bold text-slate-900">
+                          {row.closing_odometer.toLocaleString()} km
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-sm font-black text-emerald-700">
+                          {row.opening_odometer !== null && row.opening_odometer !== undefined
+                            ? `${row.daily_km.toFixed(1)} km`
+                            : '0.0 km'}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-xs text-amber-700 font-semibold">
+                          {row.fuel_amount > 0 ? formatCurrencyINR(row.fuel_amount) : '-'}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-xs text-blue-700 font-semibold">
+                          {row.fuel_cost_per_km > 0 ? formatCurrencyINR(row.fuel_cost_per_km) : '-'}
+                        </td>
+                        <td className="py-3.5 px-4 text-center">
+                          <Badge
+                            variant={
+                              row.source === 'LOGOUT'
+                                ? 'success'
+                                : row.source === 'ADMIN'
+                                ? 'purple'
+                                : 'info'
+                            }
+                            size="sm"
+                          >
+                            {row.source || 'LOGOUT'}
+                          </Badge>
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingOdometerLog(row.raw);
+                                setIsOdometerDialogOpen(true);
+                              }}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+                              title="Edit Odometer Reading"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteOdometerRow(row)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                              title="Delete Odometer Reading"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
       {activeTab === 'calendar' && (
         <NavyDutyCalendar
           mode="ADMIN"
@@ -1838,6 +2142,19 @@ export default function AdminReportsPage() {
           setEditingDutySession(null);
         }}
         session={editingDutySession}
+        onSaved={refreshReportData}
+      />
+
+      {/* ADD / EDIT VEHICLE ODOMETER MODAL */}
+      <AddOdometerDialog
+        mode="ADMIN"
+        driverId={selectedDriverId !== 'ALL' ? selectedDriverId : undefined}
+        editingLog={editingOdometerLog}
+        isOpen={isOdometerDialogOpen}
+        onClose={() => {
+          setIsOdometerDialogOpen(false);
+          setEditingOdometerLog(null);
+        }}
         onSaved={refreshReportData}
       />
     </div>

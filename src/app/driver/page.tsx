@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { FleetStore } from '@/lib/store';
-import { Profile, FuelLog, UberEarning, DriverTodaySummary } from '@/types';
+import { Profile, FuelLog, UberEarning, VehicleOdometerLog, DriverTodaySummary } from '@/types';
 import {
   getTodayDateIST,
   getYesterdayDateIST,
@@ -14,6 +14,7 @@ import {
 import { DutyToggle } from '@/components/driver/DutyToggle';
 import { AddFuelDialog } from '@/components/driver/AddFuelDialog';
 import { AddUberEarningsDialog } from '@/components/driver/AddUberEarningsDialog';
+import { AddOdometerDialog } from '@/components/driver/AddOdometerDialog';
 import { TodaySummaryCard } from '@/components/driver/TodaySummaryCard';
 import { deleteTripAction } from '@/actions/trips';
 import { deleteFuelLogAction } from '@/actions/fuel';
@@ -30,6 +31,7 @@ import {
   Trash2,
   Edit2,
   History,
+  Gauge,
 } from 'lucide-react';
 
 export default function DriverDashboard() {
@@ -37,7 +39,9 @@ export default function DriverDashboard() {
   const [currentUser, setCurrentUser] = useState<Profile | null>(null);
   const [isFuelDialogOpen, setIsFuelDialogOpen] = useState(false);
   const [isUberDialogOpen, setIsUberDialogOpen] = useState(false);
+  const [isOdometerDialogOpen, setIsOdometerDialogOpen] = useState(false);
   const [editingUber, setEditingUber] = useState<UberEarning | null>(null);
+  const [editingOdometer, setEditingOdometer] = useState<VehicleOdometerLog | null>(null);
   const [todaySummary, setTodaySummary] = useState<DriverTodaySummary>({
     dutySession: null,
     startTime: null,
@@ -56,6 +60,7 @@ export default function DriverDashboard() {
   });
   const [todayFuelLogs, setTodayFuelLogs] = useState<FuelLog[]>([]);
   const [recentUberLogs, setRecentUberLogs] = useState<UberEarning[]>([]);
+  const [recentOdometerLogs, setRecentOdometerLogs] = useState<VehicleOdometerLog[]>([]);
   const [refreshIndex, setRefreshIndex] = useState(0);
 
   const refreshData = useCallback(async () => {
@@ -68,10 +73,11 @@ export default function DriverDashboard() {
     setCurrentUser(user);
 
     try {
-      const [summary, allFuel, allUber] = await Promise.all([
+      const [summary, allFuel, allUber, allOdometer] = await Promise.all([
         FleetStore.fetchDriverTodaySummaryAsync(user.id),
         FleetStore.fetchFuelLogsAsync(),
         FleetStore.fetchUberEarningsAsync(),
+        FleetStore.fetchOdometerLogsAsync(),
       ]);
 
       setTodaySummary(summary);
@@ -91,6 +97,16 @@ export default function DriverDashboard() {
           return (b.created_at || '').localeCompare(a.created_at || '');
         });
       setRecentUberLogs(userUberRecent);
+
+      const driverVehicleId = summary?.dutySession?.vehicle_id || user.assigned_vehicle_id;
+      const userOdoRecent = allOdometer
+        .filter(
+          (o) =>
+            isTodayOrYesterdayIST(o.log_date) &&
+            (o.driver_id === user.id || (driverVehicleId && o.vehicle_id === driverVehicleId))
+        )
+        .sort((a, b) => (b.log_date > a.log_date ? 1 : b.log_date < a.log_date ? -1 : 0));
+      setRecentOdometerLogs(userOdoRecent);
     } catch (err) {
       console.error('Error refreshing driver data:', err);
     }
@@ -129,6 +145,16 @@ export default function DriverDashboard() {
       handleStateChange();
     } catch (err: any) {
       alert('Could not delete fuel entry: ' + (err.message || 'Error'));
+    }
+  };
+
+  const handleDeleteOdometer = async (odoId: string) => {
+    if (!window.confirm('Delete this odometer reading?')) return;
+    try {
+      await FleetStore.deleteOdometerLogAsync(odoId);
+      handleStateChange();
+    } catch (err: any) {
+      alert('Could not delete odometer reading: ' + (err.message || 'Error'));
     }
   };
 
@@ -184,6 +210,18 @@ export default function DriverDashboard() {
             leftIcon={<Fuel className="w-4 h-4 text-amber-600" />}
           >
             Add Fuel
+          </Button>
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => {
+              setEditingOdometer(null);
+              setIsOdometerDialogOpen(true);
+            }}
+            className="border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-blue-800"
+            leftIcon={<Gauge className="w-4 h-4 text-blue-600" />}
+          >
+            Add Odometer
           </Button>
           <Button
             variant="secondary"
@@ -259,6 +297,29 @@ export default function DriverDashboard() {
               className="mt-6 w-full py-3 px-4 rounded-xl bg-white text-amber-700 font-bold text-sm hover:bg-amber-50 transition-colors shadow-sm flex items-center justify-center gap-2 group"
             >
               <span>Record Fuel Slip</span>
+              <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+            </button>
+          </div>
+
+          {/* Tile 3: Manual Odometer Fallback */}
+          <div className="bg-gradient-to-br from-blue-600 to-indigo-700 rounded-3xl p-6 text-white shadow-lg shadow-blue-600/20 flex flex-col justify-between">
+            <div>
+              <div className="w-12 h-12 rounded-2xl bg-white/10 flex items-center justify-center mb-4">
+                <Gauge className="w-6 h-6 text-white" />
+              </div>
+              <h3 className="text-lg font-bold">Manual Odometer Entry</h3>
+              <p className="text-xs text-blue-100 mt-1 leading-relaxed">
+                Missed the logout popup or need to fix today/yesterday&apos;s meter reading? Enter closing KM manually here.
+              </p>
+            </div>
+            <button
+              onClick={() => {
+                setEditingOdometer(null);
+                setIsOdometerDialogOpen(true);
+              }}
+              className="mt-6 w-full py-3 px-4 rounded-xl bg-white text-blue-800 font-bold text-sm hover:bg-blue-50 transition-colors shadow-sm flex items-center justify-center gap-2 group"
+            >
+              <span>Add Odometer KM</span>
               <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
             </button>
           </div>
@@ -377,6 +438,111 @@ export default function DriverDashboard() {
             )}
           </Card>
 
+          {/* Today & Yesterday Vehicle Odometer Logs */}
+          <Card
+            title={
+              <div className="flex items-center gap-2">
+                <Gauge className="w-4 h-4 text-blue-600" />
+                <span>Odometer &amp; Daily KM — Today &amp; Yesterday ({recentOdometerLogs.length})</span>
+              </div>
+            }
+            subtitle="Auto-calculated as Closing Odometer - Previous Day Odometer"
+            action={
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setEditingOdometer(null);
+                  setIsOdometerDialogOpen(true);
+                }}
+                className="h-8 px-2.5 text-xs text-blue-700 hover:text-blue-800 hover:bg-blue-50 border-blue-200"
+                leftIcon={<PlusCircle className="w-3.5 h-3.5" />}
+              >
+                + Add Odometer
+              </Button>
+            }
+          >
+            {recentOdometerLogs.length === 0 ? (
+              <div className="text-center py-6 text-slate-400">
+                <Gauge className="w-8 h-8 mx-auto mb-1 opacity-30 stroke-[1.5]" />
+                <p className="text-xs font-semibold text-slate-600">No odometer readings for today or yesterday</p>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Captured automatically on final logout, or click &ldquo;Add Odometer&rdquo; above.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {recentOdometerLogs.map((odo) => {
+                  const isYesterday = odo.log_date === getYesterdayDateIST();
+                  const vehicleObj = FleetStore.getVehicles().find((v) => v.id === odo.vehicle_id);
+                  return (
+                    <div
+                      key={odo.id}
+                      className="py-3 flex items-center justify-between hover:bg-slate-50/50 rounded-xl px-2 transition-colors gap-2"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Badge variant={isYesterday ? 'warning' : 'info'} size="sm">
+                          {isYesterday ? 'Yesterday' : 'Today'}
+                        </Badge>
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900 font-mono">
+                            {odo.opening_odometer != null
+                              ? `${odo.opening_odometer.toLocaleString()} -> ${odo.closing_odometer.toLocaleString()} km`
+                              : `${odo.closing_odometer.toLocaleString()} km (Baseline)`}
+                          </div>
+                          <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
+                            <span>{odo.log_date}</span>
+                            {vehicleObj && (
+                              <>
+                                <span>&bull;</span>
+                                <span className="font-mono text-slate-600">{vehicleObj.registration_number}</span>
+                              </>
+                            )}
+                            {odo.notes && (
+                              <>
+                                <span>&bull;</span>
+                                <span className="truncate">{odo.notes}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right mr-1">
+                          <span className="text-base font-extrabold text-emerald-700 font-mono">
+                            {odo.opening_odometer != null ? `${odo.daily_km.toFixed(1)} KM` : 'Baseline'}
+                          </span>
+                          <span className="text-[10px] text-slate-400 block">
+                            {odo.opening_odometer != null ? 'Daily Running' : 'Starting Meter'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingOdometer(odo);
+                            setIsOdometerDialogOpen(true);
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+                          title="Edit Odometer"
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteOdometer(odo.id)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                          title="Delete Odometer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+
           {/* Today's Fuel Logs */}
           <Card
             title={
@@ -480,6 +646,18 @@ export default function DriverDashboard() {
               setEditingUber(null);
             }}
             onUberEarningAdded={handleStateChange}
+          />
+          <AddOdometerDialog
+            driverId={currentUser.id}
+            defaultVehicleId={todaySummary?.dutySession?.vehicle_id || currentUser.assigned_vehicle_id}
+            editingLog={editingOdometer}
+            mode="DRIVER"
+            isOpen={isOdometerDialogOpen}
+            onClose={() => {
+              setIsOdometerDialogOpen(false);
+              setEditingOdometer(null);
+            }}
+            onSaved={handleStateChange}
           />
         </>
       )}

@@ -121,6 +121,7 @@ export default function AdminVehiclesPage() {
                 <th className="py-3.5 px-4">Registration Plate</th>
                 <th className="py-3.5 px-4">Vehicle Model</th>
                 <th className="py-3.5 px-4">Fuel Type</th>
+                <th className="py-3.5 px-4 text-right">Current Odometer</th>
                 <th className="py-3.5 px-4 text-center">Status</th>
                 <th className="py-3.5 px-4 text-right">Actions</th>
               </tr>
@@ -147,6 +148,12 @@ export default function AdminVehiclesPage() {
                       <Fuel className="w-3 h-3" />
                       {vehicle.fuel_type}
                     </Badge>
+                  </td>
+
+                  <td className="py-4 px-4 text-right font-mono text-xs font-bold text-slate-800">
+                    {vehicle.current_odometer !== null && vehicle.current_odometer !== undefined
+                      ? `${Number(vehicle.current_odometer).toLocaleString()} km`
+                      : <span className="text-slate-400 font-normal italic">Not set</span>}
                   </td>
 
                   <td className="py-4 px-4 text-center">
@@ -210,6 +217,14 @@ export default function AdminVehiclesPage() {
                 <div>
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Model</span>
                   <span className="font-semibold text-slate-800">{vehicle.model}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block">Odometer</span>
+                  <span className="font-mono text-xs font-bold text-slate-800">
+                    {vehicle.current_odometer !== null && vehicle.current_odometer !== undefined
+                      ? `${Number(vehicle.current_odometer).toLocaleString()} km`
+                      : 'Not set'}
+                  </span>
                 </div>
                 <div>
                   <span className="text-[10px] uppercase font-bold text-slate-400 block text-right">Fuel</span>

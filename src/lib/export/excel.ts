@@ -1,4 +1,4 @@
-import { DetailedReportItem, DutySessionReportItem, LoginAuditItem } from '@/types';
+import { DetailedReportItem, DutySessionReportItem, LoginAuditItem, OdometerReportRow } from '@/types';
 import { formatDateTimeIST } from '@/lib/timezone';
 import * as XLSX from 'xlsx';
 
@@ -173,4 +173,52 @@ export function exportLoginDetailsToExcel(
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Login Details');
   XLSX.writeFile(workbook, filename);
 }
+
+export function exportOdometerLogsToExcel(
+  items: OdometerReportRow[],
+  filename: string = 'odometer-daily-km-report.xlsx'
+) {
+  if (!items || items.length === 0) {
+    alert('No odometer logs available to export');
+    return;
+  }
+
+  const dataRows = items.map((item) => ({
+    'Date': item.log_date,
+    'Vehicle Plate': item.vehicle_reg || 'Unassigned',
+    'Driver Name': item.driver_name || 'N/A',
+    'Previous Odometer (KM)':
+      item.opening_odometer !== null && item.opening_odometer !== undefined
+        ? item.opening_odometer
+        : 'Baseline',
+    'Closing Odometer (KM)': item.closing_odometer,
+    'Daily Running KM': item.daily_km,
+    'Fuel Expense (₹)': item.fuel_amount,
+    'Fuel Cost / KM (₹)': item.fuel_cost_per_km,
+    'Source': item.source || 'LOGOUT',
+    'Notes': item.notes || '',
+  }));
+
+  const totalKm = items.reduce((s, r) => s + Number(r.daily_km || 0), 0);
+  const totalFuel = items.reduce((s, r) => s + Number(r.fuel_amount || 0), 0);
+
+  dataRows.push({
+    'Date': 'TOTAL',
+    'Vehicle Plate': '',
+    'Driver Name': `${items.length} Entries`,
+    'Previous Odometer (KM)': '',
+    'Closing Odometer (KM)': '' as any,
+    'Daily Running KM': parseFloat(totalKm.toFixed(1)),
+    'Fuel Expense (₹)': parseFloat(totalFuel.toFixed(2)),
+    'Fuel Cost / KM (₹)': totalKm > 0 ? parseFloat((totalFuel / totalKm).toFixed(2)) : 0,
+    'Source': '' as any,
+    'Notes': '',
+  });
+
+  const worksheet = XLSX.utils.json_to_sheet(dataRows);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Odometer & Daily KM');
+  XLSX.writeFile(workbook, filename);
+}
+
 

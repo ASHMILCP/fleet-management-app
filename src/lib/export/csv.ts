@@ -1,4 +1,4 @@
-import { DetailedReportItem, DutySessionReportItem, LoginAuditItem } from '@/types';
+import { DetailedReportItem, DutySessionReportItem, LoginAuditItem, OdometerReportRow } from '@/types';
 import { formatDateTimeIST } from '@/lib/timezone';
 
 export function exportToCSV(items: DetailedReportItem[], filename: string = 'fleet-report.csv') {
@@ -89,6 +89,7 @@ export function exportToCSV(items: DetailedReportItem[], filename: string = 'fle
   URL.revokeObjectURL(url);
 }
 
+
 export function exportWorkingHoursToCSV(
   items: DutySessionReportItem[],
   filename: string = 'working-hours-report.csv'
@@ -177,6 +178,7 @@ export function exportWorkingHoursToCSV(
   URL.revokeObjectURL(url);
 }
 
+
 export function exportLoginDetailsToCSV(
   items: LoginAuditItem[],
   filename: string = 'login-details-report.csv'
@@ -220,4 +222,73 @@ export function exportLoginDetailsToCSV(
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
+export function exportOdometerLogsToCSV(
+  items: OdometerReportRow[],
+  filename: string = 'odometer-daily-km-report.csv'
+) {
+  if (!items || items.length === 0) {
+    alert('No odometer logs available to export');
+    return;
+  }
+
+  const headers = [
+    'Date',
+    'Vehicle Plate',
+    'Driver Name',
+    'Previous Odometer (KM)',
+    'Closing Odometer (KM)',
+    'Daily Running KM',
+    'Fuel Expense (₹)',
+    'Fuel Cost / KM (₹)',
+    'Source',
+    'Notes',
+  ];
+
+  const rows = items.map((item) => [
+    item.log_date,
+    `"${(item.vehicle_reg || 'Unassigned').replace(/"/g, '""')}"`,
+    `"${(item.driver_name || 'N/A').replace(/"/g, '""')}"`,
+    item.opening_odometer !== null && item.opening_odometer !== undefined
+      ? item.opening_odometer.toFixed(1)
+      : 'Baseline',
+    item.closing_odometer.toFixed(1),
+    item.daily_km.toFixed(1),
+    item.fuel_amount.toFixed(2),
+    item.fuel_cost_per_km.toFixed(2),
+    item.source || 'LOGOUT',
+    `"${(item.notes || '').replace(/"/g, '""')}"`,
+  ]);
+
+  const totalKm = items.reduce((s, r) => s + Number(r.daily_km || 0), 0);
+  const totalFuel = items.reduce((s, r) => s + Number(r.fuel_amount || 0), 0);
+  const avgFuelPerKm = totalKm > 0 ? (totalFuel / totalKm).toFixed(2) : '0.00';
+
+  const totalRow = [
+    'TOTAL',
+    '',
+    `"${items.length} Entries"`,
+    '',
+    '',
+    totalKm.toFixed(1),
+    totalFuel.toFixed(2),
+    avgFuelPerKm,
+    '',
+    '',
+  ];
+
+  const csvContent =
+    '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(',')), totalRow.join(',')].join('\r\n');
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 
