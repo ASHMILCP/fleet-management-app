@@ -24,6 +24,7 @@ import {
   Smartphone,
   Download,
   Fuel,
+  CalendarDays,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { AdminProfileModal } from '@/components/admin/AdminProfileModal';
@@ -60,6 +61,7 @@ export const Navbar: React.FC = () => {
 
   const adminNavItems = [
     { label: 'Overview', href: '/admin', icon: <Gauge className="w-4 h-4" /> },
+    { label: 'Navy Calendar', href: '/admin/navy-calendar', icon: <CalendarDays className="w-4 h-4" /> },
     { label: 'Drivers', href: '/admin/drivers', icon: <Users className="w-4 h-4" /> },
     { label: 'Vehicles', href: '/admin/vehicles', icon: <Truck className="w-4 h-4" /> },
     { label: 'Contracts', href: '/admin/companies', icon: <Building2 className="w-4 h-4" /> },
@@ -68,6 +70,7 @@ export const Navbar: React.FC = () => {
 
   const driverNavItems = [
     { label: 'Driver Dashboard', href: '/driver', icon: <Compass className="w-4 h-4" /> },
+    { label: 'Navy Calendar', href: '/driver/navy-calendar', icon: <CalendarDays className="w-4 h-4" /> },
     { label: 'Fuel History', href: '/driver/fuel-history', icon: <Fuel className="w-4 h-4" /> },
     { label: 'Trip History', href: '/driver/history', icon: <FileSpreadsheet className="w-4 h-4" /> },
   ];

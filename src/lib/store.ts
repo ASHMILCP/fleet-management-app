@@ -1714,6 +1714,7 @@ export class FleetStore {
     sessionId: string,
     updates: {
       duty_type?: DutyType;
+      vehicle_id?: string | null;
       start_time?: string;
       end_time?: string | null;
       total_km?: number;
@@ -1728,6 +1729,7 @@ export class FleetStore {
     const nextStart = updates.start_time || existing?.start_time || new Date().toISOString();
     const nextEnd = updates.end_time !== undefined ? updates.end_time : (existing?.end_time || null);
     const nextSessionDate = getDateISTFromTimestamp(nextStart);
+    const nextVehicleId = updates.vehicle_id !== undefined ? (updates.vehicle_id || undefined) : existing?.vehicle_id;
     const calc = calculateWorkingHours(nextStart, nextEnd);
     const totalMinutes = calc.totalMinutes;
     const navyRev = nextDutyType === 'NAVY' ? calculateNavyContractRevenue(totalMinutes, this.getNavyContractSettings()) : null;
@@ -1736,6 +1738,7 @@ export class FleetStore {
       sessions[idx] = {
         ...sessions[idx],
         duty_type: nextDutyType,
+        vehicle_id: nextVehicleId,
         start_time: nextStart,
         end_time: nextEnd,
         session_date: nextSessionDate,
@@ -1761,6 +1764,7 @@ export class FleetStore {
           session_date: nextSessionDate,
           total_working_minutes: totalMinutes,
         };
+        if (updates.vehicle_id !== undefined) corePayload.vehicle_id = updates.vehicle_id || null;
         if (updates.total_km !== undefined) corePayload.total_km = Number(updates.total_km);
         if (updates.notes !== undefined) corePayload.notes = updates.notes || null;
 
@@ -1782,6 +1786,91 @@ export class FleetStore {
     }
 
     return idx !== -1 ? sessions[idx] : null;
+  }
+
+  static async createManualDutySessionAsync(params: {
+    driver_id: string;
+    vehicle_id?: string | null;
+    duty_type?: DutyType;
+    session_date: string; // YYYY-MM-DD (IST)
+    start_time: string; // ISO string
+    end_time: string; // ISO string
+    total_km?: number;
+    notes?: string;
+  }): Promise<DutySession> {
+    const dutyType: DutyType = params.duty_type || 'NAVY';
+    const calc = calculateWorkingHours(params.start_time, params.end_time);
+    const totalMinutes = calc.totalMinutes;
+    const navyRev = dutyType === 'NAVY' ? calculateNavyContractRevenue(totalMinutes, this.getNavyContractSettings()) : null;
+
+    const newSession: DutySession = {
+      id: generateUUID(),
+      driver_id: params.driver_id,
+      vehicle_id: params.vehicle_id || undefined,
+      duty_type: dutyType,
+      session_date: params.session_date,
+      start_time: params.start_time,
+      end_time: params.end_time,
+      status: 'COMPLETED',
+      total_km: Number(params.total_km || 0),
+      total_working_minutes: totalMinutes,
+      base_revenue: navyRev ? navyRev.baseRevenue : undefined,
+      extra_minutes: navyRev ? navyRev.extraMinutes : undefined,
+      extra_revenue: navyRev ? navyRev.extraRevenue : undefined,
+      total_revenue: navyRev ? navyRev.totalRevenue : undefined,
+      notes: params.notes?.trim() || undefined,
+      created_at: new Date().toISOString(),
+    };
+
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      try {
+        const supabase = createClient();
+        // Ensure driver exists in drivers table to avoid FK failures
+        const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', params.driver_id).maybeSingle();
+        if (!drvCheck) {
+          const { data: drvUserCheck } = await supabase.from('drivers').select('id').eq('user_id', params.driver_id).maybeSingle();
+          if (!drvUserCheck) {
+            await supabase.from('drivers').insert({
+              id: params.driver_id,
+              user_id: params.driver_id,
+              driver_id_code: 'DRV-' + params.driver_id.slice(0, 6).toUpperCase(),
+              status: 'ACTIVE',
+            }).then(() => null, () => null);
+          }
+        }
+
+        const payload: Record<string, any> = {
+          id: newSession.id,
+          driver_id: newSession.driver_id,
+          vehicle_id: newSession.vehicle_id || null,
+          duty_type: newSession.duty_type,
+          session_date: newSession.session_date,
+          start_time: newSession.start_time,
+          end_time: newSession.end_time,
+          total_working_minutes: newSession.total_working_minutes,
+          total_km: newSession.total_km,
+          notes: newSession.notes || null,
+          base_revenue: navyRev ? navyRev.baseRevenue : null,
+          extra_minutes: navyRev ? navyRev.extraMinutes : 0,
+          extra_revenue: navyRev ? navyRev.extraRevenue : 0,
+          total_revenue: navyRev ? navyRev.totalRevenue : null,
+        };
+
+        const { data, error } = await supabase.from('duty_sessions').insert(payload).select().single();
+        if (error) {
+          throw new Error(error.message || 'Failed to save Navy duty session to cloud');
+        }
+        if (data?.id) newSession.id = data.id;
+      } catch (err) {
+        console.error('Supabase createManualDutySessionAsync error:', err);
+        throw err;
+      }
+    }
+
+    const sessions = this.getDutySessions();
+    sessions.unshift(newSession);
+    setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
+    return newSession;
   }
 
   static async deleteDutySessionAsync(sessionId: string): Promise<void> {

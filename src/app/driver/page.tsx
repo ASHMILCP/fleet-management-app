@@ -25,6 +25,7 @@ import {
   PlusCircle,
   Car,
   Calendar,
+  CalendarDays,
   ArrowRight,
   Trash2,
   Edit2,
@@ -158,6 +159,15 @@ export default function DriverDashboard() {
 
         {/* QUICK ACTION SHORTCUTS */}
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => router.push('/driver/navy-calendar')}
+            className="border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-blue-800"
+            leftIcon={<CalendarDays className="w-4 h-4 text-blue-600" />}
+          >
+            Navy Calendar
+          </Button>
           <Button
             variant="secondary"
             size="md"

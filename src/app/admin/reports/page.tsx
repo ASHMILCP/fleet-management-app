@@ -21,6 +21,7 @@ import { Badge } from '@/components/ui/Badge';
 import { AddUberEarningsDialog } from '@/components/driver/AddUberEarningsDialog';
 import { EditTripModal } from '@/components/admin/EditTripModal';
 import { EditDutySessionModal } from '@/components/admin/EditDutySessionModal';
+import { NavyDutyCalendar } from '@/components/shared/NavyDutyCalendar';
 import { deleteTripAction } from '@/actions/trips';
 import { deleteFuelLogAction } from '@/actions/fuel';
 import {
@@ -48,6 +49,7 @@ import {
   Fuel,
   Edit2,
   Trash2,
+  CalendarDays,
 } from 'lucide-react';
 
 export default function AdminReportsPage() {
@@ -56,8 +58,8 @@ export default function AdminReportsPage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [displayMode, setDisplayMode] = useState<'auto' | 'cards' | 'table'>('auto');
 
-  // Active Report Tab: 'trips' | 'hours' | 'logins'
-  const [activeTab, setActiveTab] = useState<'trips' | 'hours' | 'logins'>('trips');
+  // Active Report Tab: 'trips' | 'hours' | 'calendar' | 'logins'
+  const [activeTab, setActiveTab] = useState<'trips' | 'hours' | 'calendar' | 'logins'>('trips');
 
   // Filter state
   const today = getTodayDateIST();
@@ -471,6 +473,18 @@ export default function AdminReportsPage() {
           </button>
 
           <button
+            onClick={() => setActiveTab('calendar')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
+              activeTab === 'calendar'
+                ? 'bg-sky-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <CalendarDays className="w-4 h-4" />
+            <span>Navy Calendar</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('logins')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
               activeTab === 'logins'
@@ -597,6 +611,7 @@ export default function AdminReportsPage() {
       )}
 
       {/* 4. FILTER CONTROLS BAR */}
+      {activeTab !== 'calendar' && (
       <Card
         title={
           <div className="flex items-center gap-2 text-xs font-bold text-slate-700 uppercase tracking-wider">
@@ -723,6 +738,7 @@ export default function AdminReportsPage() {
           </button>
         </div>
       </Card>
+      )}
 
       {/* 5. DYNAMIC METRICS STRIP BASED ON ACTIVE TAB */}
       {activeTab === 'trips' && (
@@ -1621,6 +1637,13 @@ export default function AdminReportsPage() {
             </>
           )}
         </Card>
+      )}
+
+      {activeTab === 'calendar' && (
+        <NavyDutyCalendar
+          mode="ADMIN"
+          onUpdated={refreshReportData}
+        />
       )}
 
       {/* 8. TAB CONTENT: 3. LOGIN DETAILS & AUDIT */}

@@ -1,0 +1,850 @@
+'use client';
+
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { FleetStore, calculateNavyContractRevenue } from '@/lib/store';
+import { DutySession, Profile, Vehicle, NavyContractSettings } from '@/types';
+import {
+  getTodayDateIST,
+  getDateISTFromTimestamp,
+  formatTimeIST,
+  formatDateIST,
+  formatDurationMinutes,
+  formatCurrencyINR,
+  calculateWorkingHours,
+  DEFAULT_TIMEZONE,
+} from '@/lib/timezone';
+import { Card } from '@/components/ui/Card';
+import { Badge } from '@/components/ui/Badge';
+import { Button } from '@/components/ui/Button';
+import { Modal } from '@/components/ui/Modal';
+import {
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  ShieldCheck,
+  PlusCircle,
+  Edit2,
+  Trash2,
+  Car,
+  AlertCircle,
+  CheckCircle2,
+  RefreshCw,
+} from 'lucide-react';
+
+interface NavyDutyCalendarProps {
+  mode: 'ADMIN' | 'DRIVER';
+  driverId?: string;
+  onUpdated?: () => void;
+}
+
+function getISTTime24FromIso(iso?: string | null): string {
+  if (!iso) return '08:00';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '08:00';
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: DEFAULT_TIMEZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(d);
+}
+
+function addDaysToYYYYMMDD(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split('-').map((n) => parseInt(n, 10));
+  const next = new Date(Date.UTC(y, m - 1, d + days));
+  return next.toISOString().split('T')[0];
+}
+
+function buildISTIso(dateStr: string, time24: string): string {
+  const cleanTime = time24.length === 5 ? `${time24}:00` : time24;
+  return new Date(`${dateStr}T${cleanTime}+05:30`).toISOString();
+}
+
+export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
+  mode,
+  driverId,
+  onUpdated,
+}) => {
+  const isAdmin = mode === 'ADMIN';
+  const todayIST = getTodayDateIST();
+
+  const [viewMonth, setViewMonth] = useState<string>(todayIST.slice(0, 7)); // YYYY-MM
+  const [sessions, setSessions] = useState<DutySession[]>([]);
+  const [drivers, setDrivers] = useState<Profile[]>([]);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [navySettings, setNavySettings] = useState<NavyContractSettings>(
+    FleetStore.getNavyContractSettings()
+  );
+  const [selectedDriverFilter, setSelectedDriverFilter] = useState<string>(
+    driverId || 'ALL'
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+
+  // Day modal state
+  const [activeDate, setActiveDate] = useState<string | null>(null);
+  const [isDayModalOpen, setIsDayModalOpen] = useState<boolean>(false);
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [formDriverId, setFormDriverId] = useState<string>(driverId || '');
+  const [formVehicleId, setFormVehicleId] = useState<string>('');
+  const [formStartTime, setFormStartTime] = useState<string>('08:00');
+  const [formEndTime, setFormEndTime] = useState<string>('18:00');
+  const [formNextDayEnd, setFormNextDayEnd] = useState<boolean>(false);
+  const [formNotes, setFormNotes] = useState<string>('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+
+  const loadCalendarData = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      await FleetStore.syncWithSupabase();
+      const [allSessions, settings] = await Promise.all([
+        FleetStore.fetchDutySessionsAsync(),
+        FleetStore.fetchNavyContractSettingsAsync(),
+      ]);
+      setSessions(allSessions);
+      setNavySettings(settings);
+      const drvList = FleetStore.getDrivers();
+      setDrivers(drvList);
+      setVehicles(FleetStore.getActiveVehicles());
+
+      if (driverId) {
+        setSelectedDriverFilter(driverId);
+        setFormDriverId(driverId);
+      } else if (!formDriverId && drvList.length > 0) {
+        setFormDriverId(drvList[0].id);
+      }
+    } catch (err) {
+      console.error('Error loading Navy calendar data:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [driverId]);
+
+  useEffect(() => {
+    loadCalendarData();
+  }, [loadCalendarData]);
+
+  const driverMap = useMemo(() => new Map(drivers.map((d) => [d.id, d])), [drivers]);
+  const vehicleMap = useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
+
+  // Filter sessions for calendar display
+  const filteredSessions = useMemo(() => {
+    return sessions.filter((s) => {
+      if (!isAdmin && driverId) return s.driver_id === driverId;
+      if (selectedDriverFilter !== 'ALL') return s.driver_id === selectedDriverFilter;
+      return true;
+    });
+  }, [sessions, isAdmin, driverId, selectedDriverFilter]);
+
+  // Group sessions by IST date
+  const sessionsByDate = useMemo(() => {
+    const map = new Map<string, DutySession[]>();
+    for (const s of filteredSessions) {
+      const sDate = s.session_date || getDateISTFromTimestamp(s.start_time);
+      const list = map.get(sDate) || [];
+      list.push(s);
+      map.set(sDate, list);
+    }
+    return map;
+  }, [filteredSessions]);
+
+  // Build calendar cells for viewMonth
+  const calendarMeta = useMemo(() => {
+    const [yStr, mStr] = viewMonth.split('-');
+    const year = parseInt(yStr, 10);
+    const monthIndex = parseInt(mStr, 10) - 1;
+    const firstDayWeekday = new Date(Date.UTC(year, monthIndex, 1)).getUTCDay(); // 0=Sun..6=Sat
+    const daysInMonth = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+    const monthLabel = new Intl.DateTimeFormat('en-IN', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(new Date(Date.UTC(year, monthIndex, 1)));
+
+    const days: (string | null)[] = [];
+    for (let i = 0; i < firstDayWeekday; i++) days.push(null);
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dd = String(d).padStart(2, '0');
+      days.push(`${yStr}-${mStr}-${dd}`);
+    }
+    while (days.length % 7 !== 0) days.push(null);
+
+    return { year, monthIndex, monthLabel, days };
+  }, [viewMonth]);
+
+  // Month summary KPIs (consolidated by driver + date for accurate Navy revenue)
+  const monthSummary = useMemo(() => {
+    const navyMinutesByDriverDate = new Map<string, number>();
+    const navyDatesSet = new Set<string>();
+
+    for (const s of filteredSessions) {
+      if ((s.duty_type || 'NAVY') !== 'NAVY') continue;
+      const sDate = s.session_date || getDateISTFromTimestamp(s.start_time);
+      if (!sDate.startsWith(viewMonth)) continue;
+
+      navyDatesSet.add(sDate);
+      const calc = calculateWorkingHours(s.start_time, s.end_time);
+      const mins = s.total_working_minutes ? Number(s.total_working_minutes) : calc.totalMinutes;
+      const key = `${s.driver_id}_${sDate}`;
+      navyMinutesByDriverDate.set(key, (navyMinutesByDriverDate.get(key) || 0) + mins);
+    }
+
+    let totalMinutes = 0;
+    let totalExtraMinutes = 0;
+    let totalRevenue = 0;
+
+    navyMinutesByDriverDate.forEach((mins) => {
+      totalMinutes += mins;
+      const rev = calculateNavyContractRevenue(mins, navySettings);
+      totalExtraMinutes += rev.extraMinutes;
+      totalRevenue += rev.totalRevenue;
+    });
+
+    return {
+      navyDaysCount: navyDatesSet.size,
+      navyDriverDaysCount: navyMinutesByDriverDate.size,
+      totalMinutes,
+      totalHoursText: formatDurationMinutes(totalMinutes),
+      totalExtraMinutes,
+      extraHoursText: formatDurationMinutes(totalExtraMinutes),
+      totalRevenue: parseFloat(totalRevenue.toFixed(2)),
+    };
+  }, [filteredSessions, viewMonth, navySettings]);
+
+  const handleShiftMonth = (delta: number) => {
+    const [y, m] = viewMonth.split('-').map((n) => parseInt(n, 10));
+    const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+    const ny = d.getUTCFullYear();
+    const nm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    setViewMonth(`${ny}-${nm}`);
+  };
+
+  const resetFormForDate = (dateStr: string) => {
+    setEditingSessionId(null);
+    const defaultDrvId =
+      driverId ||
+      (selectedDriverFilter !== 'ALL' ? selectedDriverFilter : drivers[0]?.id || '');
+    setFormDriverId(defaultDrvId);
+    const drv = driverMap.get(defaultDrvId);
+    setFormVehicleId(drv?.assigned_vehicle_id || vehicles[0]?.id || '');
+    setFormStartTime('08:00');
+    setFormEndTime('18:00');
+    setFormNextDayEnd(false);
+    setFormNotes('');
+    setFormError(null);
+  };
+
+  const handleOpenDate = (dateStr: string) => {
+    setActiveDate(dateStr);
+    resetFormForDate(dateStr);
+    setIsDayModalOpen(true);
+  };
+
+  const handleEditExistingSession = (s: DutySession) => {
+    const sDate = s.session_date || getDateISTFromTimestamp(s.start_time);
+    const startT = getISTTime24FromIso(s.start_time);
+    const endDate = s.end_time ? getDateISTFromTimestamp(s.end_time) : sDate;
+    const endT = s.end_time ? getISTTime24FromIso(s.end_time) : '18:00';
+
+    setEditingSessionId(s.id);
+    setFormDriverId(s.driver_id);
+    setFormVehicleId(s.vehicle_id || driverMap.get(s.driver_id)?.assigned_vehicle_id || vehicles[0]?.id || '');
+    setFormStartTime(startT);
+    setFormEndTime(endT);
+    setFormNextDayEnd(endDate > sDate);
+    setFormNotes(s.notes || '');
+    setFormError(null);
+  };
+
+  const liveFormPreview = useMemo(() => {
+    if (!activeDate || !formStartTime || !formEndTime) return null;
+    const startIso = buildISTIso(activeDate, formStartTime);
+    const endDateStr = formNextDayEnd ? addDaysToYYYYMMDD(activeDate, 1) : activeDate;
+    const endIso = buildISTIso(endDateStr, formEndTime);
+
+    const startMs = new Date(startIso).getTime();
+    const endMs = new Date(endIso).getTime();
+    if (isNaN(startMs) || isNaN(endMs) || endMs <= startMs) {
+      return { valid: false as const };
+    }
+
+    const mins = Math.floor((endMs - startMs) / 60000);
+    const rev = calculateNavyContractRevenue(mins, navySettings);
+    return {
+      valid: true as const,
+      startIso,
+      endIso,
+      mins,
+      durationText: formatDurationMinutes(mins),
+      rev,
+    };
+  }, [activeDate, formStartTime, formEndTime, formNextDayEnd, navySettings]);
+
+  const handleSaveNavyMark = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeDate) return;
+    setFormError(null);
+
+    const effectiveDriverId = driverId || formDriverId;
+    if (!effectiveDriverId) {
+      setFormError('Please select a driver.');
+      return;
+    }
+
+    if (!liveFormPreview || !liveFormPreview.valid) {
+      setFormError(
+        'End time must be after Start time. Check "Ends next day" if the shift finishes after midnight.'
+      );
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      if (editingSessionId) {
+        await FleetStore.updateDutySessionAsync(editingSessionId, {
+          duty_type: 'NAVY',
+          vehicle_id: formVehicleId || null,
+          start_time: liveFormPreview.startIso,
+          end_time: liveFormPreview.endIso,
+          notes: formNotes.trim(),
+        });
+      } else {
+        await FleetStore.createManualDutySessionAsync({
+          driver_id: effectiveDriverId,
+          vehicle_id: formVehicleId || null,
+          duty_type: 'NAVY',
+          session_date: activeDate,
+          start_time: liveFormPreview.startIso,
+          end_time: liveFormPreview.endIso,
+          notes: formNotes.trim() || 'Navy Duty (Marked on Calendar)',
+        });
+      }
+
+      resetFormForDate(activeDate);
+      await loadCalendarData();
+      if (onUpdated) onUpdated();
+    } catch (err: any) {
+      setFormError(err.message || 'Could not save Navy duty entry.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    if (!window.confirm('Remove this Navy Duty entry from the calendar?')) return;
+    setIsSaving(true);
+    try {
+      await FleetStore.deleteDutySessionAsync(sessionId);
+      if (editingSessionId === sessionId && activeDate) {
+        resetFormForDate(activeDate);
+      }
+      await loadCalendarData();
+      if (onUpdated) onUpdated();
+    } catch (err: any) {
+      setFormError(err.message || 'Could not remove Navy duty entry.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const activeDateSessions = activeDate ? sessionsByDate.get(activeDate) || [] : [];
+  const activeDateNavySessions = activeDateSessions.filter((s) => (s.duty_type || 'NAVY') === 'NAVY');
+
+  return (
+    <div className="space-y-5">
+      {/* HEADER & CONTROLS */}
+      <Card
+        title={
+          <div className="flex items-center gap-2">
+            <CalendarDays className="w-5 h-5 text-blue-600" />
+            <span className="font-bold text-slate-900">Navy Contract Duty Calendar</span>
+          </div>
+        }
+        subtitle="Click any date on the calendar to mark Navy Duty with Start Time & End Time (IST)"
+        action={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={loadCalendarData}
+            isLoading={isLoading}
+            leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />}
+          >
+            Sync
+          </Button>
+        }
+      >
+        <div className="space-y-4">
+          {/* MONTH NAVIGATION & DRIVER SELECTOR */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50 p-3 rounded-2xl border border-slate-200/70">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleShiftMonth(-1)}
+                className="p-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 transition-colors"
+                title="Previous month"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <div className="min-w-[150px] text-center font-black text-slate-900 text-sm sm:text-base">
+                {calendarMeta.monthLabel}
+              </div>
+              <button
+                type="button"
+                onClick={() => handleShiftMonth(1)}
+                className="p-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 transition-colors"
+                title="Next month"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMonth(todayIST.slice(0, 7))}
+                className="ml-1 px-2.5 py-1.5 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-bold border border-blue-200 transition-colors"
+              >
+                This Month
+              </button>
+            </div>
+
+            {isAdmin && (
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-bold text-slate-600 uppercase whitespace-nowrap">
+                  Driver:
+                </label>
+                <select
+                  value={selectedDriverFilter}
+                  onChange={(e) => setSelectedDriverFilter(e.target.value)}
+                  className="px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                >
+                  <option value="ALL">All Drivers ({drivers.length})</option>
+                  {drivers.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.full_name} {d.username ? `(@${d.username})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {/* MONTH KPI SUMMARY STRIP */}
+          <div className={`grid grid-cols-2 ${isAdmin ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-3`}>
+            <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200">
+              <div className="text-[11px] font-bold text-blue-700 uppercase">Navy Duty Days</div>
+              <div className="text-xl font-black text-blue-950 font-mono mt-0.5">
+                {selectedDriverFilter === 'ALL' && isAdmin
+                  ? monthSummary.navyDriverDaysCount
+                  : monthSummary.navyDaysCount}{' '}
+                <span className="text-xs font-semibold text-blue-700">days</span>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+              <div className="text-[11px] font-bold text-slate-600 uppercase">Total Navy Hours</div>
+              <div className="text-xl font-black text-slate-900 font-mono mt-0.5">
+                {monthSummary.totalHoursText}
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200">
+              <div className="text-[11px] font-bold text-amber-800 uppercase">Extra Hours (&gt;{navySettings.baseHours}h)</div>
+              <div className="text-xl font-black text-amber-950 font-mono mt-0.5">
+                +{monthSummary.extraHoursText}
+              </div>
+            </div>
+
+            {isAdmin && (
+              <div className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200">
+                <div className="text-[11px] font-bold text-emerald-700 uppercase">Month Navy Revenue</div>
+                <div className="text-xl font-black text-emerald-950 font-mono mt-0.5">
+                  {formatCurrencyINR(monthSummary.totalRevenue)}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* LEGEND */}
+          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 px-1">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded bg-blue-600 inline-block"></span>
+              <span>Navy Duty Marked</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded bg-amber-400 inline-block"></span>
+              <span>Extra Hours Overtime</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded bg-emerald-500 inline-block"></span>
+              <span>Uber Shift</span>
+            </span>
+            <span className="text-[11px] text-slate-400 ml-auto">
+              Tap any date to mark or edit Navy Duty
+            </span>
+          </div>
+
+          {/* 7-COLUMN CALENDAR GRID */}
+          <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white">
+            <div className="grid grid-cols-7 bg-slate-100 border-b border-slate-200 text-center text-[11px] sm:text-xs font-extrabold text-slate-600 uppercase py-2.5">
+              <div>Sun</div>
+              <div>Mon</div>
+              <div>Tue</div>
+              <div>Wed</div>
+              <div>Thu</div>
+              <div>Fri</div>
+              <div>Sat</div>
+            </div>
+
+            <div className="grid grid-cols-7 divide-x divide-y divide-slate-100">
+              {calendarMeta.days.map((dateStr, idx) => {
+                if (!dateStr) {
+                  return <div key={`empty-${idx}`} className="min-h-[76px] sm:min-h-[98px] bg-slate-50/50" />;
+                }
+
+                const dayNum = parseInt(dateStr.split('-')[2], 10);
+                const isToday = dateStr === todayIST;
+                const daySessions = sessionsByDate.get(dateStr) || [];
+                const navyList = daySessions.filter((s) => (s.duty_type || 'NAVY') === 'NAVY');
+                const uberList = daySessions.filter((s) => s.duty_type === 'UBER');
+
+                // Group Navy by driver on this day for accurate revenue/extra mins
+                const dayNavyMinsByDriver = new Map<string, number>();
+                for (const ns of navyList) {
+                  const calc = calculateWorkingHours(ns.start_time, ns.end_time);
+                  const mins = ns.total_working_minutes ? Number(ns.total_working_minutes) : calc.totalMinutes;
+                  dayNavyMinsByDriver.set(ns.driver_id, (dayNavyMinsByDriver.get(ns.driver_id) || 0) + mins);
+                }
+
+                let dayTotalMins = 0;
+                let dayExtraMins = 0;
+                let dayNavyRevenue = 0;
+                dayNavyMinsByDriver.forEach((mins) => {
+                  dayTotalMins += mins;
+                  const rev = calculateNavyContractRevenue(mins, navySettings);
+                  dayExtraMins += rev.extraMinutes;
+                  dayNavyRevenue += rev.totalRevenue;
+                });
+
+                const hasNavy = navyList.length > 0;
+                const hasUber = uberList.length > 0;
+                const singleNavy = navyList.length === 1 ? navyList[0] : null;
+
+                return (
+                  <button
+                    key={dateStr}
+                    type="button"
+                    onClick={() => handleOpenDate(dateStr)}
+                    className={`min-h-[76px] sm:min-h-[98px] p-1.5 sm:p-2 text-left flex flex-col justify-between transition-colors relative group hover:bg-blue-50/60 focus:outline-none ${
+                      hasNavy ? 'bg-blue-50/40' : 'bg-white'
+                    } ${isToday ? 'ring-2 ring-inset ring-blue-500' : ''}`}
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <span
+                        className={`text-xs font-extrabold leading-none px-1.5 py-0.5 rounded-md ${
+                          isToday
+                            ? 'bg-blue-600 text-white'
+                            : hasNavy
+                            ? 'text-blue-900'
+                            : 'text-slate-700'
+                        }`}
+                      >
+                        {dayNum}
+                      </span>
+                      {hasUber && (
+                        <span
+                          className="w-2 h-2 rounded-full bg-emerald-500"
+                          title="Uber duty logged"
+                        />
+                      )}
+                    </div>
+
+                    {hasNavy ? (
+                      <div className="mt-1 space-y-0.5 w-full">
+                        <div className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-bold flex items-center justify-between gap-1 truncate">
+                          <span>NAVY</span>
+                          <span className="font-mono">{formatDurationMinutes(dayTotalMins)}</span>
+                        </div>
+
+                        {singleNavy && (selectedDriverFilter !== 'ALL' || !isAdmin) && (
+                          <div className="hidden sm:block text-[9px] font-mono text-slate-600 truncate px-0.5">
+                            {formatTimeIST(singleNavy.start_time)}–
+                            {singleNavy.end_time ? formatTimeIST(singleNavy.end_time) : 'Active'}
+                          </div>
+                        )}
+
+                        {dayExtraMins > 0 && (
+                          <div className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold font-mono truncate">
+                            +{formatDurationMinutes(dayExtraMins)} ext
+                          </div>
+                        )}
+
+                        {isAdmin && (
+                          <div className="text-[10px] font-mono font-black text-emerald-700 truncate px-0.5">
+                            {formatCurrencyINR(dayNavyRevenue)}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mt-auto text-[10px] text-slate-300 group-hover:text-blue-500 font-semibold hidden sm:block">
+                        + Mark Navy
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      {/* MARK / EDIT NAVY DUTY MODAL */}
+      <Modal
+        isOpen={isDayModalOpen && Boolean(activeDate)}
+        onClose={() => setIsDayModalOpen(false)}
+        title={activeDate ? `Navy Duty — ${formatDateIST(activeDate)}` : 'Navy Duty'}
+        subtitle="Mark Navy contract duty with exact Start Time and End Time (IST)"
+      >
+        <div className="space-y-4">
+          {formError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          {/* EXISTING NAVY SHIFTS ON THIS DATE */}
+          {activeDateNavySessions.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-600 uppercase tracking-wider">
+                  Marked Navy Shifts ({activeDateNavySessions.length})
+                </span>
+                {editingSessionId && activeDate && (
+                  <button
+                    type="button"
+                    onClick={() => resetFormForDate(activeDate)}
+                    className="text-xs text-blue-600 font-bold hover:underline"
+                  >
+                    + Add New Shift Instead
+                  </button>
+                )}
+              </div>
+
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden bg-slate-50/70">
+                {activeDateNavySessions.map((s) => {
+                  const drv = driverMap.get(s.driver_id);
+                  const veh = s.vehicle_id ? vehicleMap.get(s.vehicle_id) : undefined;
+                  const calc = calculateWorkingHours(s.start_time, s.end_time);
+                  const mins = s.total_working_minutes ? Number(s.total_working_minutes) : calc.totalMinutes;
+                  const rev = calculateNavyContractRevenue(mins, navySettings);
+
+                  return (
+                    <div
+                      key={s.id}
+                      className={`p-3 flex items-center justify-between gap-2 text-xs ${
+                        editingSessionId === s.id ? 'bg-blue-50' : ''
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                          <ShieldCheck className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                          <span>{drv?.full_name || 'Driver'}</span>
+                          <Badge variant="info" size="sm">
+                            {formatDurationMinutes(mins)}
+                          </Badge>
+                          {rev.extraMinutes > 0 && (
+                            <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                              +{rev.extraHoursText} extra
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-slate-500 font-mono mt-0.5">
+                          {formatTimeIST(s.start_time)} &rarr; {s.end_time ? formatTimeIST(s.end_time) : 'Active'}
+                          {veh ? ` • ${veh.registration_number}` : ''}
+                        </div>
+                        {isAdmin && (
+                          <div className="text-emerald-700 font-mono font-bold mt-0.5">
+                            Revenue: {formatCurrencyINR(rev.totalRevenue)}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleEditExistingSession(s)}
+                          className="p-1.5 rounded-lg bg-white border border-slate-200 text-blue-600 hover:bg-blue-50 transition-colors"
+                          title="Edit start/end time"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSession(s.id)}
+                          className="p-1.5 rounded-lg bg-white border border-slate-200 text-rose-600 hover:bg-rose-50 transition-colors"
+                          title="Remove Navy duty"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* ADD / EDIT NAVY DUTY FORM */}
+          <form onSubmit={handleSaveNavyMark} className="space-y-3.5 pt-2 border-t border-slate-200">
+            <div className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+              <PlusCircle className="w-3.5 h-3.5 text-blue-600" />
+              <span>{editingSessionId ? 'Edit Marked Navy Duty Time' : 'Mark Navy Duty'}</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {isAdmin && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1 uppercase tracking-wider">
+                    Driver *
+                  </label>
+                  <select
+                    value={formDriverId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setFormDriverId(id);
+                      const d = driverMap.get(id);
+                      if (d?.assigned_vehicle_id) setFormVehicleId(d.assigned_vehicle_id);
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    required
+                  >
+                    {drivers.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.full_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className={isAdmin ? '' : 'sm:col-span-2'}>
+                <label className="block text-xs font-semibold text-slate-700 mb-1 uppercase tracking-wider">
+                  Vehicle
+                </label>
+                <select
+                  value={formVehicleId}
+                  onChange={(e) => setFormVehicleId(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                >
+                  <option value="">Assigned Fleet Vehicle</option>
+                  {vehicles.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.registration_number} — {v.model}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* START TIME & END TIME (IST) */}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1 uppercase tracking-wider flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Start Time (IST) *</span>
+                </label>
+                <input
+                  type="time"
+                  value={formStartTime}
+                  onChange={(e) => setFormStartTime(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1 uppercase tracking-wider flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5 text-blue-600" />
+                  <span>End Time (IST) *</span>
+                </label>
+                <input
+                  type="time"
+                  value={formEndTime}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFormEndTime(val);
+                    if (val && formStartTime && val <= formStartTime) {
+                      setFormNextDayEnd(true);
+                    }
+                  }}
+                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  required
+                />
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-slate-600 font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                checked={formNextDayEnd}
+                onChange={(e) => setFormNextDayEnd(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600"
+              />
+              <span>End time is next morning (+1 day overnight shift)</span>
+            </label>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1 uppercase tracking-wider">
+                Notes <span className="text-slate-400 font-normal lowercase">(optional)</span>
+              </label>
+              <input
+                type="text"
+                value={formNotes}
+                onChange={(e) => setFormNotes(e.target.value)}
+                placeholder="e.g. Navy Contract Duty"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              />
+            </div>
+
+            {/* LIVE DURATION (AND ADMIN-ONLY REVENUE) PREVIEW */}
+            {liveFormPreview && liveFormPreview.valid && (
+              <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs space-y-1">
+                <div className="flex items-center justify-between text-blue-900">
+                  <span className="font-semibold">Shift Working Duration:</span>
+                  <span className="font-mono font-black text-sm">{liveFormPreview.durationText}</span>
+                </div>
+                {liveFormPreview.rev.extraMinutes > 0 && (
+                  <div className="flex items-center justify-between text-amber-800">
+                    <span>Extra Hours (beyond {navySettings.baseHours}h):</span>
+                    <span className="font-mono font-bold">+{liveFormPreview.rev.extraHoursText}</span>
+                  </div>
+                )}
+                {isAdmin && (
+                  <div className="pt-1 border-t border-blue-200 flex items-center justify-between text-emerald-800 font-black">
+                    <span>Navy Contract Revenue:</span>
+                    <span className="font-mono text-sm">
+                      {formatCurrencyINR(liveFormPreview.rev.totalRevenue)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <Button type="button" variant="outline" onClick={() => setIsDayModalOpen(false)}>
+                Close
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                isLoading={isSaving}
+                leftIcon={<CheckCircle2 className="w-4 h-4" />}
+              >
+                {editingSessionId ? 'Update Navy Duty' : 'Mark Navy Duty'}
+              </Button>
+            </div>
+          </form>
+        </div>
+      </Modal>
+    </div>
+  );
+};

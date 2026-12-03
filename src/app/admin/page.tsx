@@ -25,6 +25,7 @@ import {
   ArrowRight,
   ShieldCheck,
   Calendar,
+  CalendarDays,
   AlertCircle,
   RefreshCw,
   KeyRound,
@@ -276,6 +277,17 @@ export default function AdminDashboard() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link href="/admin/navy-calendar">
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-blue-200 bg-blue-50/70 text-blue-800 hover:bg-blue-100"
+              leftIcon={<CalendarDays className="w-4 h-4 text-blue-600" />}
+            >
+              Navy Calendar
+            </Button>
+          </Link>
+
           <Button
             variant="outline"
             size="sm"
