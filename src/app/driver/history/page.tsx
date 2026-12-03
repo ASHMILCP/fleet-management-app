@@ -3,21 +3,34 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { FleetStore } from '@/lib/store';
-import { Trip, Profile } from '@/types';
-import { formatDateIST, formatTripTime } from '@/lib/timezone';
+import { Trip, Profile, UberEarning } from '@/types';
+import { formatDateIST, formatTripTime, isTodayOrYesterdayIST } from '@/lib/timezone';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
-import { EditTripDialog } from '@/components/driver/EditTripDialog';
-import { Building2, FileText, RefreshCw, Download, Edit2, Car, Gauge, Filter } from 'lucide-react';
+import { AddUberEarningsDialog } from '@/components/driver/AddUberEarningsDialog';
+import { EditUberDailyKmDialog } from '@/components/driver/EditUberDailyKmDialog';
+import {
+  Building2,
+  FileText,
+  RefreshCw,
+  Download,
+  Edit2,
+  Car,
+  Filter,
+  Lock,
+  PlusCircle,
+} from 'lucide-react';
 
 export default function DriverHistoryPage() {
   const router = useRouter();
   const [trips, setTrips] = useState<Trip[]>([]);
   const [currentUser, setCurrentUser] = useState<Profile | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [editingTrip, setEditingTrip] = useState<Trip | null>(null);
-  const [isEditTripOpen, setIsEditTripOpen] = useState(false);
+  const [editingUber, setEditingUber] = useState<UberEarning | null>(null);
+  const [isUberDialogOpen, setIsUberDialogOpen] = useState(false);
+  const [editingKmTrip, setEditingKmTrip] = useState<Trip | null>(null);
+  const [isEditKmOpen, setIsEditKmOpen] = useState(false);
   const [filterType, setFilterType] = useState<'ALL' | 'NAVY' | 'UBER'>('ALL');
 
   const loadTrips = useCallback(async () => {
@@ -131,6 +144,18 @@ export default function DriverHistoryPage() {
           >
             Export CSV
           </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => {
+              setEditingUber(null);
+              setIsUberDialogOpen(true);
+            }}
+            className="bg-emerald-600 hover:bg-emerald-700 text-white"
+            leftIcon={<PlusCircle className="w-3.5 h-3.5" />}
+          >
+            Add Uber (Today/Yesterday)
+          </Button>
           <div className="px-4 py-2 bg-emerald-50 border border-emerald-200 rounded-xl text-right">
             <div className="text-[10px] font-bold text-emerald-700 uppercase">Filtered Distance</div>
             <div className="text-lg font-black text-emerald-950 font-mono">{totalKm.toFixed(1)} KM</div>
@@ -168,7 +193,7 @@ export default function DriverHistoryPage() {
               : 'text-slate-600 hover:bg-blue-50'
           }`}
         >
-          Navy Commute Trips ({corporateTrips.length})
+          Navy / Legacy History ({corporateTrips.length})
         </button>
         <button
           type="button"
@@ -299,19 +324,43 @@ export default function DriverHistoryPage() {
                         {isUber ? uberNotes : (trip.notes || '-')}
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        {!isUber && (
+                        {isUber && isTodayOrYesterdayIST(trip.trip_date) ? (
                           <Button
                             variant="outline"
                             size="sm"
                             onClick={() => {
-                              setEditingTrip(trip);
-                              setIsEditTripOpen(true);
+                              if (!isDailyKmEntry && trip.notes?.includes('[UBER_EARNINGS:')) {
+                                setEditingUber({
+                                  id: trip.id,
+                                  driver_id: trip.driver_id,
+                                  vehicle_id: trip.vehicle_id,
+                                  duty_session_id: trip.duty_session_id,
+                                  amount: uberAmount,
+                                  rides_count: uberRides,
+                                  category: uberCategory,
+                                  earnings_date: trip.trip_date,
+                                  notes: uberNotes === '-' ? undefined : uberNotes,
+                                  created_at: trip.created_at,
+                                });
+                                setIsUberDialogOpen(true);
+                              } else {
+                                setEditingKmTrip(trip);
+                                setIsEditKmOpen(true);
+                              }
                             }}
-                            className="h-7 px-2.5 text-xs text-blue-600 hover:text-blue-700 hover:bg-blue-50"
+                            className="h-7 px-2.5 text-xs text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 border-emerald-200"
                             leftIcon={<Edit2 className="w-3 h-3" />}
                           >
                             Edit
                           </Button>
+                        ) : (
+                          <span
+                            className="inline-flex items-center gap-1 text-[11px] text-slate-400 font-medium px-2 py-1 rounded-md bg-slate-50"
+                            title="Only today or yesterday Uber entries can be edited by drivers"
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>Locked</span>
+                          </span>
                         )}
                       </td>
                     </tr>
@@ -323,17 +372,31 @@ export default function DriverHistoryPage() {
         )}
       </Card>
 
-      {/* EDIT TRIP DIALOG */}
-      <EditTripDialog
-        trip={editingTrip}
-        driverId={currentUser?.id || ''}
-        isOpen={isEditTripOpen}
-        onClose={() => {
-          setIsEditTripOpen(false);
-          setEditingTrip(null);
-        }}
-        onTripUpdated={loadTrips}
-      />
+      {/* ADD / EDIT UBER DIALOG (Today or Yesterday only) */}
+      {currentUser && (
+        <>
+          <AddUberEarningsDialog
+            driverId={currentUser.id}
+            editingUber={editingUber}
+            isOpen={isUberDialogOpen}
+            onClose={() => {
+              setIsUberDialogOpen(false);
+              setEditingUber(null);
+            }}
+            onUberEarningAdded={loadTrips}
+          />
+          <EditUberDailyKmDialog
+            trip={editingKmTrip}
+            driverId={currentUser.id}
+            isOpen={isEditKmOpen}
+            onClose={() => {
+              setIsEditKmOpen(false);
+              setEditingKmTrip(null);
+            }}
+            onSaved={loadTrips}
+          />
+        </>
+      )}
     </div>
   );
 }

@@ -382,13 +382,13 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
             <div>
               <div className="flex items-center justify-between mb-4">
                 <Badge variant="neutral" size="sm" className="bg-white/20 text-white border-white/30 uppercase tracking-wider">
-                  Corporate / Fleet Shift
+                  Navy Contract Shift
                 </Badge>
                 <Navigation className="w-6 h-6 text-blue-200 opacity-80" />
               </div>
               <h3 className="text-2xl font-black tracking-tight">Navy Duty Login</h3>
               <p className="text-xs text-blue-100 mt-2 leading-relaxed">
-                Start your scheduled Navy corporate fleet duty. Records shift working hours and vehicle tracking in IST.
+                Start your scheduled Navy Contract fleet duty (10-hour standard shift). Records working hours and vehicle tracking in IST.
               </p>
             </div>
 

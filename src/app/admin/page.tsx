@@ -3,8 +3,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { FleetStore } from '@/lib/store';
-import { AdminSummaryMetrics, DutySession, Profile, Vehicle, Company, Trip, DetailedReportItem } from '@/types';
-import { formatTimeIST, formatTripTime, formatCurrencyINR, getTodayDateIST } from '@/lib/timezone';
+import { AdminSummaryMetrics, DutySession, Profile, Vehicle, Company, Trip, DetailedReportItem, DutySessionReportItem } from '@/types';
+import { formatTimeIST, formatTripTime, formatCurrencyINR, getTodayDateIST, calculateWorkingHours, formatDurationMinutes } from '@/lib/timezone';
+import { calculateNavyContractRevenue } from '@/lib/store';
 import { deleteTripAction } from '@/actions/trips';
 import { StatCard } from '@/components/admin/StatCard';
 import { Card } from '@/components/ui/Card';
@@ -35,6 +36,7 @@ import {
 } from 'lucide-react';
 import { AdminProfileModal } from '@/components/admin/AdminProfileModal';
 import { EditTripModal } from '@/components/admin/EditTripModal';
+import { EditDutySessionModal } from '@/components/admin/EditDutySessionModal';
 import { subscribeToDutyNotifications } from '@/lib/notifications';
 
 export default function AdminDashboard() {
@@ -57,6 +59,8 @@ export default function AdminDashboard() {
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
   const [isEditTripOpen, setIsEditTripOpen] = useState(false);
   const [editingTripReportItem, setEditingTripReportItem] = useState<DetailedReportItem | null>(null);
+  const [editingDutySession, setEditingDutySession] = useState<DutySessionReportItem | null>(null);
+  const [isEditDutyOpen, setIsEditDutyOpen] = useState(false);
 
   // Filter states for Trip Entry Logs
   const [tripDateFilter, setTripDateFilter] = useState<'TODAY' | 'YESTERDAY' | 'WEEK' | 'ALL' | 'CUSTOM'>('TODAY');
@@ -370,11 +374,7 @@ export default function AdminDashboard() {
         <StatCard
           title="Today's Fleet Revenue"
           value={formatCurrencyINR(metrics.todayTotalEarnings || 0)}
-          subtitle={
-            (metrics.todayUberEarnings || 0) > 0 || (metrics.todayUberRent || 0) > 0
-              ? `Uber: ${formatCurrencyINR(metrics.todayUberEarnings || 0)} Earn | ${formatCurrencyINR(metrics.todayUberRent || 0)} Rent`
-              : 'Corporate trips & Uber earnings'
-          }
+          subtitle={`Navy: ${formatCurrencyINR(metrics.todayNavyRevenue || 0)} | Uber: ${formatCurrencyINR((metrics.todayUberEarnings || 0) + (metrics.todayUberRent || 0))}`}
           icon={<Car className="w-5 h-5 text-emerald-500" />}
           variant="emerald"
         />
@@ -411,6 +411,10 @@ export default function AdminDashboard() {
                 {activeSessions.map((session) => {
                   const driver = driverMap.get(session.driver_id);
                   const vehicle = session.vehicle_id ? vehicleMap.get(session.vehicle_id) : undefined;
+                  const elapsed = calculateWorkingHours(session.start_time, null);
+                  const isNavy = (session.duty_type || 'NAVY') === 'NAVY';
+                  const navySettings = FleetStore.getNavyContractSettings();
+                  const navyRev = isNavy ? calculateNavyContractRevenue(elapsed.totalMinutes, navySettings) : null;
                   return (
                     <div
                       key={session.id}
@@ -421,8 +425,16 @@ export default function AdminDashboard() {
                           {driver?.full_name?.charAt(0) || 'D'}
                         </div>
                         <div className="min-w-0">
-                          <div className="text-sm font-bold text-slate-900 truncate">
-                            {driver?.full_name || 'Driver'}
+                          <div className="text-sm font-bold text-slate-900 truncate flex items-center gap-2">
+                            <span>{driver?.full_name || 'Driver'}</span>
+                            <span className="text-xs font-mono text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
+                              {elapsed.text}
+                            </span>
+                            {navyRev && navyRev.extraMinutes > 0 && (
+                              <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                                +{navyRev.extraHoursText} extra
+                              </span>
+                            )}
                           </div>
                           <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5 sm:gap-2">
                             <span>Phone: {driver?.phone || 'N/A'}</span>
@@ -434,14 +446,53 @@ export default function AdminDashboard() {
                                 </span>
                               </>
                             )}
+                            {navyRev && (
+                              <>
+                                <span className="text-slate-300">&bull;</span>
+                                <span className="font-mono font-bold text-emerald-700">
+                                  Est: {formatCurrencyINR(navyRev.totalRevenue)}
+                                </span>
+                              </>
+                            )}
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between sm:flex-col sm:items-end w-full sm:w-auto pt-2 sm:pt-0 border-t border-slate-100 sm:border-t-0 pl-13 sm:pl-0">
-                        <Badge variant={session.duty_type === 'UBER' ? 'success' : 'info'} size="sm">
-                          {session.duty_type === 'UBER' ? 'UBER DUTY' : 'NAVY DUTY'}
-                        </Badge>
+                      <div className="flex items-center justify-between sm:flex-col sm:items-end w-full sm:w-auto pt-2 sm:pt-0 border-t border-slate-100 sm:border-t-0 pl-13 sm:pl-0 gap-1">
+                        <div className="flex items-center gap-2">
+                          <Badge variant={session.duty_type === 'UBER' ? 'success' : 'info'} size="sm">
+                            {session.duty_type === 'UBER' ? 'UBER DUTY' : 'NAVY DUTY'}
+                          </Badge>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingDutySession({
+                                id: session.id,
+                                driver_id: session.driver_id,
+                                duty_type: session.duty_type || 'NAVY',
+                                driver_name: driver?.full_name || 'Driver',
+                                driver_username: driver?.username,
+                                driver_phone: driver?.phone,
+                                session_date: session.session_date || getTodayDateIST(),
+                                start_time: session.start_time,
+                                end_time: session.end_time || null,
+                                total_minutes: elapsed.totalMinutes,
+                                formatted_duration: formatDurationMinutes(elapsed.totalMinutes),
+                                vehicle_reg: vehicle?.registration_number,
+                                vehicle_model: vehicle?.model,
+                                status: 'ACTIVE',
+                                trips_count: 0,
+                                total_km: session.total_km || 0,
+                                notes: session.notes,
+                                created_at: session.created_at,
+                              });
+                              setIsEditDutyOpen(true);
+                            }}
+                            className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 px-2 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 transition-colors"
+                          >
+                            Edit / Close
+                          </button>
+                        </div>
                         <div className="text-xs text-slate-500 mt-0.5 sm:mt-1">
                           Started: <strong className="font-mono text-slate-800">{formatTimeIST(session.start_time)}</strong>
                         </div>
@@ -506,9 +557,9 @@ export default function AdminDashboard() {
                     <Building2 className="w-4 h-4" />
                   </div>
                   <div>
-                    <div className="text-sm font-bold text-slate-800">Companies</div>
+                    <div className="text-sm font-bold text-slate-800">Navy &amp; Uber Contracts</div>
                     <div className="text-xs text-slate-500">
-                      Client rate &amp; contact directory
+                      Navy ₹1,800 base + ₹200/hr &amp; legacy clients
                     </div>
                   </div>
                 </div>
@@ -941,6 +992,17 @@ export default function AdminDashboard() {
         isOpen={isEditTripOpen}
         onClose={() => setIsEditTripOpen(false)}
         item={editingTripReportItem}
+        onSaved={loadDashboardData}
+      />
+
+      {/* EDIT ACTIVE / PAST DUTY SHIFT MODAL */}
+      <EditDutySessionModal
+        isOpen={isEditDutyOpen}
+        onClose={() => {
+          setIsEditDutyOpen(false);
+          setEditingDutySession(null);
+        }}
+        session={editingDutySession}
         onSaved={loadDashboardData}
       />
     </div>

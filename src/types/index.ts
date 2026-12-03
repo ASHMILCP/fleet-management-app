@@ -3,6 +3,15 @@ export type FuelType = 'CNG' | 'PETROL';
 export type TripType = 'ONE_SIDE' | 'TWO_SIDE';
 export type DutyStatus = 'ACTIVE' | 'COMPLETED';
 export type DutyType = 'NAVY' | 'UBER';
+export type NavyOvertimeMode = 'PRO_RATA' | 'HALF_HOUR' | 'FULL_HOUR';
+
+export interface NavyContractSettings {
+  baseHours: number; // default 10
+  baseRevenue: number; // default 1800
+  extraHourRate: number; // default 200
+  overtimeMode: NavyOvertimeMode; // default 'PRO_RATA'
+  updatedAt?: string;
+}
 
 export interface Profile {
   id: string;
@@ -46,10 +55,16 @@ export interface DutySession {
   driver_id: string;
   vehicle_id?: string;
   duty_type?: DutyType;
+  session_date?: string;
   start_time: string;
   end_time?: string | null;
   status: DutyStatus;
   total_km?: number;
+  total_working_minutes?: number;
+  base_revenue?: number;
+  extra_minutes?: number;
+  extra_revenue?: number;
+  total_revenue?: number;
   notes?: string;
   created_at: string;
   // joined fields
@@ -143,6 +158,8 @@ export interface AdminSummaryMetrics {
   todayKm: number;
   todayFuelExpense: number;
   todayFuelCostPerKm: number;
+  todayNavyRevenue?: number;
+  todayNavyExtraHoursText?: string;
   todayUberEarnings?: number;
   todayUberRent?: number;
   todayTotalEarnings?: number;
@@ -152,7 +169,7 @@ export interface ReportFilterCriteria {
   startDate: string;
   endDate: string;
   driverId: string; // 'ALL' or UUID
-  companyId: string; // 'ALL' or UUID
+  companyId: string; // 'ALL' | 'NAVY' | 'UBER' | 'LEGACY' | company UUID
   dutyType?: 'ALL' | DutyType;
 }
 
@@ -166,6 +183,7 @@ export interface DetailedReportItem {
   driver_phone?: string;
   vehicle_reg?: string;
   company_name: string;
+  duty_type?: DutyType;
   trip_type: TripType;
   one_side_km: number;
   multiplier: number;
@@ -178,6 +196,12 @@ export interface DetailedReportItem {
   created_at: string;
   notes?: string;
   uber_category?: UberEntryType;
+  working_minutes?: number;
+  working_hours_text?: string;
+  extra_minutes?: number;
+  extra_hours_text?: string;
+  base_revenue?: number;
+  extra_revenue?: number;
 }
 
 export interface DutySessionReportItem {
@@ -199,6 +223,12 @@ export interface DutySessionReportItem {
   total_km?: number;
   notes?: string;
   created_at?: string;
+  extra_minutes?: number;
+  extra_hours_text?: string;
+  base_revenue?: number;
+  extra_revenue?: number;
+  navy_revenue?: number;
+  is_combined_split_shift?: boolean;
 }
 
 export interface LoginAuditItem {

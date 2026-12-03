@@ -4,7 +4,13 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { FleetStore } from '@/lib/store';
 import { Profile, FuelLog, UberEarning, DriverTodaySummary } from '@/types';
-import { getTodayDateIST, formatTimeIST, formatCurrencyINR } from '@/lib/timezone';
+import {
+  getTodayDateIST,
+  getYesterdayDateIST,
+  isTodayOrYesterdayIST,
+  formatTimeIST,
+  formatCurrencyINR,
+} from '@/lib/timezone';
 import { DutyToggle } from '@/components/driver/DutyToggle';
 import { AddFuelDialog } from '@/components/driver/AddFuelDialog';
 import { AddUberEarningsDialog } from '@/components/driver/AddUberEarningsDialog';
@@ -21,6 +27,7 @@ import {
   Calendar,
   ArrowRight,
   Trash2,
+  Edit2,
   History,
 } from 'lucide-react';
 
@@ -29,6 +36,7 @@ export default function DriverDashboard() {
   const [currentUser, setCurrentUser] = useState<Profile | null>(null);
   const [isFuelDialogOpen, setIsFuelDialogOpen] = useState(false);
   const [isUberDialogOpen, setIsUberDialogOpen] = useState(false);
+  const [editingUber, setEditingUber] = useState<UberEarning | null>(null);
   const [todaySummary, setTodaySummary] = useState<DriverTodaySummary>({
     dutySession: null,
     startTime: null,
@@ -46,7 +54,7 @@ export default function DriverDashboard() {
     netEarnings: 0,
   });
   const [todayFuelLogs, setTodayFuelLogs] = useState<FuelLog[]>([]);
-  const [todayUberLogs, setTodayUberLogs] = useState<UberEarning[]>([]);
+  const [recentUberLogs, setRecentUberLogs] = useState<UberEarning[]>([]);
   const [refreshIndex, setRefreshIndex] = useState(0);
 
   const refreshData = useCallback(async () => {
@@ -73,10 +81,15 @@ export default function DriverDashboard() {
       );
       setTodayFuelLogs(userFuelToday);
 
-      const userUberToday = allUber.filter(
-        (u) => u.driver_id === user.id && u.earnings_date === today
-      );
-      setTodayUberLogs(userUberToday);
+      const userUberRecent = allUber
+        .filter((u) => u.driver_id === user.id && isTodayOrYesterdayIST(u.earnings_date))
+        .sort((a, b) => {
+          if (a.earnings_date !== b.earnings_date) {
+            return b.earnings_date > a.earnings_date ? 1 : -1;
+          }
+          return (b.created_at || '').localeCompare(a.created_at || '');
+        });
+      setRecentUberLogs(userUberRecent);
     } catch (err) {
       console.error('Error refreshing driver data:', err);
     }
@@ -165,7 +178,10 @@ export default function DriverDashboard() {
           <Button
             variant="secondary"
             size="md"
-            onClick={() => setIsUberDialogOpen(true)}
+            onClick={() => {
+              setEditingUber(null);
+              setIsUberDialogOpen(true);
+            }}
             className="bg-slate-900 hover:bg-black text-white border-slate-900 shadow-sm"
             leftIcon={<Car className="w-4 h-4 text-emerald-400" />}
           >
@@ -206,7 +222,10 @@ export default function DriverDashboard() {
               </p>
             </div>
             <button
-              onClick={() => setIsUberDialogOpen(true)}
+              onClick={() => {
+                setEditingUber(null);
+                setIsUberDialogOpen(true);
+              }}
               className="mt-6 w-full py-3 px-4 rounded-xl bg-white text-slate-900 font-bold text-sm hover:bg-emerald-50 hover:text-emerald-900 transition-colors shadow-sm flex items-center justify-center gap-2 group"
             >
               <span>Add Uber Record</span>
@@ -237,20 +256,23 @@ export default function DriverDashboard() {
 
         {/* RECENT UBER ACTIVITY & FUEL BREAKDOWN FOR TODAY */}
         <div className="space-y-6 lg:col-span-2">
-          {/* Today's Uber Shift Records (Uber Earnings & Rent) */}
+          {/* Recent Uber Shift Records (Today & Yesterday — Add/Edit Allowed) */}
           <Card
             title={
               <div className="flex items-center gap-2">
                 <Car className="w-4 h-4 text-emerald-600" />
-                <span>Today&apos;s Uber Shift Records ({todayUberLogs.length})</span>
+                <span>Uber Shift Records — Today &amp; Yesterday ({recentUberLogs.length})</span>
               </div>
             }
-            subtitle="Uber platform payouts & vehicle rent logged for today"
+            subtitle="Add or edit Uber platform payouts &amp; rent for today or yesterday only"
             action={
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setIsUberDialogOpen(true)}
+                onClick={() => {
+                  setEditingUber(null);
+                  setIsUberDialogOpen(true);
+                }}
                 className="h-8 px-2.5 text-xs text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 border-emerald-200"
                 leftIcon={<PlusCircle className="w-3.5 h-3.5" />}
               >
@@ -258,36 +280,48 @@ export default function DriverDashboard() {
               </Button>
             }
           >
-            {todayUberLogs.length === 0 ? (
+            {recentUberLogs.length === 0 ? (
               <div className="text-center py-6 text-slate-400">
                 <Car className="w-8 h-8 mx-auto mb-1 opacity-30 stroke-[1.5]" />
-                <p className="text-xs font-semibold text-slate-600">No Uber records logged today</p>
+                <p className="text-xs font-semibold text-slate-600">No Uber records logged for today or yesterday</p>
                 <p className="text-[11px] text-slate-400 mt-0.5">
                   Click &ldquo;Add Uber&rdquo; above to record your shift payout or rent.
                 </p>
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {todayUberLogs.map((uber) => {
+                {recentUberLogs.map((uber) => {
                   const isRent = uber.category === 'UBER_RENT';
+                  const isYesterday = uber.earnings_date === getYesterdayDateIST();
                   return (
                     <div
                       key={uber.id}
-                      className="py-3 flex items-center justify-between hover:bg-slate-50/50 rounded-xl px-2 transition-colors"
+                      className="py-3 flex items-center justify-between hover:bg-slate-50/50 rounded-xl px-2 transition-colors gap-2"
                     >
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
                         <Badge
                           variant={isRent ? 'purple' : 'success'}
                           size="sm"
                         >
                           {isRent ? 'UBER RENT' : 'UBER EARNINGS'}
                         </Badge>
-                        <div>
-                          <div className="text-sm font-semibold text-slate-800">
-                            {uber.notes || (isRent ? 'Uber Vehicle Rent' : 'Uber Partner Payout')}
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                            <span className="truncate">
+                              {uber.notes || (isRent ? 'Uber Vehicle Rent' : 'Uber Partner Payout')}
+                            </span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded font-bold uppercase ${
+                                isYesterday
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              {isYesterday ? 'Yesterday' : 'Today'}
+                            </span>
                           </div>
                           <div className="text-xs text-slate-400 flex items-center gap-2">
-                            <span>{formatTimeIST(uber.created_at)}</span>
+                            <span>{uber.earnings_date} &bull; {formatTimeIST(uber.created_at)}</span>
                             {uber.rides_count && (
                               <>
                                 <span>&bull;</span>
@@ -297,8 +331,8 @@ export default function DriverDashboard() {
                           </div>
                         </div>
                       </div>
-                      <div className="text-right flex items-center gap-3">
-                        <div>
+                      <div className="text-right flex items-center gap-1.5 sm:gap-2 shrink-0">
+                        <div className="mr-1">
                           <span className={`text-base font-extrabold font-mono ${isRent ? 'text-indigo-900' : 'text-emerald-700'}`}>
                             {isRent ? '' : '+'}{formatCurrencyINR(uber.amount)}
                           </span>
@@ -306,6 +340,17 @@ export default function DriverDashboard() {
                             {isRent ? 'Rent Charge' : 'Shift Payout'}
                           </span>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingUber(uber);
+                            setIsUberDialogOpen(true);
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+                          title="Edit Uber entry"
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleDeleteUber(uber.id)}
@@ -418,8 +463,12 @@ export default function DriverDashboard() {
           />
           <AddUberEarningsDialog
             driverId={currentUser.id}
+            editingUber={editingUber}
             isOpen={isUberDialogOpen}
-            onClose={() => setIsUberDialogOpen(false)}
+            onClose={() => {
+              setIsUberDialogOpen(false);
+              setEditingUber(null);
+            }}
             onUberEarningAdded={handleStateChange}
           />
         </>

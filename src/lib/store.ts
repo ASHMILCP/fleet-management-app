@@ -17,6 +17,7 @@ import {
   DutySessionReportItem,
   LoginAuditItem,
   ReportFilterCriteria,
+  NavyContractSettings,
 } from '@/types';
 import {
   INITIAL_DRIVERS,
@@ -28,8 +29,61 @@ import {
   INITIAL_UBER_EARNINGS,
   INITIAL_ADMIN,
 } from './mockData';
-import { getTodayDateIST, getCurrentTime24IST, getCurrentTimeIST, calculateWorkingHours, formatTimeIST, formatTripTime } from './timezone';
+import {
+  getTodayDateIST,
+  getYesterdayDateIST,
+  getDateISTFromTimestamp,
+  formatDurationMinutes,
+  getCurrentTime24IST,
+  getCurrentTimeIST,
+  calculateWorkingHours,
+  formatTimeIST,
+  formatTripTime,
+} from './timezone';
 import { createClient, isLiveSupabaseConfigured } from './supabase/client';
+
+export const DEFAULT_NAVY_CONTRACT_SETTINGS: NavyContractSettings = {
+  baseHours: 10,
+  baseRevenue: 1800,
+  extraHourRate: 200,
+  overtimeMode: 'PRO_RATA',
+};
+
+export function calculateNavyContractRevenue(
+  totalMinutes: number,
+  settings: NavyContractSettings = DEFAULT_NAVY_CONTRACT_SETTINGS
+): {
+  baseRevenue: number;
+  extraMinutes: number;
+  extraHoursText: string;
+  extraRevenue: number;
+  totalRevenue: number;
+} {
+  const safeBaseHours = Number(settings.baseHours) > 0 ? Number(settings.baseHours) : 10;
+  const safeBaseRevenue = Number(settings.baseRevenue) >= 0 ? Number(settings.baseRevenue) : 1800;
+  const safeExtraRate = Number(settings.extraHourRate) >= 0 ? Number(settings.extraHourRate) : 200;
+  const baseMinutes = Math.round(safeBaseHours * 60);
+  const safeTotalMins = Math.max(0, Math.floor(totalMinutes || 0));
+  const extraMinutes = Math.max(0, safeTotalMins - baseMinutes);
+
+  let extraHoursDecimal = extraMinutes / 60;
+  if (settings.overtimeMode === 'HALF_HOUR') {
+    extraHoursDecimal = Math.ceil(extraMinutes / 30) * 0.5;
+  } else if (settings.overtimeMode === 'FULL_HOUR') {
+    extraHoursDecimal = Math.ceil(extraMinutes / 60);
+  }
+
+  const extraRevenue = parseFloat((extraHoursDecimal * safeExtraRate).toFixed(2));
+  const totalRevenue = parseFloat((safeBaseRevenue + extraRevenue).toFixed(2));
+
+  return {
+    baseRevenue: parseFloat(safeBaseRevenue.toFixed(2)),
+    extraMinutes,
+    extraHoursText: formatDurationMinutes(extraMinutes),
+    extraRevenue,
+    totalRevenue,
+  };
+}
 
 const STORAGE_KEYS = {
   DRIVERS: 'fleet_drivers_v1',
@@ -45,6 +99,7 @@ const STORAGE_KEYS = {
   DELETED_ENTITY_IDS: 'fleet_deleted_entity_ids_v1',
   ADMIN_PROFILE: 'fleet_admin_profile_v1',
   LOGIN_AUDITS: 'fleet_login_audits_v1',
+  NAVY_CONTRACT_SETTINGS: 'fleet_navy_contract_settings_v1',
 };
 
 const SCHEMA_VERSION_KEY = 'fleet_schema_version_v2';
@@ -1261,6 +1316,81 @@ export class FleetStore {
     return this.authenticateUser(usernameOrEmail, passwordInput);
   }
 
+  // Navy Contract Settings (10h base = ₹1,800 min, extra = ₹200/hr)
+  static getNavyContractSettings(): NavyContractSettings {
+    const raw = getItem<NavyContractSettings>(
+      STORAGE_KEYS.NAVY_CONTRACT_SETTINGS,
+      DEFAULT_NAVY_CONTRACT_SETTINGS
+    );
+    return {
+      baseHours: Number(raw?.baseHours) > 0 ? Number(raw.baseHours) : 10,
+      baseRevenue: Number(raw?.baseRevenue) >= 0 ? Number(raw.baseRevenue) : 1800,
+      extraHourRate: Number(raw?.extraHourRate) >= 0 ? Number(raw.extraHourRate) : 200,
+      overtimeMode: raw?.overtimeMode || 'PRO_RATA',
+      updatedAt: raw?.updatedAt,
+    };
+  }
+
+  static async fetchNavyContractSettingsAsync(): Promise<NavyContractSettings> {
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      try {
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from('navy_contract_settings')
+          .select('*')
+          .eq('id', 1)
+          .maybeSingle();
+
+        if (!error && data) {
+          const settings: NavyContractSettings = {
+            baseHours: Number(data.base_hours) > 0 ? Number(data.base_hours) : 10,
+            baseRevenue: Number(data.base_revenue) >= 0 ? Number(data.base_revenue) : 1800,
+            extraHourRate: Number(data.extra_hour_rate) >= 0 ? Number(data.extra_hour_rate) : 200,
+            overtimeMode: (data.overtime_mode as NavyContractSettings['overtimeMode']) || 'PRO_RATA',
+            updatedAt: data.updated_at,
+          };
+          setItem(STORAGE_KEYS.NAVY_CONTRACT_SETTINGS, settings);
+          return settings;
+        }
+      } catch {
+        // Fallback to localStorage defaults if table is not created yet
+      }
+    }
+    return this.getNavyContractSettings();
+  }
+
+  static async saveNavyContractSettingsAsync(
+    settings: NavyContractSettings
+  ): Promise<NavyContractSettings> {
+    const clean: NavyContractSettings = {
+      baseHours: Number(settings.baseHours) > 0 ? Number(settings.baseHours) : 10,
+      baseRevenue: Number(settings.baseRevenue) >= 0 ? Number(settings.baseRevenue) : 1800,
+      extraHourRate: Number(settings.extraHourRate) >= 0 ? Number(settings.extraHourRate) : 200,
+      overtimeMode: settings.overtimeMode || 'PRO_RATA',
+      updatedAt: new Date().toISOString(),
+    };
+
+    setItem(STORAGE_KEYS.NAVY_CONTRACT_SETTINGS, clean);
+
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      try {
+        const supabase = createClient();
+        await supabase.from('navy_contract_settings').upsert({
+          id: 1,
+          base_hours: clean.baseHours,
+          base_revenue: clean.baseRevenue,
+          extra_hour_rate: clean.extraHourRate,
+          overtime_mode: clean.overtimeMode,
+          updated_at: clean.updatedAt,
+        });
+      } catch {
+        // Safe local persistence if SQL migration hasn't been executed yet
+      }
+    }
+
+    return clean;
+  }
+
   // Duty Sessions
   static async fetchDutySessionsAsync(): Promise<DutySession[]> {
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
@@ -1272,18 +1402,27 @@ export class FleetStore {
           .order('start_time', { ascending: false });
 
         if (!error && Array.isArray(data)) {
-          const sessions: DutySession[] = data.map((d: any) => ({
-            id: d.id,
-            driver_id: d.driver_id,
-            vehicle_id: d.vehicle_id,
-            duty_type: (d.duty_type as DutyType) || 'NAVY',
-            start_time: d.start_time,
-            end_time: d.end_time,
-            status: !d.end_time ? 'ACTIVE' : 'COMPLETED',
-            total_km: Number(d.total_km || 0),
-            notes: d.notes,
-            created_at: d.created_at || d.start_time,
-          }));
+          const deletedIds = getDeletedEntityIds();
+          const sessions: DutySession[] = data
+            .filter((d: any) => !deletedIds.has(d.id))
+            .map((d: any) => ({
+              id: d.id,
+              driver_id: d.driver_id,
+              vehicle_id: d.vehicle_id,
+              duty_type: (d.duty_type as DutyType) || 'NAVY',
+              session_date: d.session_date || getDateISTFromTimestamp(d.start_time),
+              start_time: d.start_time,
+              end_time: d.end_time,
+              status: !d.end_time ? 'ACTIVE' : 'COMPLETED',
+              total_km: Number(d.total_km || 0),
+              total_working_minutes: d.total_working_minutes ? Number(d.total_working_minutes) : undefined,
+              base_revenue: d.base_revenue !== undefined && d.base_revenue !== null ? Number(d.base_revenue) : undefined,
+              extra_minutes: d.extra_minutes !== undefined && d.extra_minutes !== null ? Number(d.extra_minutes) : undefined,
+              extra_revenue: d.extra_revenue !== undefined && d.extra_revenue !== null ? Number(d.extra_revenue) : undefined,
+              total_revenue: d.total_revenue !== undefined && d.total_revenue !== null ? Number(d.total_revenue) : undefined,
+              notes: d.notes,
+              created_at: d.created_at || d.start_time,
+            }));
           setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
           return sessions;
         }
@@ -1295,12 +1434,16 @@ export class FleetStore {
   }
 
   static getDutySessions(): DutySession[] {
+    const deletedIds = getDeletedEntityIds();
     const raw = getItem<DutySession[]>(STORAGE_KEYS.DUTY_SESSIONS, INITIAL_DUTY_SESSIONS);
-    return raw.map((s) => ({
-      ...s,
-      duty_type: s.duty_type || 'NAVY',
-      total_km: Number(s.total_km || 0),
-    }));
+    return raw
+      .filter((s) => s && !deletedIds.has(s.id))
+      .map((s) => ({
+        ...s,
+        duty_type: s.duty_type || 'NAVY',
+        session_date: s.session_date || getDateISTFromTimestamp(s.start_time),
+        total_km: Number(s.total_km || 0),
+      }));
   }
 
   static async getActiveDutySessionAsync(driverId: string): Promise<DutySession | null> {
@@ -1484,28 +1627,44 @@ export class FleetStore {
     const active = sessions.find((s) => s.driver_id === driverId && s.status === 'ACTIVE');
     const nowIso = new Date().toISOString();
     const parsedKm = totalKm !== undefined && totalKm !== null && !isNaN(Number(totalKm)) ? Number(totalKm) : undefined;
+    const diffMs = active?.start_time ? new Date(nowIso).getTime() - new Date(active.start_time).getTime() : 0;
+    const totalMinutes = Math.max(0, Math.floor(diffMs / (1000 * 60)));
+    const isNavy = (active?.duty_type || 'NAVY') === 'NAVY';
+    const navyRev = isNavy ? calculateNavyContractRevenue(totalMinutes, this.getNavyContractSettings()) : null;
 
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
       try {
         const supabase = createClient();
-        const diffMs = active?.start_time ? new Date(nowIso).getTime() - new Date(active.start_time).getTime() : 0;
-        const totalMinutes = Math.max(0, Math.floor(diffMs / (1000 * 60)));
 
         const updatedNotes = notes
           ? (active?.notes ? `${active.notes} | ${notes}` : notes)
           : active?.notes;
 
-        const updatePayload: Record<string, any> = {
+        const corePayload: Record<string, any> = {
           end_time: nowIso,
           total_working_minutes: totalMinutes,
         };
-        if (parsedKm !== undefined) updatePayload.total_km = parsedKm;
-        if (updatedNotes) updatePayload.notes = updatedNotes;
+        if (parsedKm !== undefined) corePayload.total_km = parsedKm;
+        if (updatedNotes) corePayload.notes = updatedNotes;
 
-        if (active?.id) {
-          await supabase.from('duty_sessions').update(updatePayload).eq('id', active.id);
-        } else {
-          await supabase.from('duty_sessions').update(updatePayload).eq('driver_id', driverId).is('end_time', null);
+        const fullPayload: Record<string, any> = { ...corePayload };
+        if (navyRev) {
+          fullPayload.base_revenue = navyRev.baseRevenue;
+          fullPayload.extra_minutes = navyRev.extraMinutes;
+          fullPayload.extra_revenue = navyRev.extraRevenue;
+          fullPayload.total_revenue = navyRev.totalRevenue;
+        }
+
+        const runUpdate = async (payload: Record<string, any>) => {
+          if (active?.id) {
+            return supabase.from('duty_sessions').update(payload).eq('id', active.id);
+          }
+          return supabase.from('duty_sessions').update(payload).eq('driver_id', driverId).is('end_time', null);
+        };
+
+        const { error } = await runUpdate(fullPayload);
+        if (error) {
+          await runUpdate(corePayload);
         }
       } catch (err) {
         console.error('Supabase endDutyAsync error:', err);
@@ -1515,6 +1674,13 @@ export class FleetStore {
     if (active) {
       active.status = 'COMPLETED';
       active.end_time = nowIso;
+      active.total_working_minutes = totalMinutes;
+      if (navyRev) {
+        active.base_revenue = navyRev.baseRevenue;
+        active.extra_minutes = navyRev.extraMinutes;
+        active.extra_revenue = navyRev.extraRevenue;
+        active.total_revenue = navyRev.totalRevenue;
+      }
       if (parsedKm !== undefined) active.total_km = parsedKm;
       if (notes) active.notes = active.notes ? `${active.notes} | ${notes}` : notes;
       setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
@@ -1542,6 +1708,94 @@ export class FleetStore {
       }
     }
     return active || null;
+  }
+
+  static async updateDutySessionAsync(
+    sessionId: string,
+    updates: {
+      duty_type?: DutyType;
+      start_time?: string;
+      end_time?: string | null;
+      total_km?: number;
+      notes?: string;
+    }
+  ): Promise<DutySession | null> {
+    const sessions = this.getDutySessions();
+    const idx = sessions.findIndex((s) => s.id === sessionId);
+    const existing = idx !== -1 ? sessions[idx] : undefined;
+
+    const nextDutyType: DutyType = updates.duty_type || existing?.duty_type || 'NAVY';
+    const nextStart = updates.start_time || existing?.start_time || new Date().toISOString();
+    const nextEnd = updates.end_time !== undefined ? updates.end_time : (existing?.end_time || null);
+    const nextSessionDate = getDateISTFromTimestamp(nextStart);
+    const calc = calculateWorkingHours(nextStart, nextEnd);
+    const totalMinutes = calc.totalMinutes;
+    const navyRev = nextDutyType === 'NAVY' ? calculateNavyContractRevenue(totalMinutes, this.getNavyContractSettings()) : null;
+
+    if (idx !== -1) {
+      sessions[idx] = {
+        ...sessions[idx],
+        duty_type: nextDutyType,
+        start_time: nextStart,
+        end_time: nextEnd,
+        session_date: nextSessionDate,
+        status: nextEnd ? 'COMPLETED' : 'ACTIVE',
+        total_working_minutes: totalMinutes,
+        total_km: updates.total_km !== undefined ? Number(updates.total_km) : sessions[idx].total_km,
+        notes: updates.notes !== undefined ? updates.notes : sessions[idx].notes,
+        base_revenue: navyRev ? navyRev.baseRevenue : undefined,
+        extra_minutes: navyRev ? navyRev.extraMinutes : undefined,
+        extra_revenue: navyRev ? navyRev.extraRevenue : undefined,
+        total_revenue: navyRev ? navyRev.totalRevenue : undefined,
+      };
+      setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
+    }
+
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      try {
+        const supabase = createClient();
+        const corePayload: Record<string, any> = {
+          duty_type: nextDutyType,
+          start_time: nextStart,
+          end_time: nextEnd,
+          session_date: nextSessionDate,
+          total_working_minutes: totalMinutes,
+        };
+        if (updates.total_km !== undefined) corePayload.total_km = Number(updates.total_km);
+        if (updates.notes !== undefined) corePayload.notes = updates.notes || null;
+
+        const fullPayload: Record<string, any> = {
+          ...corePayload,
+          base_revenue: navyRev ? navyRev.baseRevenue : null,
+          extra_minutes: navyRev ? navyRev.extraMinutes : 0,
+          extra_revenue: navyRev ? navyRev.extraRevenue : 0,
+          total_revenue: navyRev ? navyRev.totalRevenue : null,
+        };
+
+        const { error } = await supabase.from('duty_sessions').update(fullPayload).eq('id', sessionId);
+        if (error) {
+          await supabase.from('duty_sessions').update(corePayload).eq('id', sessionId);
+        }
+      } catch (err) {
+        console.error('Supabase updateDutySessionAsync error:', err);
+      }
+    }
+
+    return idx !== -1 ? sessions[idx] : null;
+  }
+
+  static async deleteDutySessionAsync(sessionId: string): Promise<void> {
+    markEntityDeleted(sessionId);
+    const sessions = this.getDutySessions().filter((s) => s.id !== sessionId);
+    setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      try {
+        const supabase = createClient();
+        await supabase.from('duty_sessions').delete().eq('id', sessionId);
+      } catch (err) {
+        console.warn('Supabase deleteDutySessionAsync error:', err);
+      }
+    }
   }
 
   static endDuty(driverId: string, totalKm?: number, notes?: string): DutySession | null {
@@ -2686,9 +2940,168 @@ export class FleetStore {
     };
   }
 
+  // Helper: Compute daily Navy Contract revenue grouped by driver for a given IST date
+  private static _computeNavyMetricsForDate(
+    sessions: any[],
+    targetDate: string,
+    settings: NavyContractSettings,
+    deletedIds: Set<string> = new Set()
+  ): { totalRevenue: number; totalExtraMinutes: number; extraHoursText: string } {
+    const minutesByDriver = new Map<string, number>();
+
+    for (const s of sessions) {
+      if (!s || deletedIds.has(s.id)) continue;
+      const dType: DutyType = (s.duty_type as DutyType) || 'NAVY';
+      if (dType !== 'NAVY') continue;
+      const sDate = s.session_date || getDateISTFromTimestamp(s.start_time);
+      if (sDate !== targetDate) continue;
+
+      const calc = calculateWorkingHours(s.start_time, s.end_time);
+      const mins = s.total_working_minutes ? Number(s.total_working_minutes) : calc.totalMinutes;
+      minutesByDriver.set(s.driver_id, (minutesByDriver.get(s.driver_id) || 0) + mins);
+    }
+
+    let totalRevenue = 0;
+    let totalExtraMinutes = 0;
+    minutesByDriver.forEach((mins) => {
+      const rev = calculateNavyContractRevenue(mins, settings);
+      totalRevenue += rev.totalRevenue;
+      totalExtraMinutes += rev.extraMinutes;
+    });
+
+    return {
+      totalRevenue: parseFloat(totalRevenue.toFixed(2)),
+      totalExtraMinutes,
+      extraHoursText: formatDurationMinutes(totalExtraMinutes),
+    };
+  }
+
+  // Helper: Synthesize daily Navy Contract ledger items from duty sessions
+  private static _buildNavyLedgerItems(
+    sessions: any[],
+    filters: ReportFilterCriteria,
+    driverMap: Map<string, any>,
+    vehicleMap: Map<string, any>,
+    fuelLogs: any[],
+    deletedIds: Set<string>,
+    assignedFuelDates: Set<string>,
+    settings: NavyContractSettings
+  ): DetailedReportItem[] {
+    if (filters.dutyType === 'UBER') return [];
+    if (filters.companyId !== 'ALL' && filters.companyId !== 'NAVY') return [];
+
+    interface DayBucket {
+      driver_id: string;
+      session_date: string;
+      vehicle_id?: string;
+      total_minutes: number;
+      total_km: number;
+      created_at: string;
+      notesList: string[];
+      hasActive: boolean;
+    }
+
+    const buckets = new Map<string, DayBucket>();
+
+    for (const s of sessions) {
+      if (!s || deletedIds.has(s.id)) continue;
+      const dType: DutyType = (s.duty_type as DutyType) || 'NAVY';
+      if (dType !== 'NAVY') continue;
+
+      const sDate = s.session_date || getDateISTFromTimestamp(s.start_time);
+      if (filters.startDate && sDate < filters.startDate) continue;
+      if (filters.endDate && sDate > filters.endDate) continue;
+      if (filters.driverId !== 'ALL' && s.driver_id !== filters.driverId) continue;
+
+      const calc = calculateWorkingHours(s.start_time, s.end_time);
+      const mins = s.total_working_minutes ? Number(s.total_working_minutes) : calc.totalMinutes;
+      const key = `${s.driver_id}_${sDate}`;
+      const existing = buckets.get(key);
+
+      if (existing) {
+        existing.total_minutes += mins;
+        existing.total_km += Number(s.total_km || 0);
+        if (!existing.vehicle_id && s.vehicle_id) existing.vehicle_id = s.vehicle_id;
+        if (!s.end_time) existing.hasActive = true;
+        if (s.notes) existing.notesList.push(String(s.notes));
+      } else {
+        buckets.set(key, {
+          driver_id: s.driver_id,
+          session_date: sDate,
+          vehicle_id: s.vehicle_id,
+          total_minutes: mins,
+          total_km: Number(s.total_km || 0),
+          created_at: s.start_time || s.created_at || new Date().toISOString(),
+          notesList: s.notes ? [String(s.notes)] : [],
+          hasActive: !s.end_time,
+        });
+      }
+    }
+
+    const items: DetailedReportItem[] = [];
+    buckets.forEach((b, key) => {
+      const driver = driverMap.get(b.driver_id);
+      const vehicleId = b.vehicle_id || driver?.assigned_vehicle_id;
+      const vehicle = vehicleId ? vehicleMap.get(vehicleId) : undefined;
+      const rev = calculateNavyContractRevenue(b.total_minutes, settings);
+
+      let fuelOnDate = 0;
+      if (!assignedFuelDates.has(key)) {
+        fuelOnDate = fuelLogs
+          .filter(
+            (f: any) =>
+              !deletedIds.has(f.id) &&
+              f.driver_id === b.driver_id &&
+              (f.expense_date === b.session_date || f.log_date === b.session_date)
+          )
+          .reduce((sum: number, f: any) => sum + Number(f.amount || 0), 0);
+        assignedFuelDates.add(key);
+      }
+
+      const durText = formatDurationMinutes(b.total_minutes);
+      const rateSummary =
+        rev.extraMinutes > 0
+          ? `Navy ${durText} (Base ₹${rev.baseRevenue} + Extra ${rev.extraHoursText} ₹${rev.extraRevenue})`
+          : `Navy ${durText} (Min Base ₹${rev.baseRevenue})`;
+      const fullNotes = b.notesList.length > 0 ? `${rateSummary} | ${b.notesList.join(' ; ')}` : rateSummary;
+
+      items.push({
+        id: `navy-${key}`,
+        driver_id: b.driver_id,
+        vehicle_id: vehicleId,
+        trip_date: b.session_date,
+        driver_name: driver?.name || driver?.full_name || 'Driver',
+        driver_phone: driver?.phone,
+        vehicle_reg: vehicle?.registration_number,
+        company_name: b.hasActive ? 'Navy Contract (Active)' : 'Navy Contract',
+        duty_type: 'NAVY',
+        billing_rate_per_km: 0,
+        trip_type: 'ONE_SIDE',
+        one_side_km: b.total_km,
+        multiplier: 1,
+        total_km: parseFloat(b.total_km.toFixed(2)),
+        earnings: rev.totalRevenue,
+        fuel_amount: parseFloat(fuelOnDate.toFixed(2)),
+        fuel_cost_per_km: b.total_km > 0 && fuelOnDate > 0 ? parseFloat((fuelOnDate / b.total_km).toFixed(2)) : 0,
+        net_profit: parseFloat((rev.totalRevenue - fuelOnDate).toFixed(2)),
+        created_at: b.created_at,
+        notes: fullNotes,
+        working_minutes: b.total_minutes,
+        working_hours_text: durText,
+        extra_minutes: rev.extraMinutes,
+        extra_hours_text: rev.extraHoursText,
+        base_revenue: rev.baseRevenue,
+        extra_revenue: rev.extraRevenue,
+      });
+    });
+
+    return items;
+  }
+
   // Admin Metrics (Cloud-First)
   static async fetchAdminMetricsAsync(): Promise<AdminSummaryMetrics> {
     const today = getTodayDateIST();
+    const navySettings = await this.fetchNavyContractSettingsAsync();
 
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
       try {
@@ -2714,18 +3127,24 @@ export class FleetStore {
         const onDutyNavyDrivers = activeDutySessions.filter((s: any) => (s.duty_type || 'NAVY') === 'NAVY').length;
         const onDutyUberDrivers = activeDutySessions.filter((s: any) => s.duty_type === 'UBER').length;
 
+        const navyToday = this._computeNavyMetricsForDate(duty, today, navySettings, deletedIds);
+
         const rawTrips = Array.isArray(tRes.data) ? tRes.data : [];
         const trips = rawTrips.filter((t: any) => !deletedIds.has(t.id));
         const todayTrips = trips.length;
-        const todayKm = trips.reduce((sum: number, t: any) => sum + Number(t.total_km || 0), 0);
+        const uberComp = (cRes.data || []).find((c: any) => (c.company_name || c.name || '').toLowerCase().includes('uber'));
+        const uberCompId = uberComp?.id || '9047dffb-994d-459f-a221-334cb5296a38';
+
+        // Exclude UBER_EARNINGS pseudo-KM rows from todayKm (keep real trips & Uber Daily KM)
+        const todayKm = trips.reduce((sum: number, t: any) => {
+          const isUberMoneyRow = t.notes && String(t.notes).includes('[UBER_EARNINGS:');
+          return sum + (isUberMoneyRow ? 0 : Number(t.total_km || 0));
+        }, 0);
 
         const rawFuel = Array.isArray(fRes.data) ? fRes.data : [];
         const fuel = rawFuel.filter((f: any) => !deletedIds.has(f.id));
         const todayFuelExpense = fuel.reduce((sum: number, f: any) => sum + Number(f.amount || 0), 0);
         const todayFuelCostPerKm = todayKm > 0 ? parseFloat((todayFuelExpense / todayKm).toFixed(2)) : 0;
-
-        const uberComp = (cRes.data || []).find((c: any) => (c.company_name || c.name || '').toLowerCase().includes('uber'));
-        const uberCompId = uberComp?.id || '9047dffb-994d-459f-a221-334cb5296a38';
 
         let todayUberEarnings = 0;
         let todayUberRent = 0;
@@ -2739,10 +3158,12 @@ export class FleetStore {
             seenTodayUber.add(t.id);
             const parsed = parseUberTrip(t);
             const amt = parsed?.amount || 0;
-            if (parsed?.category === 'UBER_RENT') {
-              todayUberRent += amt;
-            } else {
-              todayUberEarnings += amt;
+            if (parsed) {
+              if (parsed.category === 'UBER_RENT') {
+                todayUberRent += amt;
+              } else {
+                todayUberEarnings += amt;
+              }
             }
           } else {
             corporateTrips.push(t);
@@ -2778,7 +3199,9 @@ export class FleetStore {
           return sum + (Number(t.total_km || 0) * rate);
         }, 0);
 
-        const todayTotalEarnings = parseFloat((todayTripEarnings + todayUberEarnings + todayUberRent).toFixed(2));
+        const todayTotalEarnings = parseFloat(
+          (navyToday.totalRevenue + todayTripEarnings + todayUberEarnings + todayUberRent).toFixed(2)
+        );
 
         return {
           totalDrivers,
@@ -2790,6 +3213,8 @@ export class FleetStore {
           todayKm,
           todayFuelExpense,
           todayFuelCostPerKm,
+          todayNavyRevenue: navyToday.totalRevenue,
+          todayNavyExtraHoursText: navyToday.extraHoursText,
           todayUberEarnings: parseFloat(todayUberEarnings.toFixed(2)),
           todayUberRent: parseFloat(todayUberRent.toFixed(2)),
           todayTotalEarnings,
@@ -2804,21 +3229,28 @@ export class FleetStore {
 
   static getAdminMetrics(): AdminSummaryMetrics {
     const today = getTodayDateIST();
+    const navySettings = this.getNavyContractSettings();
     const drivers = this.getDrivers();
     const activeDriverIds = new Set(drivers.filter((d) => d.is_active).map((d) => d.id));
     const totalDrivers = drivers.length;
     const activeDrivers = activeDriverIds.size;
 
-    const activeSessions = this.getDutySessions().filter(
+    const allSessions = this.getDutySessions();
+    const activeSessions = allSessions.filter(
       (s) => s.status === 'ACTIVE' && activeDriverIds.has(s.driver_id)
     );
     const onDutyDrivers = activeSessions.length;
     const onDutyNavyDrivers = activeSessions.filter((s) => (s.duty_type || 'NAVY') === 'NAVY').length;
     const onDutyUberDrivers = activeSessions.filter((s) => s.duty_type === 'UBER').length;
 
+    const navyToday = this._computeNavyMetricsForDate(allSessions, today, navySettings);
+
     const tripsToday = this.getTrips().filter((t) => t.trip_date === today);
     const todayTrips = tripsToday.length;
-    const todayKm = tripsToday.reduce((sum, t) => sum + Number(t.total_km || 0), 0);
+    const todayKm = tripsToday.reduce((sum, t) => {
+      const isUberMoneyRow = t.notes && String(t.notes).includes('[UBER_EARNINGS:');
+      return sum + (isUberMoneyRow ? 0 : Number(t.total_km || 0));
+    }, 0);
 
     const fuelToday = this.getFuelLogs().filter((f) => f.log_date === today);
     const todayFuelExpense = fuelToday.reduce((sum, f) => sum + Number(f.amount || 0), 0);
@@ -2840,7 +3272,9 @@ export class FleetStore {
     const companies = this.getCompanies();
     const companyMap = new Map(companies.map((c) => [c.id, c]));
     const todayTripEarnings = tripsToday.reduce((sum, t) => {
+      if (t.notes && String(t.notes).includes('[UBER_EARNINGS:')) return sum;
       const comp = companyMap.get(t.company_id);
+      if ((comp?.name || '').toLowerCase().includes('uber')) return sum;
       let rate = 0;
       if (comp?.notes && !isNaN(parseFloat(comp.notes))) {
         rate = parseFloat(comp.notes);
@@ -2850,7 +3284,9 @@ export class FleetStore {
       return sum + (Number(t.total_km || 0) * rate);
     }, 0);
 
-    const todayTotalEarnings = parseFloat((todayTripEarnings + todayUberEarnings + todayUberRent).toFixed(2));
+    const todayTotalEarnings = parseFloat(
+      (navyToday.totalRevenue + todayTripEarnings + todayUberEarnings + todayUberRent).toFixed(2)
+    );
 
     return {
       totalDrivers,
@@ -2862,305 +3298,91 @@ export class FleetStore {
       todayKm,
       todayFuelExpense,
       todayFuelCostPerKm,
+      todayNavyRevenue: navyToday.totalRevenue,
+      todayNavyExtraHoursText: navyToday.extraHoursText,
       todayUberEarnings: parseFloat(todayUberEarnings.toFixed(2)),
       todayUberRent: parseFloat(todayUberRent.toFixed(2)),
       todayTotalEarnings,
     };
   }
 
-  // Filtered Reports Data (Cloud-First)
-  static async fetchDetailedReportsAsync(filters: ReportFilterCriteria): Promise<DetailedReportItem[]> {
-    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
-      try {
-        const supabase = createClient();
-        const [tRes, fRes, pRes, cRes, vRes, uRes] = await Promise.all([
-          supabase.from('trips').select('*'),
-          supabase.from('fuel_expenses').select('*'),
-          supabase.from('profiles').select('*'),
-          supabase.from('companies').select('*'),
-          supabase.from('vehicles').select('*'),
-          supabase.from('uber_earnings').select('*').then((r) => r, () => ({ data: [] })),
-        ]);
+  // Shared report assembly used by both cloud-first and local detailed reports
+  private static _assembleDetailedReportItems(params: {
+    trips: any[];
+    fuelLogs: any[];
+    drivers: any[];
+    companies: any[];
+    vehicles: any[];
+    uberRows: any[];
+    dutySessions: any[];
+    filters: ReportFilterCriteria;
+    deletedIds: Set<string>;
+    navySettings: NavyContractSettings;
+  }): DetailedReportItem[] {
+    const {
+      trips,
+      fuelLogs,
+      drivers,
+      companies,
+      vehicles,
+      uberRows,
+      dutySessions,
+      filters,
+      deletedIds,
+      navySettings,
+    } = params;
 
-        const trips = Array.isArray(tRes.data) ? tRes.data : [];
-        const fuelLogs = Array.isArray(fRes.data) ? fRes.data : [];
-        const drivers = Array.isArray(pRes.data) ? pRes.data : [];
-        const companies = Array.isArray(cRes.data) ? cRes.data : [];
-        const vehicles = Array.isArray(vRes.data) ? vRes.data : [];
+    const driverMap = new Map(drivers.map((d: any) => [d.id, d]));
+    const companyMap = new Map(companies.map((c: any) => [c.id, c]));
+    const vehicleMap = new Map(vehicles.map((v: any) => [v.id, v]));
 
-        const driverMap = new Map(drivers.map((d: any) => [d.id, d]));
-        const companyMap = new Map(companies.map((c: any) => [c.id, c]));
-        const vehicleMap = new Map(vehicles.map((v: any) => [v.id, v]));
-
-        const uberComp = companies.find((c: any) => (c.company_name || c.name || '').toLowerCase().includes('uber'));
-        const uberCompId = uberComp?.id || '9047dffb-994d-459f-a221-334cb5296a38';
-
-        const deletedIds = getDeletedEntityIds();
-
-        // Filter trips
-        const filteredTrips = trips.filter((t: any) => {
-          if (deletedIds.has(t.id)) return false;
-          if (filters.startDate && t.trip_date < filters.startDate) return false;
-          if (filters.endDate && t.trip_date > filters.endDate) return false;
-          if (filters.driverId !== 'ALL' && t.driver_id !== filters.driverId) return false;
-          if (filters.companyId !== 'ALL') {
-            const isUberTrip = t.company_id === uberCompId || (t.notes && String(t.notes).includes('[UBER_EARNINGS:'));
-            if (filters.companyId === 'UBER' || filters.companyId === uberCompId) {
-              if (!isUberTrip) return false;
-            } else {
-              if (isUberTrip || t.company_id !== filters.companyId) return false;
-            }
-          }
-          return true;
-        });
-
-        const assignedFuelDates = new Set<string>();
-        const seenUberIds = new Set<string>();
-        const seenUberSignatures = new Set<string>();
-        const seenTripSignatures = new Set<string>();
-        const items: DetailedReportItem[] = [];
-
-        for (const t of filteredTrips) {
-          const isUber = t.company_id === uberCompId || (t.notes && String(t.notes).includes('[UBER_EARNINGS:'));
-          const driver = driverMap.get(t.driver_id);
-          const vehicle = t.vehicle_id ? vehicleMap.get(t.vehicle_id) : undefined;
-
-          if (isUber) {
-            const parsed = parseUberTrip(t);
-            const amt = parsed?.amount || Number(t.entered_km || 0);
-            const isRent = parsed?.category === 'UBER_RENT';
-            const cat = parsed?.category || (isRent ? 'UBER_RENT' : 'UBER_EARNINGS');
-            const uberSig = `${t.driver_id}_${t.trip_date}_${cat}_${amt}`;
-            if (seenUberSignatures.has(uberSig)) continue;
-            seenUberSignatures.add(uberSig);
-            seenUberIds.add(t.id);
-
-            items.push({
-              id: `uber-${t.id}`,
-              driver_id: t.driver_id,
-              company_id: t.company_id,
-              vehicle_id: t.vehicle_id,
-              trip_date: t.trip_date,
-              driver_name: driver?.name || driver?.full_name || 'Driver',
-              driver_phone: driver?.phone,
-              vehicle_reg: vehicle?.registration_number,
-              company_name: isRent ? 'Uber Rent' : 'Uber Platform',
-              billing_rate_per_km: 0,
-              trip_type: 'ONE_SIDE',
-              one_side_km: 0,
-              multiplier: 1,
-              total_km: 0,
-              earnings: amt,
-              fuel_amount: 0,
-              fuel_cost_per_km: 0,
-              net_profit: amt,
-              created_at: t.created_at || new Date().toISOString(),
-              notes: parsed?.notes || (parsed?.rides_count ? `${parsed.rides_count} rides logged` : (isRent ? 'Uber Vehicle Rent' : 'Uber Platform Earnings')),
-              uber_category: cat,
-            });
-          } else {
-            const tripSig = `${t.driver_id}_${t.company_id}_${t.trip_date}_${t.trip_time}_${t.entered_km}`;
-            if (seenTripSignatures.has(tripSig)) continue;
-            seenTripSignatures.add(tripSig);
-            const company = companyMap.get(t.company_id);
-            const dateKey = `${t.driver_id}_${t.trip_date}`;
-            let fuelOnDate = 0;
-            if (!assignedFuelDates.has(dateKey)) {
-              fuelOnDate = fuelLogs
-                .filter((f: any) => !deletedIds.has(f.id) && f.driver_id === t.driver_id && (f.expense_date === t.trip_date || f.log_date === t.trip_date))
-                .reduce((sum: number, f: any) => sum + Number(f.amount || 0), 0);
-              assignedFuelDates.add(dateKey);
-            }
-
-            let ratePerKm = 0;
-            if (company?.notes && !isNaN(parseFloat(company.notes))) {
-              ratePerKm = parseFloat(company.notes);
-            } else if (company?.billing_rate_per_km !== undefined) {
-              ratePerKm = Number(company.billing_rate_per_km) || 0;
-            }
-
-            const totalKm = Number(t.total_km || 0);
-            const earnings = parseFloat((totalKm * ratePerKm).toFixed(2));
-            const netProfit = parseFloat((earnings - fuelOnDate).toFixed(2));
-            const fuelCostPerKm = totalKm > 0 && fuelOnDate > 0 ? parseFloat((fuelOnDate / totalKm).toFixed(2)) : 0;
-
-            items.push({
-              id: t.id,
-              driver_id: t.driver_id,
-              company_id: t.company_id,
-              vehicle_id: t.vehicle_id,
-              trip_date: t.trip_date,
-              driver_name: driver?.name || driver?.full_name || 'Driver',
-              driver_phone: driver?.phone,
-              vehicle_reg: vehicle?.registration_number,
-              company_name: company?.company_name || company?.name || 'Client',
-              billing_rate_per_km: ratePerKm,
-              trip_type: t.trip_type || 'ONE_SIDE',
-              one_side_km: Number(t.entered_km || t.one_side_km || 0),
-              multiplier: Number(t.km_multiplier || (t.trip_type === 'TWO_SIDE' ? 1 : 2)),
-              total_km: totalKm,
-              earnings: earnings,
-              fuel_amount: fuelOnDate,
-              fuel_cost_per_km: fuelCostPerKm,
-              net_profit: netProfit,
-              created_at: t.created_at || new Date().toISOString(),
-              notes: t.notes,
-            });
-          }
-        }
-
-        // Also include standalone fuel expenses where driver had no trips on that day
-        if (filters.companyId === 'ALL') {
-          const filteredFuel = fuelLogs.filter((f: any) => {
-            if (deletedIds.has(f.id)) return false;
-            const fDate = f.expense_date || f.log_date;
-            if (filters.startDate && fDate < filters.startDate) return false;
-            if (filters.endDate && fDate > filters.endDate) return false;
-            if (filters.driverId !== 'ALL' && f.driver_id !== filters.driverId) return false;
-            const dateKey = `${f.driver_id}_${fDate}`;
-            return !assignedFuelDates.has(dateKey);
-          });
-
-          const standaloneMap = new Map<string, { id: string; driver_id: string; log_date: string; amount: number; notes?: string; vehicle_id?: string }>();
-          for (const f of filteredFuel) {
-            const fDate = f.expense_date || f.log_date;
-            const key = `${f.driver_id}_${fDate}`;
-            const existing = standaloneMap.get(key);
-            if (existing) {
-              existing.amount += Number(f.amount || 0);
-            } else {
-              standaloneMap.set(key, {
-                id: f.id,
-                driver_id: f.driver_id,
-                log_date: fDate,
-                amount: Number(f.amount || 0),
-                notes: f.notes,
-                vehicle_id: f.vehicle_id,
-              });
-            }
-          }
-
-          standaloneMap.forEach((entry, key) => {
-            const driver = driverMap.get(entry.driver_id);
-            const vehicle = entry.vehicle_id ? vehicleMap.get(entry.vehicle_id) : undefined;
-            items.push({
-              id: `fuel-${entry.id || key}`,
-              trip_date: entry.log_date,
-              driver_name: driver?.name || driver?.full_name || 'Driver',
-              driver_phone: driver?.phone,
-              vehicle_reg: vehicle?.registration_number,
-              company_name: 'Fuel Log (Direct)',
-              billing_rate_per_km: 0,
-              trip_type: 'ONE_SIDE',
-              one_side_km: 0,
-              multiplier: 1,
-              total_km: 0,
-              earnings: 0,
-              fuel_amount: entry.amount,
-              fuel_cost_per_km: 0,
-              net_profit: -entry.amount,
-              created_at: entry.log_date + 'T12:00:00.000Z',
-              notes: entry.notes || 'Fuel Purchase',
-            });
-          });
-        }
-
-        // Include any standalone Uber Platform earnings from uber_earnings table that were not already in trips
-        if (filters.companyId === 'ALL' || filters.companyId === 'UBER' || filters.companyId === uberCompId) {
-          const cloudUber = Array.isArray(uRes.data) ? uRes.data : [];
-          const allUberMap = new Map<string, any>();
-
-          for (const u of cloudUber) {
-            if (u && u.id && !seenUberIds.has(u.id) && !deletedIds.has(u.id)) {
-              allUberMap.set(u.id, u);
-            }
-          }
-
-          const filteredUber = Array.from(allUberMap.values()).filter((u: any) => {
-            const uDate = u.earnings_date || (u.created_at ? u.created_at.split('T')[0] : '');
-            if (filters.startDate && uDate < filters.startDate) return false;
-            if (filters.endDate && uDate > filters.endDate) return false;
-            if (filters.driverId !== 'ALL' && u.driver_id !== filters.driverId) return false;
-            return true;
-          });
-
-          for (const u of filteredUber) {
-            const driver = driverMap.get(u.driver_id);
-            const vehicle = u.vehicle_id ? vehicleMap.get(u.vehicle_id) : undefined;
-            const amt = Number(u.amount || 0);
-            const uDate = u.earnings_date || (u.created_at ? u.created_at.split('T')[0] : getTodayDateIST());
-            const cat = u.category || 'UBER_EARNINGS';
-            const sig = `${u.driver_id}_${uDate}_${cat}_${amt}`;
-            if (seenUberSignatures.has(sig)) continue;
-            seenUberSignatures.add(sig);
-            items.push({
-              id: `uber-${u.id}`,
-              driver_id: u.driver_id,
-              company_id: uberCompId,
-              vehicle_id: u.vehicle_id,
-              trip_date: u.earnings_date || (u.created_at ? u.created_at.split('T')[0] : getTodayDateIST()),
-              driver_name: driver?.name || driver?.full_name || 'Driver',
-              driver_phone: driver?.phone,
-              vehicle_reg: vehicle?.registration_number,
-              company_name: 'Uber Platform',
-              billing_rate_per_km: 0,
-              trip_type: 'ONE_SIDE',
-              one_side_km: 0,
-              multiplier: 1,
-              total_km: 0,
-              earnings: amt,
-              fuel_amount: 0,
-              fuel_cost_per_km: 0,
-              net_profit: amt,
-              created_at: u.created_at || new Date().toISOString(),
-              notes: u.notes || (u.rides_count ? `${u.rides_count} rides logged` : 'Uber Platform Earnings'),
-            });
-          }
-        }
-
-        return items.sort((a, b) => (b.trip_date > a.trip_date ? 1 : b.trip_date < a.trip_date ? -1 : 0));
-      } catch (err) {
-        console.error('Supabase fetchDetailedReportsAsync error:', err);
-      }
-    }
-
-    return this.getDetailedReports(filters);
-  }
-
-  static getDetailedReports(filters: ReportFilterCriteria): DetailedReportItem[] {
-    const trips = this.getTrips();
-    const drivers = this.getDrivers();
-    const companies = this.getCompanies();
-    const vehicles = this.getVehicles();
-    const fuelLogs = this.getFuelLogs();
-
-    // Map lookup
-    const driverMap = new Map(drivers.map((d) => [d.id, d]));
-    const companyMap = new Map(companies.map((c) => [c.id, c]));
-    const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
-
-    const uberComp = companies.find((c) => (c.name || '').toLowerCase().includes('uber'));
+    const uberComp = companies.find((c: any) => (c.company_name || c.name || '').toLowerCase().includes('uber'));
     const uberCompId = uberComp?.id || '9047dffb-994d-459f-a221-334cb5296a38';
 
-    // Filter trips
-    const filteredTrips = trips.filter((t) => {
+    const assignedFuelDates = new Set<string>();
+    const items: DetailedReportItem[] = [];
+
+    // 1. Navy Contract Duty Sessions -> Daily Navy Revenue entries
+    const navyItems = this._buildNavyLedgerItems(
+      dutySessions,
+      filters,
+      driverMap,
+      vehicleMap,
+      fuelLogs,
+      deletedIds,
+      assignedFuelDates,
+      navySettings
+    );
+    items.push(...navyItems);
+
+    // 2. Trips (Uber Earnings/Rent, Uber Daily KM, and Historical Corporate Trips)
+    const filteredTrips = trips.filter((t: any) => {
+      if (!t || deletedIds.has(t.id)) return false;
       if (filters.startDate && t.trip_date < filters.startDate) return false;
       if (filters.endDate && t.trip_date > filters.endDate) return false;
       if (filters.driverId !== 'ALL' && t.driver_id !== filters.driverId) return false;
+
+      const isUberTrip = t.company_id === uberCompId || (t.notes && String(t.notes).includes('[UBER_EARNINGS:'));
+
+      if (filters.dutyType === 'NAVY') return false;
+      if (filters.dutyType === 'UBER' && !isUberTrip) return false;
+
+      if (filters.companyId === 'NAVY') return false;
+      if (filters.companyId === 'UBER' || filters.companyId === uberCompId) {
+        return isUberTrip;
+      }
+      if (filters.companyId === 'LEGACY') {
+        return !isUberTrip;
+      }
       if (filters.companyId !== 'ALL') {
-        const isUberTrip = t.company_id === uberCompId || (t.notes && String(t.notes).includes('[UBER_EARNINGS:'));
-        if (filters.companyId === 'UBER' || filters.companyId === uberCompId) {
-          if (!isUberTrip) return false;
-        } else {
-          if (isUberTrip || t.company_id !== filters.companyId) return false;
-        }
+        return !isUberTrip && t.company_id === filters.companyId;
       }
       return true;
     });
 
-    const assignedFuelDates = new Set<string>();
     const seenUberIds = new Set<string>();
-    const items: DetailedReportItem[] = [];
+    const seenUberSignatures = new Set<string>();
+    const seenTripSignatures = new Set<string>();
 
     for (const t of filteredTrips) {
       const isUber = t.company_id === uberCompId || (t.notes && String(t.notes).includes('[UBER_EARNINGS:'));
@@ -3170,44 +3392,114 @@ export class FleetStore {
       if (isUber) {
         seenUberIds.add(t.id);
         const parsed = parseUberTrip(t);
-        const amt = parsed?.amount || Number(t.one_side_km || 0);
 
-        const isRent = parsed?.category === 'UBER_RENT';
-        items.push({
-          id: `uber-${t.id}`,
-          driver_id: t.driver_id,
-          company_id: t.company_id,
-          vehicle_id: t.vehicle_id,
-          trip_date: t.trip_date,
-          driver_name: driver?.full_name || 'Driver',
-          driver_phone: driver?.phone,
-          vehicle_reg: vehicle?.registration_number,
-          company_name: isRent ? 'Uber Rent' : 'Uber Platform',
-          billing_rate_per_km: 0,
-          trip_type: 'ONE_SIDE',
-          one_side_km: 0,
-          multiplier: 1,
-          total_km: 0,
-          earnings: amt,
-          fuel_amount: 0,
-          fuel_cost_per_km: 0,
-          net_profit: amt,
-          created_at: t.created_at || new Date().toISOString(),
-          notes: parsed?.notes || (parsed?.rides_count ? `${parsed.rides_count} rides logged` : (isRent ? 'Uber Vehicle Rent' : 'Uber Platform Earnings')),
-          uber_category: parsed?.category || (isRent ? 'UBER_RENT' : 'UBER_EARNINGS'),
-        });
+        if (parsed) {
+          const amt = parsed.amount || 0;
+          const isRent = parsed.category === 'UBER_RENT';
+          const cat = parsed.category || (isRent ? 'UBER_RENT' : 'UBER_EARNINGS');
+          const uberSig = `${t.driver_id}_${t.trip_date}_${cat}_${amt}_${t.id}`;
+          if (seenUberSignatures.has(uberSig)) continue;
+          seenUberSignatures.add(uberSig);
+
+          items.push({
+            id: `uber-${t.id}`,
+            driver_id: t.driver_id,
+            company_id: t.company_id,
+            vehicle_id: t.vehicle_id,
+            trip_date: t.trip_date,
+            driver_name: driver?.name || driver?.full_name || 'Driver',
+            driver_phone: driver?.phone,
+            vehicle_reg: vehicle?.registration_number,
+            company_name: isRent ? 'Uber Rent' : 'Uber Platform',
+            duty_type: 'UBER',
+            billing_rate_per_km: 0,
+            trip_type: 'ONE_SIDE',
+            one_side_km: 0,
+            multiplier: 1,
+            total_km: 0,
+            earnings: amt,
+            fuel_amount: 0,
+            fuel_cost_per_km: 0,
+            net_profit: amt,
+            created_at: t.created_at || new Date().toISOString(),
+            notes:
+              parsed.notes ||
+              (parsed.rides_count
+                ? `${parsed.rides_count} rides logged`
+                : isRent
+                ? 'Uber Vehicle Rent'
+                : 'Uber Platform Earnings'),
+            uber_category: cat,
+          });
+        } else {
+          // Uber Daily Total KM entry logged on Uber logout
+          const totalKm = Number(t.total_km || t.entered_km || t.one_side_km || 0);
+          const dateKey = `${t.driver_id}_${t.trip_date}`;
+          let fuelOnDate = 0;
+          if (!assignedFuelDates.has(dateKey)) {
+            fuelOnDate = fuelLogs
+              .filter(
+                (f: any) =>
+                  !deletedIds.has(f.id) &&
+                  f.driver_id === t.driver_id &&
+                  (f.expense_date === t.trip_date || f.log_date === t.trip_date)
+              )
+              .reduce((sum: number, f: any) => sum + Number(f.amount || 0), 0);
+            assignedFuelDates.add(dateKey);
+          }
+
+          items.push({
+            id: t.id,
+            driver_id: t.driver_id,
+            company_id: t.company_id,
+            vehicle_id: t.vehicle_id,
+            trip_date: t.trip_date,
+            driver_name: driver?.name || driver?.full_name || 'Driver',
+            driver_phone: driver?.phone,
+            vehicle_reg: vehicle?.registration_number,
+            company_name: 'Uber Daily KM',
+            duty_type: 'UBER',
+            billing_rate_per_km: 0,
+            trip_type: 'ONE_SIDE',
+            one_side_km: totalKm,
+            multiplier: 1,
+            total_km: totalKm,
+            earnings: 0,
+            fuel_amount: parseFloat(fuelOnDate.toFixed(2)),
+            fuel_cost_per_km: totalKm > 0 && fuelOnDate > 0 ? parseFloat((fuelOnDate / totalKm).toFixed(2)) : 0,
+            net_profit: parseFloat((-fuelOnDate).toFixed(2)),
+            created_at: t.created_at || new Date().toISOString(),
+            notes: t.notes || 'Uber Daily Total KM Run',
+          });
+        }
       } else {
+        const enteredKm = Number(t.entered_km ?? t.one_side_km ?? 0);
+        const tripSig = `${t.driver_id}_${t.company_id}_${t.trip_date}_${t.trip_time}_${enteredKm}`;
+        if (seenTripSignatures.has(tripSig)) continue;
+        seenTripSignatures.add(tripSig);
+
         const company = companyMap.get(t.company_id);
         const dateKey = `${t.driver_id}_${t.trip_date}`;
         let fuelOnDate = 0;
         if (!assignedFuelDates.has(dateKey)) {
           fuelOnDate = fuelLogs
-            .filter((f) => f.driver_id === t.driver_id && f.log_date === t.trip_date)
-            .reduce((sum, f) => sum + Number(f.amount || 0), 0);
+            .filter(
+              (f: any) =>
+                !deletedIds.has(f.id) &&
+                f.driver_id === t.driver_id &&
+                (f.expense_date === t.trip_date || f.log_date === t.trip_date)
+            )
+            .reduce((sum: number, f: any) => sum + Number(f.amount || 0), 0);
           assignedFuelDates.add(dateKey);
         }
 
-        const ratePerKm = Number(company?.billing_rate_per_km || 0);
+        let ratePerKm = 0;
+        if (company?.notes && !isNaN(parseFloat(company.notes))) {
+          ratePerKm = parseFloat(company.notes);
+        } else if (company?.billing_rate_per_km !== undefined) {
+          ratePerKm = Number(company.billing_rate_per_km) || 0;
+        }
+
         const totalKm = Number(t.total_km || 0);
         const earnings = parseFloat((totalKm * ratePerKm).toFixed(2));
         const netProfit = parseFloat((earnings - fuelOnDate).toFixed(2));
@@ -3219,82 +3511,39 @@ export class FleetStore {
           company_id: t.company_id,
           vehicle_id: t.vehicle_id,
           trip_date: t.trip_date,
-          driver_name: driver?.full_name || 'Unknown Driver',
+          driver_name: driver?.name || driver?.full_name || 'Driver',
           driver_phone: driver?.phone,
           vehicle_reg: vehicle?.registration_number,
-          company_name: company?.name || 'Unknown Company',
+          company_name: company?.company_name || company?.name || 'Client (Legacy)',
           billing_rate_per_km: ratePerKm,
-          trip_type: t.trip_type,
-          one_side_km: Number(t.one_side_km),
-          multiplier: t.multiplier,
+          trip_type: t.trip_type || 'ONE_SIDE',
+          one_side_km: enteredKm,
+          multiplier: Number(t.km_multiplier || t.multiplier || (t.trip_type === 'TWO_SIDE' ? 1 : 2)),
           total_km: totalKm,
-          earnings: earnings,
-          fuel_amount: fuelOnDate,
+          earnings,
+          fuel_amount: parseFloat(fuelOnDate.toFixed(2)),
           fuel_cost_per_km: fuelCostPerKm,
           net_profit: netProfit,
-          created_at: t.created_at,
+          created_at: t.created_at || new Date().toISOString(),
           notes: t.notes,
         });
       }
     }
 
-    // Also include fuel expenses where driver had no trips on that day
-    if (filters.companyId === 'ALL') {
-      const filteredFuel = fuelLogs.filter((f) => {
-        if (filters.startDate && f.log_date < filters.startDate) return false;
-        if (filters.endDate && f.log_date > filters.endDate) return false;
-        if (filters.driverId !== 'ALL' && f.driver_id !== filters.driverId) return false;
-        const dateKey = `${f.driver_id}_${f.log_date}`;
-        return !assignedFuelDates.has(dateKey);
-      });
+    // 3. Standalone Uber earnings from uber_earnings table not already in trips
+    const allowUber =
+      filters.dutyType !== 'NAVY' &&
+      (filters.companyId === 'ALL' || filters.companyId === 'UBER' || filters.companyId === uberCompId);
 
-      const standaloneMap = new Map<string, { driver_id: string; log_date: string; amount: number; notes?: string; vehicle_id?: string }>();
-      for (const f of filteredFuel) {
-        const key = `${f.driver_id}_${f.log_date}`;
-        const existing = standaloneMap.get(key);
-        if (existing) {
-          existing.amount += Number(f.amount || 0);
-        } else {
-          standaloneMap.set(key, {
-            driver_id: f.driver_id,
-            log_date: f.log_date,
-            amount: Number(f.amount || 0),
-            notes: f.notes,
-            vehicle_id: f.vehicle_id,
-          });
+    if (allowUber) {
+      const allUberMap = new Map<string, any>();
+      for (const u of uberRows) {
+        if (u && u.id && !seenUberIds.has(u.id) && !deletedIds.has(u.id)) {
+          allUberMap.set(u.id, u);
         }
       }
 
-      standaloneMap.forEach((entry, key) => {
-        const driver = driverMap.get(entry.driver_id);
-        const vehicle = entry.vehicle_id ? vehicleMap.get(entry.vehicle_id) : undefined;
-        items.push({
-          id: `fuel-${key}`,
-          trip_date: entry.log_date,
-          driver_name: driver?.full_name || 'Unknown Driver',
-          driver_phone: driver?.phone,
-          vehicle_reg: vehicle?.registration_number,
-          company_name: 'Fuel Log (Direct)',
-          billing_rate_per_km: 0,
-          trip_type: 'ONE_SIDE',
-          one_side_km: 0,
-          multiplier: 1,
-          total_km: 0,
-          earnings: 0,
-          fuel_amount: entry.amount,
-          fuel_cost_per_km: 0,
-          net_profit: -entry.amount,
-          created_at: entry.log_date + 'T12:00:00.000Z',
-          notes: entry.notes || 'Fuel Purchase',
-        });
-      });
-    }
-
-    // Include Uber Platform earnings
-    if (filters.companyId === 'ALL' || filters.companyId === 'UBER' || filters.companyId === uberCompId) {
-      const allUber = this.getUberEarnings();
-      const filteredUber = allUber.filter((u) => {
-        if (seenUberIds.has(u.id)) return false;
+      const filteredUber = Array.from(allUberMap.values()).filter((u: any) => {
         const uDate = u.earnings_date || (u.created_at ? u.created_at.split('T')[0] : '');
         if (filters.startDate && uDate < filters.startDate) return false;
         if (filters.endDate && uDate > filters.endDate) return false;
@@ -3306,13 +3555,24 @@ export class FleetStore {
         const driver = driverMap.get(u.driver_id);
         const vehicle = u.vehicle_id ? vehicleMap.get(u.vehicle_id) : undefined;
         const amt = Number(u.amount || 0);
+        const uDate = u.earnings_date || (u.created_at ? u.created_at.split('T')[0] : getTodayDateIST());
+        const isRent = (u.notes && String(u.notes).toLowerCase().includes('rent')) || u.category === 'UBER_RENT';
+        const cat: UberEntryType = u.category || (isRent ? 'UBER_RENT' : 'UBER_EARNINGS');
+        const sig = `${u.driver_id}_${uDate}_${cat}_${amt}_${u.id}`;
+        if (seenUberSignatures.has(sig)) continue;
+        seenUberSignatures.add(sig);
+
         items.push({
           id: `uber-${u.id}`,
-          trip_date: u.earnings_date || (u.created_at ? u.created_at.split('T')[0] : getTodayDateIST()),
-          driver_name: driver?.full_name || 'Driver',
+          driver_id: u.driver_id,
+          company_id: uberCompId,
+          vehicle_id: u.vehicle_id,
+          trip_date: uDate,
+          driver_name: driver?.name || driver?.full_name || 'Driver',
           driver_phone: driver?.phone,
           vehicle_reg: vehicle?.registration_number,
-          company_name: 'Uber Platform',
+          company_name: isRent ? 'Uber Rent' : 'Uber Platform',
+          duty_type: 'UBER',
           billing_rate_per_km: 0,
           trip_type: 'ONE_SIDE',
           one_side_km: 0,
@@ -3323,18 +3583,130 @@ export class FleetStore {
           fuel_cost_per_km: 0,
           net_profit: amt,
           created_at: u.created_at || new Date().toISOString(),
-          notes: u.notes || (u.rides_count ? `${u.rides_count} rides logged` : 'Uber Platform Earnings'),
+          notes: u.notes || (u.rides_count ? `${u.rides_count} rides logged` : isRent ? 'Uber Vehicle Rent' : 'Uber Platform Earnings'),
+          uber_category: cat,
         });
       }
     }
 
+    // 4. Standalone fuel expenses on days where no Navy/UberKM/Legacy trip claimed that dateKey
+    if (filters.companyId === 'ALL' && (!filters.dutyType || filters.dutyType === 'ALL')) {
+      const filteredFuel = fuelLogs.filter((f: any) => {
+        if (!f || deletedIds.has(f.id)) return false;
+        const fDate = f.expense_date || f.log_date;
+        if (filters.startDate && fDate < filters.startDate) return false;
+        if (filters.endDate && fDate > filters.endDate) return false;
+        if (filters.driverId !== 'ALL' && f.driver_id !== filters.driverId) return false;
+        const dateKey = `${f.driver_id}_${fDate}`;
+        return !assignedFuelDates.has(dateKey);
+      });
+
+      const standaloneMap = new Map<
+        string,
+        { id: string; driver_id: string; log_date: string; amount: number; notes?: string; vehicle_id?: string }
+      >();
+      for (const f of filteredFuel) {
+        const fDate = f.expense_date || f.log_date;
+        const key = `${f.driver_id}_${fDate}`;
+        const existing = standaloneMap.get(key);
+        if (existing) {
+          existing.amount += Number(f.amount || 0);
+        } else {
+          standaloneMap.set(key, {
+            id: f.id,
+            driver_id: f.driver_id,
+            log_date: fDate,
+            amount: Number(f.amount || 0),
+            notes: f.notes,
+            vehicle_id: f.vehicle_id,
+          });
+        }
+      }
+
+      standaloneMap.forEach((entry, key) => {
+        const driver = driverMap.get(entry.driver_id);
+        const vehicle = entry.vehicle_id ? vehicleMap.get(entry.vehicle_id) : undefined;
+        items.push({
+          id: `fuel-${entry.id || key}`,
+          trip_date: entry.log_date,
+          driver_name: driver?.name || driver?.full_name || 'Driver',
+          driver_phone: driver?.phone,
+          vehicle_reg: vehicle?.registration_number,
+          company_name: 'Fuel Log (Direct)',
+          billing_rate_per_km: 0,
+          trip_type: 'ONE_SIDE',
+          one_side_km: 0,
+          multiplier: 1,
+          total_km: 0,
+          earnings: 0,
+          fuel_amount: parseFloat(entry.amount.toFixed(2)),
+          fuel_cost_per_km: 0,
+          net_profit: parseFloat((-entry.amount).toFixed(2)),
+          created_at: entry.log_date + 'T12:00:00.000Z',
+          notes: entry.notes || 'Fuel Purchase',
+        });
+      });
+    }
+
     return items.sort((a, b) => (b.trip_date > a.trip_date ? 1 : b.trip_date < a.trip_date ? -1 : 0));
+  }
+
+  // Filtered Reports Data (Cloud-First)
+  static async fetchDetailedReportsAsync(filters: ReportFilterCriteria): Promise<DetailedReportItem[]> {
+    const navySettings = await this.fetchNavyContractSettingsAsync();
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      try {
+        const supabase = createClient();
+        const [tRes, fRes, pRes, cRes, vRes, uRes, dRes] = await Promise.all([
+          supabase.from('trips').select('*'),
+          supabase.from('fuel_expenses').select('*'),
+          supabase.from('profiles').select('*'),
+          supabase.from('companies').select('*'),
+          supabase.from('vehicles').select('*'),
+          supabase.from('uber_earnings').select('*').then((r) => r, () => ({ data: [] })),
+          supabase.from('duty_sessions').select('*'),
+        ]);
+
+        return this._assembleDetailedReportItems({
+          trips: Array.isArray(tRes.data) ? tRes.data : [],
+          fuelLogs: Array.isArray(fRes.data) ? fRes.data : [],
+          drivers: Array.isArray(pRes.data) ? pRes.data : [],
+          companies: Array.isArray(cRes.data) ? cRes.data : [],
+          vehicles: Array.isArray(vRes.data) ? vRes.data : [],
+          uberRows: Array.isArray(uRes.data) ? uRes.data : [],
+          dutySessions: Array.isArray(dRes.data) ? dRes.data : [],
+          filters,
+          deletedIds: getDeletedEntityIds(),
+          navySettings,
+        });
+      } catch (err) {
+        console.error('Supabase fetchDetailedReportsAsync error:', err);
+      }
+    }
+
+    return this.getDetailedReports(filters);
+  }
+
+  static getDetailedReports(filters: ReportFilterCriteria): DetailedReportItem[] {
+    return this._assembleDetailedReportItems({
+      trips: this.getTrips(),
+      fuelLogs: this.getFuelLogs(),
+      drivers: this.getDrivers(),
+      companies: this.getCompanies(),
+      vehicles: this.getVehicles(),
+      uberRows: this.getUberEarnings(),
+      dutySessions: this.getDutySessions(),
+      filters,
+      deletedIds: getDeletedEntityIds(),
+      navySettings: this.getNavyContractSettings(),
+    });
   }
 
   // ==========================================
   // WORKING HOURS & DUTY REPORTS
   // ==========================================
   static async fetchWorkingHoursReportsAsync(filters: ReportFilterCriteria): Promise<DutySessionReportItem[]> {
+    const navySettings = await this.fetchNavyContractSettingsAsync();
     let rawSessions: any[] = [];
     let drivers: Profile[] = this.getDrivers();
     let vehicles: Vehicle[] = this.getVehicles();
@@ -3409,16 +3781,39 @@ export class FleetStore {
       rawSessions = this.getDutySessions();
     }
 
+    const deletedIds = getDeletedEntityIds();
+    const validSessions = rawSessions.filter((s) => s && !deletedIds.has(s.id));
+
+    // Pre-sum daily Navy minutes per (driver_id, sessionDate) so split Navy shifts on the same day never double-count ₹1,800
+    const navyDailyMinutesMap = new Map<string, number>();
+    for (const s of validSessions) {
+      const sDuty: DutyType = (s.duty_type as DutyType) || 'NAVY';
+      if (sDuty !== 'NAVY') continue;
+      const sDate = s.session_date || getDateISTFromTimestamp(s.start_time);
+      const calc = calculateWorkingHours(s.start_time, s.end_time);
+      const mins = s.total_working_minutes ? Number(s.total_working_minutes) : calc.totalMinutes;
+      const key = `${s.driver_id}_${sDate}`;
+      navyDailyMinutesMap.set(key, (navyDailyMinutesMap.get(key) || 0) + mins);
+    }
+
+    const claimedNavyRevenueKeys = new Set<string>();
     const driverMap = new Map(drivers.map((d) => [d.id, d]));
     const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
 
+    // Sort newest first; we iterate oldest->newest or claim revenue on the primary/first session of each day
+    const sortedSessions = [...validSessions].sort((a, b) => {
+      const tA = new Date(a.start_time).getTime();
+      const tB = new Date(b.start_time).getTime();
+      return tB - tA;
+    });
+
     const items: DutySessionReportItem[] = [];
 
-    for (const s of rawSessions) {
+    for (const s of sortedSessions) {
       const driver = driverMap.get(s.driver_id);
       const vehicleId = s.vehicle_id || driver?.assigned_vehicle_id;
       const vehicle = vehicleId ? vehicleMap.get(vehicleId) : undefined;
-      const sessionDate = s.session_date || (s.start_time ? s.start_time.split('T')[0] : getTodayDateIST());
+      const sessionDate = s.session_date || getDateISTFromTimestamp(s.start_time);
 
       // Filter by date
       if (filters.startDate && sessionDate < filters.startDate) continue;
@@ -3434,11 +3829,7 @@ export class FleetStore {
 
       const duration = calculateWorkingHours(s.start_time, s.end_time);
       const totalMinutes = s.total_working_minutes ? Number(s.total_working_minutes) : duration.totalMinutes;
-
-      // Format human-readable duration
-      const hours = Math.floor(totalMinutes / 60);
-      const mins = totalMinutes % 60;
-      const formattedDuration = `${hours}h ${mins.toString().padStart(2, '0')}m`;
+      const formattedDuration = formatDurationMinutes(totalMinutes);
 
       // Find trips related to this session/driver on this date
       const matchingTrips = trips.filter((t) =>
@@ -3447,6 +3838,35 @@ export class FleetStore {
       const tripsKm = matchingTrips.reduce((sum, t) => sum + (t.total_km || 0), 0);
       const explicitSessionKm = Number(s.total_km || 0);
       const finalTotalKm = explicitSessionKm > 0 ? explicitSessionKm : tripsKm;
+
+      // Navy Contract Revenue attribution
+      let baseRevenue: number | undefined;
+      let extraMinutes: number | undefined;
+      let extraHoursText: string | undefined;
+      let extraRevenue: number | undefined;
+      let navyRevenue: number | undefined;
+      let isCombinedSplitShift = false;
+
+      if (sessionDutyType === 'NAVY') {
+        const dayKey = `${s.driver_id}_${sessionDate}`;
+        if (!claimedNavyRevenueKeys.has(dayKey)) {
+          claimedNavyRevenueKeys.add(dayKey);
+          const dayTotalMins = navyDailyMinutesMap.get(dayKey) ?? totalMinutes;
+          const rev = calculateNavyContractRevenue(dayTotalMins, navySettings);
+          baseRevenue = rev.baseRevenue;
+          extraMinutes = rev.extraMinutes;
+          extraHoursText = rev.extraHoursText;
+          extraRevenue = rev.extraRevenue;
+          navyRevenue = rev.totalRevenue;
+        } else {
+          isCombinedSplitShift = true;
+          baseRevenue = 0;
+          extraMinutes = 0;
+          extraHoursText = '0h 00m';
+          extraRevenue = 0;
+          navyRevenue = 0;
+        }
+      }
 
       items.push({
         id: s.id,
@@ -3467,14 +3887,16 @@ export class FleetStore {
         total_km: finalTotalKm,
         notes: s.notes,
         created_at: s.created_at || s.start_time,
+        base_revenue: baseRevenue,
+        extra_minutes: extraMinutes,
+        extra_hours_text: extraHoursText,
+        extra_revenue: extraRevenue,
+        navy_revenue: navyRevenue,
+        is_combined_split_shift: isCombinedSplitShift,
       });
     }
 
-    return items.sort((a, b) => {
-      const tA = new Date(a.start_time).getTime();
-      const tB = new Date(b.start_time).getTime();
-      return tB - tA;
-    });
+    return items;
   }
 
   // ==========================================

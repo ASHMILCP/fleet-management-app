@@ -168,6 +168,8 @@ export function exportWorkingHoursToPDF(
   const totalMins = items.reduce((sum, item) => sum + item.total_minutes, 0);
   const totalHours = Math.floor(totalMins / 60);
   const remainingMins = totalMins % 60;
+  const totalExtraMins = items.reduce((sum, item) => sum + (item.extra_minutes || 0), 0);
+  const totalNavyRev = items.reduce((sum, item) => sum + (item.navy_revenue || 0), 0);
   const totalTrips = items.reduce((sum, item) => sum + item.trips_count, 0);
   const totalKm = items.reduce((sum, item) => sum + (item.total_km || 0), 0);
 
@@ -188,12 +190,13 @@ export function exportWorkingHoursToPDF(
   doc.setFillColor(248, 250, 252);
   doc.roundedRect(40, 70, 762, 45, 4, 4, 'FD');
 
-  doc.setFontSize(10);
+  doc.setFontSize(9.5);
   doc.setTextColor(15, 23, 42);
   doc.text(`Total Shifts: ${items.length}`, 50, 97);
-  doc.text(`Total Working Time: ${totalHours}h ${remainingMins.toString().padStart(2, '0')}m`, 190, 97);
-  doc.text(`Trips Handled: ${totalTrips}`, 400, 97);
-  doc.text(`Distance Logged: ${totalKm.toFixed(1)} KM`, 560, 97);
+  doc.text(`Working Time: ${totalHours}h ${remainingMins.toString().padStart(2, '0')}m`, 165, 97);
+  doc.text(`Extra Hrs: ${Math.floor(totalExtraMins / 60)}h ${(totalExtraMins % 60).toString().padStart(2, '0')}m`, 335, 97);
+  doc.text(`Navy Revenue: ₹${totalNavyRev.toFixed(2)}`, 465, 97);
+  doc.text(`Total KM: ${totalKm.toFixed(1)} KM`, 650, 97);
 
   const tableData = items.map((item) => [
     item.session_date,
@@ -203,7 +206,8 @@ export function exportWorkingHoursToPDF(
     formatDateTimeIST(item.start_time),
     item.end_time ? formatDateTimeIST(item.end_time) : 'Active / On Duty',
     item.formatted_duration,
-    item.trips_count.toString(),
+    item.duty_type === 'NAVY' ? (item.extra_hours_text || '0h 00m') : '-',
+    item.duty_type === 'NAVY' ? `₹${(item.navy_revenue ?? 0).toFixed(0)}` : '-',
     `${(item.total_km || 0).toFixed(1)} km`,
     item.status,
     item.notes || '-',
@@ -217,9 +221,10 @@ export function exportWorkingHoursToPDF(
     '',
     '',
     `${totalHours}h ${remainingMins.toString().padStart(2, '0')}m`,
-    totalTrips.toString(),
+    `${Math.floor(totalExtraMins / 60)}h ${(totalExtraMins % 60).toString().padStart(2, '0')}m`,
+    `₹${totalNavyRev.toFixed(2)}`,
     `${totalKm.toFixed(1)} km`,
-    `${items.length} Shifts`,
+    `${items.length} Shifts (${totalTrips} entries)`,
     '',
   ]);
 
@@ -234,7 +239,8 @@ export function exportWorkingHoursToPDF(
         'Shift Start (IST)',
         'Shift End (IST)',
         'Duration',
-        'Trips',
+        'Extra Hrs',
+        'Navy Rev',
         'Total KM',
         'Status',
         'Notes',

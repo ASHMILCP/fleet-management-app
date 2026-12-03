@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { AddUberEarningsDialog } from '@/components/driver/AddUberEarningsDialog';
 import { EditTripModal } from '@/components/admin/EditTripModal';
+import { EditDutySessionModal } from '@/components/admin/EditDutySessionModal';
 import { deleteTripAction } from '@/actions/trips';
 import { deleteFuelLogAction } from '@/actions/fuel';
 import {
@@ -72,6 +73,8 @@ export default function AdminReportsPage() {
   const [isUberDialogOpen, setIsUberDialogOpen] = useState<boolean>(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [editingItem, setEditingItem] = useState<DetailedReportItem | null>(null);
+  const [editingDutySession, setEditingDutySession] = useState<DutySessionReportItem | null>(null);
+  const [isEditDutyModalOpen, setIsEditDutyModalOpen] = useState<boolean>(false);
 
   // Report datasets
   const [reportItems, setReportItems] = useState<DetailedReportItem[]>([]);
@@ -145,11 +148,23 @@ export default function AdminReportsPage() {
       alert('Fuel expenses can be deleted here or logged from the Driver dashboard.');
       return;
     }
+    if (item.duty_type === 'NAVY' || item.id.startsWith('navy-')) {
+      setActiveTab('hours');
+      setSelectedDutyType('NAVY');
+      alert('Switched to Driver Working Hours tab — click "Edit" on the Navy shift row to adjust shift times or overtime.');
+      return;
+    }
     setEditingItem(item);
     setIsEditModalOpen(true);
   };
 
   const handleDeleteEntry = async (item: DetailedReportItem) => {
+    if (item.duty_type === 'NAVY' || item.id.startsWith('navy-')) {
+      setActiveTab('hours');
+      setSelectedDutyType('NAVY');
+      alert('Navy Contract entries are generated from Duty Sessions. Switched to Working Hours tab so you can edit or delete the session.');
+      return;
+    }
     const isFuel = item.company_name.includes('Fuel') || item.id.startsWith('fuel-');
     const isUber = item.company_name === 'Uber Platform' || item.company_name === 'Uber Rent' || item.id.startsWith('uber-');
     const label = isFuel ? 'Fuel Expense Entry' : (isUber ? 'Uber Platform Entry' : 'Trip Entry');
@@ -185,6 +200,13 @@ export default function AdminReportsPage() {
     () => reportItems.reduce((sum, item) => sum + (item.earnings || 0), 0),
     [reportItems]
   );
+  const navyRevenueTotal = useMemo(
+    () =>
+      reportItems
+        .filter((i) => i.duty_type === 'NAVY' || i.id.startsWith('navy-'))
+        .reduce((sum, item) => sum + (item.earnings || 0), 0),
+    [reportItems]
+  );
   const uberEarningsTotal = useMemo(
     () =>
       reportItems
@@ -216,6 +238,15 @@ export default function AdminReportsPage() {
     const mins = totalWorkingMinutes % 60;
     return `${hours}h ${mins.toString().padStart(2, '0')}m`;
   }, [totalWorkingMinutes]);
+
+  const totalWorkingNavyRevenue = useMemo(
+    () => workingHoursItems.reduce((sum, item) => sum + (item.navy_revenue || 0), 0),
+    [workingHoursItems]
+  );
+  const totalWorkingExtraMinutes = useMemo(
+    () => workingHoursItems.reduce((sum, item) => sum + (item.extra_minutes || 0), 0),
+    [workingHoursItems]
+  );
 
   const activeDutyCount = useMemo(
     () => workingHoursItems.filter((i) => i.status === 'ACTIVE').length,
@@ -251,6 +282,7 @@ export default function AdminReportsPage() {
     setEndDate(today);
     setSelectedDriverId('ALL');
     setSelectedCompanyId('ALL');
+    setSelectedDutyType('ALL');
   };
 
   const togglePasswordVisibility = (driverId: string) => {
@@ -647,20 +679,28 @@ export default function AdminReportsPage() {
           ) : (
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1.5 uppercase">
-                Client Company / Platform
+                Operation Mode / History
               </label>
               <select
                 value={selectedCompanyId}
                 onChange={(e) => setSelectedCompanyId(e.target.value)}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
               >
-                <option value="ALL">All Companies &amp; Platforms</option>
-                <option value="UBER">🚕 Uber Platform Earnings</option>
-                {companies.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
+                <option value="ALL">All Operations &amp; History</option>
+                <optgroup label="Active Fleet Modes (2)">
+                  <option value="NAVY">🛡️ Navy Contract (₹1,800 + Extra Hrs)</option>
+                  <option value="UBER">🚕 Uber Platform (Earnings, Rent &amp; KM)</option>
+                </optgroup>
+                <optgroup label="Archived Client History">
+                  <option value="LEGACY">📁 All Legacy Client Trips</option>
+                  {companies
+                    .filter((c) => !c.name.toLowerCase().includes('uber'))
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </optgroup>
               </select>
             </div>
           )}
@@ -712,8 +752,8 @@ export default function AdminReportsPage() {
               {formatCurrencyINR(totalEarnings)}
             </div>
             <div className="text-[10px] sm:text-[11px] text-emerald-600 mt-0.5 sm:mt-1 truncate">
-              {uberEarningsTotal > 0 || uberRentTotal > 0
-                ? `Uber: ${formatCurrencyINR(uberEarningsTotal)} Earn | ${formatCurrencyINR(uberRentTotal)} Rent`
+              {navyRevenueTotal > 0 || uberEarningsTotal > 0 || uberRentTotal > 0
+                ? `Navy: ${formatCurrencyINR(navyRevenueTotal)} | Uber: ${formatCurrencyINR(uberEarningsTotal + uberRentTotal)}`
                 : 'Trips & Platform revenue'}
             </div>
           </div>
@@ -764,7 +804,7 @@ export default function AdminReportsPage() {
       )}
 
       {activeTab === 'hours' && (
-        <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-4">
           <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-blue-200 shadow-xs bg-blue-50/20">
             <div className="text-[11px] sm:text-xs font-bold text-blue-700 uppercase flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-blue-600" />
@@ -775,6 +815,19 @@ export default function AdminReportsPage() {
             </div>
             <div className="text-[10px] sm:text-[11px] text-blue-600/80 mt-0.5 sm:mt-1 truncate">
               {totalWorkingMinutes} logged minutes
+            </div>
+          </div>
+
+          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-emerald-200 shadow-xs bg-emerald-50/30">
+            <div className="text-[11px] sm:text-xs font-bold text-emerald-700 uppercase flex items-center gap-1.5">
+              <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Navy Contract Revenue</span>
+            </div>
+            <div className="text-xl sm:text-2xl font-black text-emerald-950 font-mono mt-1 truncate">
+              {formatCurrencyINR(totalWorkingNavyRevenue)}
+            </div>
+            <div className="text-[10px] sm:text-[11px] text-emerald-700/80 mt-0.5 sm:mt-1 truncate">
+              Extra hrs: {Math.floor(totalWorkingExtraMinutes / 60)}h {(totalWorkingExtraMinutes % 60).toString().padStart(2, '0')}m
             </div>
           </div>
 
@@ -794,7 +847,7 @@ export default function AdminReportsPage() {
             <div className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 sm:mt-1 truncate">Average session duration</div>
           </div>
 
-          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-emerald-200 shadow-xs bg-emerald-50/20">
+          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-emerald-200 shadow-xs bg-emerald-50/20 col-span-2 sm:col-span-1">
             <div className="text-[11px] sm:text-xs font-bold text-emerald-700 uppercase flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
               <span>Currently On Duty</span>
@@ -940,7 +993,14 @@ export default function AdminReportsPage() {
                           {item.vehicle_reg || <span className="text-slate-400">-</span>}
                         </td>
                         <td className="py-3.5 px-4 text-slate-800 font-medium">
-                          {item.uber_category === 'UBER_RENT' || item.company_name === 'Uber Rent' ? (
+                          {item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-blue-700 text-white text-xs font-bold">
+                              <span>NAVY</span>
+                              <span className="font-normal text-[10px] text-blue-200">
+                                {item.working_hours_text || 'Contract'}
+                              </span>
+                            </span>
+                          ) : item.uber_category === 'UBER_RENT' || item.company_name === 'Uber Rent' ? (
                             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-indigo-950 text-white text-xs font-bold">
                               <span>UBER</span>
                               <span className="font-normal text-[10px] text-indigo-300">Rent</span>
@@ -950,18 +1010,38 @@ export default function AdminReportsPage() {
                               <span>UBER</span>
                               <span className="font-normal text-[10px] text-emerald-400">Earnings</span>
                             </span>
+                          ) : item.company_name === 'Uber Daily KM' ? (
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-emerald-900 text-white text-xs font-bold">
+                              <span>UBER</span>
+                              <span className="font-normal text-[10px] text-emerald-200">Daily KM</span>
+                            </span>
                           ) : (
                             item.company_name
                           )}
                         </td>
                         <td className="py-3.5 px-4">
-                          {item.uber_category === 'UBER_RENT' || item.company_name === 'Uber Rent' ? (
+                          {item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
+                            <div className="flex flex-col gap-1 items-start">
+                              <Badge variant="info" size="sm">
+                                NAVY CONTRACT
+                              </Badge>
+                              {(item.extra_minutes || 0) > 0 && (
+                                <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                                  +{item.extra_hours_text} extra
+                                </span>
+                              )}
+                            </div>
+                          ) : item.uber_category === 'UBER_RENT' || item.company_name === 'Uber Rent' ? (
                             <Badge variant="purple" size="sm">
                               UBER RENT
                             </Badge>
                           ) : item.company_name === 'Uber Platform' || item.uber_category === 'UBER_EARNINGS' ? (
                             <Badge variant="success" size="sm">
                               UBER EARNINGS
+                            </Badge>
+                          ) : item.company_name === 'Uber Daily KM' ? (
+                            <Badge variant="success" size="sm">
+                              UBER DAILY KM
                             </Badge>
                           ) : (
                             <Badge variant={item.trip_type === 'TWO_SIDE' ? 'purple' : 'info'} size="sm">
@@ -1082,13 +1162,21 @@ export default function AdminReportsPage() {
                           <div className="text-[11px] text-slate-400 font-mono">{item.driver_phone}</div>
                         )}
                       </div>
-                      {item.uber_category === 'UBER_RENT' || item.company_name === 'Uber Rent' ? (
+                      {item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
+                        <Badge variant="info" size="sm">
+                          NAVY CONTRACT
+                        </Badge>
+                      ) : item.uber_category === 'UBER_RENT' || item.company_name === 'Uber Rent' ? (
                         <Badge variant="purple" size="sm">
                           UBER RENT
                         </Badge>
                       ) : item.company_name === 'Uber Platform' || item.uber_category === 'UBER_EARNINGS' ? (
                         <Badge variant="success" size="sm">
                           UBER EARNINGS
+                        </Badge>
+                      ) : item.company_name === 'Uber Daily KM' ? (
+                        <Badge variant="success" size="sm">
+                          UBER DAILY KM
                         </Badge>
                       ) : (
                         <Badge variant={item.trip_type === 'TWO_SIDE' ? 'purple' : 'info'} size="sm">
@@ -1099,7 +1187,14 @@ export default function AdminReportsPage() {
 
                     <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-200/60">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        {item.uber_category === 'UBER_RENT' || item.company_name === 'Uber Rent' ? (
+                        {item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-blue-700 text-white text-xs font-bold">
+                            <span>NAVY</span>
+                            <span className="font-normal text-[10px] text-blue-200">
+                              {item.working_hours_text || 'Contract'}
+                            </span>
+                          </span>
+                        ) : item.uber_category === 'UBER_RENT' || item.company_name === 'Uber Rent' ? (
                           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-indigo-950 text-white text-xs font-bold">
                             <span>UBER</span>
                             <span className="font-normal text-[10px] text-indigo-300">Rent</span>
@@ -1284,10 +1379,12 @@ export default function AdminReportsPage() {
                       <th className="py-3.5 px-4">Shift Start (IST)</th>
                       <th className="py-3.5 px-4">Shift End (IST)</th>
                       <th className="py-3.5 px-4 text-center">Working Duration</th>
-                      <th className="py-3.5 px-4 text-center">Trips Done</th>
+                      <th className="py-3.5 px-4 text-center">Extra Hrs (&gt;10h)</th>
+                      <th className="py-3.5 px-4 text-right">Navy Revenue (₹)</th>
                       <th className="py-3.5 px-4 text-right">Distance (KM)</th>
                       <th className="py-3.5 px-4 text-center">Status</th>
                       <th className="py-3.5 px-4">Notes</th>
+                      <th className="py-3.5 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1336,8 +1433,40 @@ export default function AdminReportsPage() {
                             {item.formatted_duration}
                           </span>
                         </td>
-                        <td className="py-3.5 px-4 text-center font-mono font-bold text-slate-800">
-                          {item.trips_count}
+                        <td className="py-3.5 px-4 text-center font-mono text-xs">
+                          {item.duty_type === 'NAVY' ? (
+                            item.is_combined_split_shift ? (
+                              <span className="text-[11px] text-slate-400 italic">Split shift</span>
+                            ) : (item.extra_minutes || 0) > 0 ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-amber-100 text-amber-800 font-bold border border-amber-200">
+                                +{item.extra_hours_text}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">0h 00m</span>
+                            )
+                          ) : (
+                            <span className="text-slate-300">-</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-bold whitespace-nowrap">
+                          {item.duty_type === 'NAVY' ? (
+                            item.is_combined_split_shift ? (
+                              <span className="text-[11px] text-slate-400 font-normal">Merged w/ day</span>
+                            ) : (
+                              <div>
+                                <span className="text-emerald-700 font-black">
+                                  {formatCurrencyINR(item.navy_revenue || 0)}
+                                </span>
+                                {(item.extra_revenue || 0) > 0 && (
+                                  <span className="block text-[10px] text-amber-700 font-normal">
+                                    ₹{item.base_revenue} + ₹{item.extra_revenue}
+                                  </span>
+                                )}
+                              </div>
+                            )
+                          ) : (
+                            <span className="text-slate-300">-</span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono font-extrabold text-slate-900">
                           {(item.total_km || 0).toFixed(1)} km
@@ -1349,6 +1478,20 @@ export default function AdminReportsPage() {
                         </td>
                         <td className="py-3.5 px-4 text-xs text-slate-500 max-w-xs truncate">
                           {item.notes || '-'}
+                        </td>
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingDutySession(item);
+                              setIsEditDutyModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold text-xs transition-colors"
+                            title="Edit Shift Start/End or Close Active Shift"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            <span>Edit</span>
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -1362,13 +1505,16 @@ export default function AdminReportsPage() {
                       <td className="py-3.5 px-4 text-center font-mono text-sm font-black text-blue-900">
                         {totalHoursWorkedText}
                       </td>
-                      <td className="py-3.5 px-4 text-center font-mono text-sm font-black">
-                        {workingHoursItems.reduce((s, i) => s + i.trips_count, 0)}
+                      <td className="py-3.5 px-4 text-center font-mono text-xs font-bold text-amber-800">
+                        +{Math.floor(totalWorkingExtraMinutes / 60)}h {(totalWorkingExtraMinutes % 60).toString().padStart(2, '0')}m
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono text-sm font-black text-emerald-700">
+                        {formatCurrencyINR(totalWorkingNavyRevenue)}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono text-sm font-black text-slate-900">
                         {workingHoursItems.reduce((s, i) => s + (i.total_km || 0), 0).toFixed(1)} km
                       </td>
-                      <td colSpan={2}></td>
+                      <td colSpan={3}></td>
                     </tr>
                   </tfoot>
                 </table>
@@ -1422,21 +1568,53 @@ export default function AdminReportsPage() {
                         <span className="font-mono font-black text-blue-950 text-sm">
                           {item.formatted_duration}
                         </span>
+                        {item.duty_type === 'NAVY' && (item.extra_minutes || 0) > 0 && !item.is_combined_split_shift && (
+                          <span className="ml-1.5 text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                            +{item.extra_hours_text} extra
+                          </span>
+                        )}
                       </div>
                       <div className="text-right">
-                        <span className="text-[10px] uppercase font-bold text-slate-500 block">Trips / KM</span>
-                        <span className="font-mono font-bold text-slate-800">
-                          {item.trips_count} trips &bull; {(item.total_km || 0).toFixed(1)} km
-                        </span>
+                        {item.duty_type === 'NAVY' ? (
+                          <>
+                            <span className="text-[10px] uppercase font-bold text-emerald-700 block">Navy Revenue</span>
+                            <span className="font-mono font-black text-emerald-800 text-sm">
+                              {item.is_combined_split_shift ? 'Merged w/ day' : formatCurrencyINR(item.navy_revenue || 0)}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="text-[10px] uppercase font-bold text-slate-500 block">Total KM</span>
+                            <span className="font-mono font-bold text-slate-800">
+                              {(item.total_km || 0).toFixed(1)} km
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
 
-                    {item.vehicle_reg && (
-                      <div className="text-xs text-slate-600 flex items-center gap-1.5">
-                        <Car className="w-3.5 h-3.5 text-slate-400" />
-                        <span>Vehicle: <strong className="font-mono text-slate-800">{item.vehicle_reg}</strong></span>
-                      </div>
-                    )}
+                    <div className="flex items-center justify-between pt-1">
+                      {item.vehicle_reg ? (
+                        <div className="text-xs text-slate-600 flex items-center gap-1.5">
+                          <Car className="w-3.5 h-3.5 text-slate-400" />
+                          <span>Vehicle: <strong className="font-mono text-slate-800">{item.vehicle_reg}</strong></span>
+                        </div>
+                      ) : (
+                        <span />
+                      )}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setEditingDutySession(item);
+                          setIsEditDutyModalOpen(true);
+                        }}
+                        className="h-7 px-2.5 text-xs text-blue-600 hover:bg-blue-50"
+                        leftIcon={<Edit2 className="w-3 h-3" />}
+                      >
+                        Edit Shift
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1611,6 +1789,7 @@ export default function AdminReportsPage() {
 
       {/* UBER EARNINGS LOGGING MODAL FOR ADMIN */}
       <AddUberEarningsDialog
+        mode="ADMIN"
         isOpen={isUberDialogOpen}
         onClose={() => setIsUberDialogOpen(false)}
         driverId={selectedDriverId !== 'ALL' ? selectedDriverId : undefined}
@@ -1625,6 +1804,17 @@ export default function AdminReportsPage() {
         isOpen={isEditModalOpen}
         onClose={() => setIsEditModalOpen(false)}
         item={editingItem}
+        onSaved={refreshReportData}
+      />
+
+      {/* EDIT DUTY SHIFT MODAL */}
+      <EditDutySessionModal
+        isOpen={isEditDutyModalOpen}
+        onClose={() => {
+          setIsEditDutyModalOpen(false);
+          setEditingDutySession(null);
+        }}
+        session={editingDutySession}
         onSaved={refreshReportData}
       />
     </div>

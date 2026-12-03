@@ -109,6 +109,8 @@ export function exportWorkingHoursToCSV(
     'Shift End (IST)',
     'Working Duration',
     'Total Minutes',
+    'Extra Hours (>10h)',
+    'Navy Revenue (₹)',
     'Trips Completed',
     'Total KM',
     'Status',
@@ -126,6 +128,8 @@ export function exportWorkingHoursToCSV(
     `"${(item.end_time ? formatDateTimeIST(item.end_time) : 'Active / On Duty').replace(/"/g, '""')}"`,
     `"${item.formatted_duration.replace(/"/g, '""')}"`,
     item.total_minutes,
+    `"${item.duty_type === 'NAVY' ? (item.extra_hours_text || '0h 00m') : '-'}"`,
+    item.duty_type === 'NAVY' ? (item.navy_revenue ?? 0).toFixed(2) : '',
     item.trips_count,
     (item.total_km || 0).toFixed(1),
     item.status,
@@ -135,6 +139,8 @@ export function exportWorkingHoursToCSV(
   const totalMins = items.reduce((sum, item) => sum + item.total_minutes, 0);
   const totalHours = Math.floor(totalMins / 60);
   const totalRemainingMins = totalMins % 60;
+  const totalExtraMins = items.reduce((sum, item) => sum + (item.extra_minutes || 0), 0);
+  const totalNavyRev = items.reduce((sum, item) => sum + (item.navy_revenue || 0), 0);
   const totalKm = items.reduce((sum, item) => sum + (item.total_km || 0), 0);
   const totalTrips = items.reduce((sum, item) => sum + item.trips_count, 0);
 
@@ -146,8 +152,11 @@ export function exportWorkingHoursToCSV(
     '',
     '',
     '',
+    '',
     `"${totalHours}h ${totalRemainingMins.toString().padStart(2, '0')}m"`,
     totalMins,
+    `"${Math.floor(totalExtraMins / 60)}h ${(totalExtraMins % 60).toString().padStart(2, '0')}m"`,
+    totalNavyRev.toFixed(2),
     totalTrips,
     totalKm.toFixed(1),
     `"${items.length} Shifts"`,

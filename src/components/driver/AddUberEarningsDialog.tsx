@@ -2,14 +2,21 @@
 
 import React, { useState } from 'react';
 import { FleetStore } from '@/lib/store';
-import { UberEntryType } from '@/types';
-import { getTodayDateIST, formatCurrencyINR } from '@/lib/timezone';
+import { UberEarning, UberEntryType } from '@/types';
+import {
+  getTodayDateIST,
+  getYesterdayDateIST,
+  isTodayOrYesterdayIST,
+  formatCurrencyINR,
+} from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
-import { Car, IndianRupee, Calendar, Hash, FileText, CheckCircle, TrendingUp, Sparkles, ChevronDown } from 'lucide-react';
+import { Car, CheckCircle, TrendingUp, ChevronDown, AlertCircle } from 'lucide-react';
 
 interface AddUberEarningsDialogProps {
   driverId?: string;
+  mode?: 'DRIVER' | 'ADMIN';
+  editingUber?: UberEarning | null;
   isOpen: boolean;
   onClose: () => void;
   onUberEarningAdded?: () => void;
@@ -18,33 +25,56 @@ interface AddUberEarningsDialogProps {
 
 export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
   driverId,
+  mode,
+  editingUber = null,
   isOpen,
   onClose,
   onUberEarningAdded,
   initialDate,
 }) => {
+  const isDriverMode = mode ? mode === 'DRIVER' : Boolean(driverId);
+  const isEditMode = Boolean(editingUber);
+  const todayIST = getTodayDateIST();
+  const yesterdayIST = getYesterdayDateIST();
+
   const drivers = FleetStore.getDrivers();
   const [selectedDriverId, setSelectedDriverId] = useState<string>(driverId || (drivers[0]?.id || ''));
   const [entryType, setEntryType] = useState<UberEntryType>('UBER_EARNINGS');
   const [amount, setAmount] = useState<string>('');
   const [ridesCount, setRidesCount] = useState<string>('');
-  const [date, setDate] = useState<string>(initialDate || getTodayDateIST());
+  const [date, setDate] = useState<string>(initialDate || todayIST);
   const [notes, setNotes] = useState<string>('');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   React.useEffect(() => {
+    if (!isOpen) return;
+    setErrorMessage(null);
+
     if (driverId) {
       setSelectedDriverId(driverId);
+    } else if (editingUber?.driver_id) {
+      setSelectedDriverId(editingUber.driver_id);
     } else if (drivers.length > 0 && !selectedDriverId) {
       setSelectedDriverId(drivers[0].id);
     }
-  }, [driverId, drivers, isOpen]);
 
-  React.useEffect(() => {
-    if (initialDate) {
-      setDate(initialDate);
+    if (editingUber) {
+      setEntryType(editingUber.category || 'UBER_EARNINGS');
+      setAmount(editingUber.amount ? String(editingUber.amount) : '');
+      setRidesCount(editingUber.rides_count ? String(editingUber.rides_count) : '');
+      const editDate = editingUber.earnings_date || todayIST;
+      setDate(isDriverMode && !isTodayOrYesterdayIST(editDate) ? todayIST : editDate);
+      setNotes(editingUber.notes || '');
+    } else {
+      setEntryType('UBER_EARNINGS');
+      setAmount('');
+      setRidesCount('');
+      setNotes('');
+      const targetDate = initialDate || todayIST;
+      setDate(isDriverMode && !isTodayOrYesterdayIST(targetDate) ? todayIST : targetDate);
     }
-  }, [initialDate, isOpen]);
+  }, [driverId, editingUber, initialDate, isOpen]);
 
   const quickAmounts = entryType === 'UBER_RENT' ? [500, 600, 700, 800, 900, 1000] : [500, 1000, 1500, 2000, 2500, 3000];
 
@@ -54,16 +84,24 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMessage(null);
+
     const parsedAmount = parseFloat(amount);
     const label = entryType === 'UBER_RENT' ? 'Uber rent' : 'Uber earnings';
     if (isNaN(parsedAmount) || parsedAmount <= 0) {
-      alert(`Please enter a valid ${label} amount greater than 0`);
+      setErrorMessage(`Please enter a valid ${label} amount greater than 0.`);
+      return;
+    }
+
+    const effectiveDate = date || todayIST;
+    if (isDriverMode && !isTodayOrYesterdayIST(effectiveDate)) {
+      setErrorMessage(`Drivers can only add or edit Uber entries for today (${todayIST}) or yesterday (${yesterdayIST}).`);
       return;
     }
 
     const effectiveDriverId = driverId || selectedDriverId;
     if (!effectiveDriverId) {
-      alert('Please select a driver for this Uber record');
+      setErrorMessage('Please select a driver for this Uber record.');
       return;
     }
 
@@ -73,6 +111,7 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
       const driver = FleetStore.getCurrentUser();
       const driverFromList = FleetStore.getDrivers().find((d) => d.id === effectiveDriverId);
       const vehicleId =
+        editingUber?.vehicle_id ||
         activeDuty?.vehicle_id ||
         (driver?.id === effectiveDriverId ? driver?.assigned_vehicle_id : undefined) ||
         driverFromList?.assigned_vehicle_id ||
@@ -80,16 +119,28 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
 
       const parsedRides = ridesCount ? parseInt(ridesCount, 10) : null;
 
-      await FleetStore.addUberEarningAsync({
-        driver_id: effectiveDriverId,
-        vehicle_id: vehicleId,
-        duty_session_id: activeDuty?.id || null,
-        amount: parsedAmount,
-        category: entryType,
-        rides_count: parsedRides && !isNaN(parsedRides) ? parsedRides : null,
-        earnings_date: date || getTodayDateIST(),
-        notes: notes.trim() || undefined,
-      });
+      if (isEditMode && editingUber) {
+        await FleetStore.updateUberEarningAsync(editingUber.id, {
+          driver_id: effectiveDriverId,
+          vehicle_id: vehicleId || null,
+          earnings_date: effectiveDate,
+          amount: parsedAmount,
+          category: entryType,
+          rides_count: parsedRides && !isNaN(parsedRides) ? parsedRides : null,
+          notes: notes.trim() || null,
+        });
+      } else {
+        await FleetStore.addUberEarningAsync({
+          driver_id: effectiveDriverId,
+          vehicle_id: vehicleId,
+          duty_session_id: activeDuty?.id || null,
+          amount: parsedAmount,
+          category: entryType,
+          rides_count: parsedRides && !isNaN(parsedRides) ? parsedRides : null,
+          earnings_date: effectiveDate,
+          notes: notes.trim() || undefined,
+        });
+      }
 
       // Reset form
       setAmount('');
@@ -102,7 +153,7 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
         onUberEarningAdded();
       }
     } catch (err: any) {
-      alert(`Could not save Uber record: ${err.message || 'Unknown error'}`);
+      setErrorMessage(`Could not save Uber record: ${err.message || 'Unknown error'}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -115,14 +166,30 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={isRent ? 'Add Uber Rent' : 'Add Uber Earnings'}
+      title={
+        isEditMode
+          ? isRent
+            ? 'Edit Uber Rent'
+            : 'Edit Uber Earnings'
+          : isRent
+          ? 'Add Uber Rent'
+          : 'Add Uber Earnings'
+      }
       subtitle={
-        isRent
+        isDriverMode
+          ? 'Add or customize Uber entries for Today or Yesterday only'
+          : isRent
           ? 'Log daily vehicle rent for Uber shift (Instant Cloud Sync)'
           : 'Log daily Uber platform payout & completed rides (Instant Cloud Sync)'
       }
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        {errorMessage && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
         {/* PLATFORM BADGE HEADER */}
         <div
           className={`p-4 rounded-2xl text-white flex items-center justify-between border shadow-sm transition-colors ${
@@ -250,15 +317,49 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
               Date (Asia/Kolkata) <span className="text-rose-500">*</span>
             </label>
-            <div className="relative">
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                required
-              />
-            </div>
+            {isDriverMode ? (
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setDate(todayIST)}
+                    className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all ${
+                      date === todayIST
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    Today
+                    <span className="block text-[10px] font-mono opacity-80">{todayIST}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDate(yesterdayIST)}
+                    className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all ${
+                      date === yesterdayIST
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    Yesterday
+                    <span className="block text-[10px] font-mono opacity-80">{yesterdayIST}</span>
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  Only Today or Yesterday entries can be customized by drivers.
+                </p>
+              </div>
+            ) : (
+              <div className="relative">
+                <input
+                  type="date"
+                  value={date}
+                  onChange={(e) => setDate(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  required
+                />
+              </div>
+            )}
           </div>
 
           <div>
@@ -306,7 +407,7 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
               <TrendingUp className={`w-4 h-4 shrink-0 ${isRent ? 'text-indigo-600' : 'text-emerald-600'}`} />
               <div>
                 <span className="font-bold">{isRent ? 'Uber Rent Entry:' : 'Uber Earnings Credit:'}</span>{' '}
-                <span>{isRent ? 'Recorded for fleet vehicle rent' : "Adds to today's shift revenue"}</span>
+                <span>{isRent ? 'Recorded for fleet vehicle rent' : `Recorded for ${date === yesterdayIST ? 'Yesterday' : date === todayIST ? 'Today' : date}`}</span>
               </div>
             </div>
             <div className={`text-sm font-black font-mono ${isRent ? 'text-indigo-950' : 'text-emerald-950'}`}>
@@ -336,7 +437,13 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
             }
             leftIcon={<CheckCircle className="w-4 h-4" />}
           >
-            {isRent ? 'Save Uber Rent' : 'Save Uber Earnings'}
+            {isEditMode
+              ? isRent
+                ? 'Update Uber Rent'
+                : 'Update Uber Earnings'
+              : isRent
+              ? 'Save Uber Rent'
+              : 'Save Uber Earnings'}
           </Button>
         </div>
       </form>

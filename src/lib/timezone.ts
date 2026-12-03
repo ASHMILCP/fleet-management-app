@@ -20,6 +20,52 @@ export function getTodayDateIST(): string {
 }
 
 /**
+ * Returns yesterday's date in YYYY-MM-DD in Asia/Kolkata timezone
+ */
+export function getYesterdayDateIST(): string {
+  const today = getTodayDateIST();
+  const [y, m, d] = today.split('-').map((v) => parseInt(v, 10));
+  const prev = new Date(Date.UTC(y, m - 1, d - 1));
+  return prev.toISOString().split('T')[0];
+}
+
+/**
+ * Checks whether a YYYY-MM-DD date string is today or yesterday in Asia/Kolkata
+ */
+export function isTodayOrYesterdayIST(dateStr?: string | null): boolean {
+  if (!dateStr) return false;
+  const clean = dateStr.trim().slice(0, 10);
+  return clean === getTodayDateIST() || clean === getYesterdayDateIST();
+}
+
+/**
+ * Extracts YYYY-MM-DD in Asia/Kolkata from an ISO timestamp or YYYY-MM-DD string
+ */
+export function getDateISTFromTimestamp(ts?: string | null): string {
+  if (!ts) return getTodayDateIST();
+  const trimmed = ts.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const d = new Date(trimmed);
+  if (isNaN(d.getTime())) return getTodayDateIST();
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: DEFAULT_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+/**
+ * Formats integer minutes into "Xh YYm"
+ */
+export function formatDurationMinutes(totalMinutes: number): string {
+  const mins = Math.max(0, Math.floor(totalMinutes || 0));
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return `${h}h ${m.toString().padStart(2, '0')}m`;
+}
+
+/**
  * Returns current time in HH:mm (24-hour format) in Asia/Kolkata timezone (e.g. "14:30")
  * Ideal for HTML <input type="time" />
  */

@@ -105,6 +105,8 @@ export function exportWorkingHoursToExcel(
     'Shift End (IST)': item.end_time ? formatDateTimeIST(item.end_time) : 'Active / On Duty',
     'Working Duration': item.formatted_duration,
     'Total Minutes': item.total_minutes,
+    'Extra Hours (>10h)': item.duty_type === 'NAVY' ? (item.extra_hours_text || '0h 00m') : '-',
+    'Navy Revenue (₹)': item.duty_type === 'NAVY' ? (item.navy_revenue ?? 0) : '',
     'Trips Completed': item.trips_count,
     'Distance Covered (KM)': item.total_km || 0,
     'Status': item.status,
@@ -115,6 +117,8 @@ export function exportWorkingHoursToExcel(
   const totalMins = items.reduce((sum, item) => sum + item.total_minutes, 0);
   const totalHours = Math.floor(totalMins / 60);
   const totalRemainingMins = totalMins % 60;
+  const totalExtraMins = items.reduce((sum, item) => sum + (item.extra_minutes || 0), 0);
+  const totalNavyRevenue = items.reduce((sum, item) => sum + (item.navy_revenue || 0), 0);
   const totalKm = items.reduce((sum, item) => sum + (item.total_km || 0), 0);
   const totalTrips = items.reduce((sum, item) => sum + item.trips_count, 0);
 
@@ -130,6 +134,8 @@ export function exportWorkingHoursToExcel(
     'Shift End (IST)': '',
     'Working Duration': `${totalHours}h ${totalRemainingMins.toString().padStart(2, '0')}m`,
     'Total Minutes': totalMins as any,
+    'Extra Hours (>10h)': `${Math.floor(totalExtraMins / 60)}h ${(totalExtraMins % 60).toString().padStart(2, '0')}m`,
+    'Navy Revenue (₹)': totalNavyRevenue as any,
     'Trips Completed': totalTrips as any,
     'Distance Covered (KM)': totalKm as any,
     'Status': '' as any,

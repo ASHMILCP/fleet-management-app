@@ -62,7 +62,7 @@ export const Navbar: React.FC = () => {
     { label: 'Overview', href: '/admin', icon: <Gauge className="w-4 h-4" /> },
     { label: 'Drivers', href: '/admin/drivers', icon: <Users className="w-4 h-4" /> },
     { label: 'Vehicles', href: '/admin/vehicles', icon: <Truck className="w-4 h-4" /> },
-    { label: 'Companies', href: '/admin/companies', icon: <Building2 className="w-4 h-4" /> },
+    { label: 'Contracts', href: '/admin/companies', icon: <Building2 className="w-4 h-4" /> },
     { label: 'Reports', href: '/admin/reports', icon: <FileSpreadsheet className="w-4 h-4" /> },
   ];
 
