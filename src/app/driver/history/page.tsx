@@ -83,7 +83,10 @@ export default function DriverHistoryPage() {
   }, [filterType, trips, corporateTrips, uberTrips]);
 
   const totalKm = useMemo(() => {
-    return filteredTrips.reduce((sum, t) => sum + Number(t.total_km || 0), 0);
+    return filteredTrips.reduce((sum, t) => {
+      if (t.notes && t.notes.includes('[UBER_EARNINGS:')) return sum;
+      return sum + Number(t.total_km || 0);
+    }, 0);
   }, [filteredTrips]);
 
   const handleExportCsv = () => {
@@ -91,17 +94,33 @@ export default function DriverHistoryPage() {
       alert('No trips available to export');
       return;
     }
-    const headers = ['Date', 'Time', 'Duty / Company', 'Type', 'One-Side KM', 'Multiplier', 'Total KM', 'Notes'];
-    const rows = filteredTrips.map((t) => [
-      t.trip_date,
-      formatTripTime(t),
-      `"${companyMap.get(t.company_id) || 'Corporate Client'}"`,
-      t.trip_type,
-      t.one_side_km,
-      `x${t.multiplier}`,
-      t.total_km,
-      `"${(t.notes || '').replace(/"/g, '""')}"`,
-    ]);
+    const headers = ['Date', 'Time', 'Duty / Company', 'Type', 'One-Side KM', 'Multiplier', 'Total KM', 'Uber Amount (INR)', 'Notes'];
+    const rows = filteredTrips.map((t) => {
+      const isUberMoney = Boolean(t.notes && t.notes.includes('[UBER_EARNINGS:'));
+      let uberAmt = '';
+      let cleanNotes = t.notes || '';
+      if (isUberMoney && t.notes) {
+        try {
+          const m = t.notes.match(/\[UBER_EARNINGS:(.*?)\]/);
+          if (m?.[1]) {
+            const p = JSON.parse(m[1]);
+            uberAmt = String(p.amount || 0);
+            cleanNotes = p.notes || '';
+          }
+        } catch {}
+      }
+      return [
+        t.trip_date,
+        formatTripTime(t),
+        `"${companyMap.get(t.company_id) || 'Corporate Client'}"`,
+        t.trip_type,
+        isUberMoney ? 0 : t.one_side_km,
+        isUberMoney ? '-' : `x${t.multiplier}`,
+        isUberMoney ? 0 : t.total_km,
+        uberAmt,
+        `"${cleanNotes.replace(/"/g, '""')}"`,
+      ];
+    });
     const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);

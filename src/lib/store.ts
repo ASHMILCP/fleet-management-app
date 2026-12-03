@@ -193,6 +193,8 @@ export function parseUberTrip(trip: any): UberEarning | null {
   const isUberComp = compName.includes('uber') || trip.company_id === '9047dffb-994d-459f-a221-334cb5296a38';
 
   if (!isUberNote && !isUberComp) return null;
+  // Daily Total KM Run entries are odometer distance logs, NOT monetary Uber earnings
+  if (!isUberNote && rawNotes.toLowerCase().includes('daily total km run')) return null;
 
   let amount = 0;
   let rides_count: number | null = null;
@@ -1693,18 +1695,22 @@ export class FleetStore {
         const uberCompId = uberComp?.id || '9047dffb-994d-459f-a221-334cb5296a38';
         const today = getTodayDateIST();
 
-        this.addTripAsync({
-          driver_id: driverId,
-          company_id: uberCompId,
-          vehicle_id: active.vehicle_id,
-          duty_session_id: active.id,
-          one_side_km: parsedKm,
-          trip_type: 'ONE_SIDE',
-          multiplier: 1,
-          total_km: parsedKm,
-          trip_date: today,
-          notes: `Daily Total KM Run (Uber Shift: ${formatTimeIST(active.start_time)} - ${formatTimeIST(nowIso)})` + (notes ? ` | ${notes}` : ''),
-        }).catch((err) => console.warn('Auto-log Uber daily KM error:', err));
+        try {
+          await this.addTripAsync({
+            driver_id: driverId,
+            company_id: uberCompId,
+            vehicle_id: active.vehicle_id,
+            duty_session_id: active.id,
+            one_side_km: parsedKm,
+            trip_type: 'ONE_SIDE',
+            multiplier: 1,
+            total_km: parsedKm,
+            trip_date: today,
+            notes: `Daily Total KM Run (Uber Shift: ${formatTimeIST(active.start_time)} - ${formatTimeIST(nowIso)})` + (notes ? ` | ${notes}` : ''),
+          });
+        } catch (err) {
+          console.warn('Auto-log Uber daily KM error:', err);
+        }
       }
     }
     return active || null;
@@ -2674,15 +2680,17 @@ export class FleetStore {
         if (updates.rides_count !== undefined) payload.rides_count = updates.rides_count;
         if (updates.notes !== undefined) payload.notes = encodedNotes;
 
+        const tripPayload: Record<string, any> = {
+          notes: encodedNotes,
+        };
+        if (updates.driver_id) tripPayload.driver_id = updates.driver_id;
+        if (updates.vehicle_id !== undefined) tripPayload.vehicle_id = updates.vehicle_id || null;
+        if (updates.earnings_date) tripPayload.trip_date = updates.earnings_date;
+        if (updates.amount !== undefined) tripPayload.total_km = updates.amount;
+
         await Promise.all([
           supabase.from('uber_earnings').update(payload).eq('id', cleanId).then(() => null, () => null),
-          supabase.from('trips').update({
-            driver_id: updates.driver_id,
-            vehicle_id: updates.vehicle_id || null,
-            trip_date: updates.earnings_date,
-            total_km: updates.amount,
-            notes: encodedNotes,
-          }).eq('id', cleanId).then(() => null, () => null),
+          supabase.from('trips').update(tripPayload).eq('id', cleanId).then(() => null, () => null),
         ]);
       } catch (err) {
         console.warn('Supabase updateUberEarningAsync error:', err);
@@ -2767,10 +2775,16 @@ export class FleetStore {
         const rawTrips = Array.isArray(tRes.data) ? tRes.data : [];
         const trips = rawTrips.filter((t: any) => !deletedIds.has(t.id));
         const totalTrips = trips.length;
-        const tripsKm = trips.reduce((sum: number, t: any) => sum + Number(t.total_km || 0), 0);
+        const distanceTrips = trips.filter((t: any) => !(t.notes && String(t.notes).includes('[UBER_EARNINGS:')));
+        const dailyKmTripsKm = distanceTrips
+          .filter((t: any) => t.notes && String(t.notes).toLowerCase().includes('daily total km run'))
+          .reduce((sum: number, t: any) => sum + Number(t.total_km || 0), 0);
+        const otherTripsKm = distanceTrips
+          .filter((t: any) => !(t.notes && String(t.notes).toLowerCase().includes('daily total km run')))
+          .reduce((sum: number, t: any) => sum + Number(t.total_km || 0), 0);
         const sessionsKm = todaySessions.reduce((sum: number, s: any) => sum + Number(s.total_km || 0), 0);
-        // Include KM from trips and from daily total KM logged on duty sessions
-        const totalKm = Math.max(tripsKm, sessionsKm > 0 ? (tripsKm + sessionsKm) : tripsKm);
+        // Avoid double-counting Daily Total KM Run trip + duty_sessions.total_km, and exclude UBER_EARNINGS rupee pseudo-KM
+        const totalKm = parseFloat((otherTripsKm + Math.max(dailyKmTripsKm, sessionsKm)).toFixed(2));
 
         const rawFuel = Array.isArray(fRes.data) ? fRes.data : [];
         const fuel = rawFuel.filter((f: any) => !deletedIds.has(f.id));
@@ -2923,7 +2937,9 @@ export class FleetStore {
     const today = getTodayDateIST();
     const allSessions = this.getDutySessions();
     const sessions = Array.isArray(allSessions)
-      ? allSessions.filter((s) => s && s.driver_id === driverId && s.start_time && String(s.start_time).startsWith(today))
+      ? allSessions.filter(
+          (s) => s && s.driver_id === driverId && (s.session_date || getDateISTFromTimestamp(s.start_time)) === today
+        )
       : [];
 
     const currentActive = this.getActiveDutySession(driverId);
@@ -2942,13 +2958,13 @@ export class FleetStore {
 
     const navyMinutes = navySessions.reduce((sum, s) => {
       const w = calculateWorkingHours(s.start_time, s.end_time);
-      return sum + w.totalMinutes;
+      return sum + (s.total_working_minutes ? Number(s.total_working_minutes) : w.totalMinutes);
     }, 0);
     const navyWorkingHoursText = `${Math.floor(navyMinutes / 60)}h ${(navyMinutes % 60).toString().padStart(2, '0')}m`;
 
     const uberMinutes = uberSessions.reduce((sum, s) => {
       const w = calculateWorkingHours(s.start_time, s.end_time);
-      return sum + w.totalMinutes;
+      return sum + (s.total_working_minutes ? Number(s.total_working_minutes) : w.totalMinutes);
     }, 0);
     const uberWorkingHoursText = `${Math.floor(uberMinutes / 60)}h ${(uberMinutes % 60).toString().padStart(2, '0')}m`;
 
@@ -2962,9 +2978,15 @@ export class FleetStore {
       ? allTrips.filter((t) => t && t.driver_id === driverId && t.trip_date === today)
       : [];
     const totalTrips = driverTripsToday.length;
-    const tripsKm = driverTripsToday.reduce((sum, t) => sum + Number(t.total_km || 0), 0);
+    const distanceTrips = driverTripsToday.filter((t) => !(t.notes && String(t.notes).includes('[UBER_EARNINGS:')));
+    const dailyKmTripsKm = distanceTrips
+      .filter((t) => t.notes && String(t.notes).toLowerCase().includes('daily total km run'))
+      .reduce((sum, t) => sum + Number(t.total_km || 0), 0);
+    const otherTripsKm = distanceTrips
+      .filter((t) => !(t.notes && String(t.notes).toLowerCase().includes('daily total km run')))
+      .reduce((sum, t) => sum + Number(t.total_km || 0), 0);
     const sessionKm = sessions.reduce((sum, s) => sum + Number(s.total_km || 0), 0);
-    const totalKm = Math.max(tripsKm, sessionKm > 0 ? tripsKm + sessionKm : tripsKm);
+    const totalKm = parseFloat((otherTripsKm + Math.max(dailyKmTripsKm, sessionKm)).toFixed(2));
 
     const allFuel = this.getFuelLogs();
     const driverFuelToday = Array.isArray(allFuel)
