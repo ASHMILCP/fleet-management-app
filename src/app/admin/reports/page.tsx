@@ -2210,7 +2210,8 @@ export default function AdminReportsPage() {
                 {odometerTotalKm.toFixed(1)} km
               </div>
               <span className="text-[11px] text-emerald-100">
-                {odometerRows.length} reading(s) &bull; Today - Yesterday
+                {odometerRows.length} {odometerRows.length === 1 ? 'reading' : 'readings'} &bull;{' '}
+                {formatDateIST(startDate)} – {formatDateIST(endDate)}
               </span>
             </div>
 

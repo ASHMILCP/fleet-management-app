@@ -50,6 +50,9 @@ export default function AdminDashboard() {
     activeDrivers: 0,
     onDutyDrivers: 0,
     todayTrips: 0,
+    todayShifts: 0,
+    todayNavyShifts: 0,
+    todayUberShifts: 0,
     todayKm: 0,
     todayOdometerCount: 0,
     todayFuelExpense: 0,
@@ -443,11 +446,11 @@ export default function AdminDashboard() {
           variant="emerald"
         />
 
-        {/* Today's Trips */}
+        {/* Today's Shifts */}
         <StatCard
-          title="Today's Trips"
-          value={metrics.todayTrips}
-          subtitle="Completed client trips"
+          title="Today's Shifts"
+          value={metrics.todayShifts ?? 0}
+          subtitle={`${metrics.todayNavyShifts ?? 0} Navy / ${metrics.todayUberShifts ?? 0} Uber`}
           icon={<Navigation className="w-5 h-5" />}
           variant="purple"
         />

@@ -257,6 +257,9 @@ export interface AdminSummaryMetrics {
   onDutyNavyDrivers?: number;
   onDutyUberDrivers?: number;
   todayTrips: number;
+  todayShifts?: number;
+  todayNavyShifts?: number;
+  todayUberShifts?: number;
   todayKm: number;
   todayOdometerCount?: number;
   todayFuelExpense: number;

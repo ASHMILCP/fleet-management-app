@@ -1787,11 +1787,13 @@ export class FleetStore {
     dutyType: DutyType = 'NAVY'
   ): Promise<DutySession> {
     const nowIso = new Date().toISOString();
+    const startIstDate = getDateISTFromTimestamp(nowIso);
     const newSession: DutySession = {
       id: generateUUID(),
       driver_id: driverId,
       vehicle_id: vehicleId,
       duty_type: dutyType,
+      session_date: startIstDate,
       start_time: nowIso,
       end_time: null,
       status: 'ACTIVE',
@@ -1817,23 +1819,41 @@ export class FleetStore {
           }
         }
 
-        // Fetch any currently active sessions for this driver to auto-end them
+        // Fetch any currently active sessions for this driver to guard against duplicates or unclosed Uber shifts
         const { data: openSessions } = await supabase
           .from('duty_sessions')
-          .select('id, start_time, duty_type, notes')
+          .select('id, driver_id, vehicle_id, start_time, duty_type, session_date, notes, created_at')
           .eq('driver_id', driverId)
           .is('end_time', null);
 
         if (openSessions && openSessions.length > 0) {
+          const existingSame = openSessions.find((o: any) => (o.duty_type || 'NAVY') === dutyType);
+          if (existingSame) {
+            return {
+              id: existingSame.id,
+              driver_id: existingSame.driver_id,
+              vehicle_id: existingSame.vehicle_id,
+              duty_type: (existingSame.duty_type as DutyType) || dutyType,
+              session_date: existingSame.session_date || getDateISTFromTimestamp(existingSame.start_time),
+              start_time: existingSame.start_time,
+              end_time: null,
+              status: 'ACTIVE',
+              total_km: 0,
+              notes: existingSame.notes,
+              created_at: existingSame.created_at || existingSame.start_time,
+            };
+          }
+
           for (const open of openSessions) {
+            const prevType = open.duty_type || 'NAVY';
+            if (prevType === 'UBER' && dutyType === 'NAVY') {
+              throw new Error('Please logout your active Uber shift with a closing odometer before starting Navy duty.');
+            }
             const diffMs = open.start_time ? new Date(nowIso).getTime() - new Date(open.start_time).getTime() : 0;
             const totalMinutes = Math.max(0, Math.floor(diffMs / (1000 * 60)));
-            const prevType = open.duty_type || 'NAVY';
             let autoNote = open.notes || '';
             if (prevType === 'NAVY' && dutyType === 'UBER') {
               autoNote = (autoNote ? `${autoNote} | ` : '') + `[Auto-ended: Switched to Uber at ${formatTimeIST(nowIso)}]`;
-            } else if (prevType === 'UBER' && dutyType === 'NAVY') {
-              autoNote = (autoNote ? `${autoNote} | ` : '') + `[Auto-ended: Switched to Navy Duty at ${formatTimeIST(nowIso)}]`;
             }
 
             await supabase
@@ -1852,7 +1872,7 @@ export class FleetStore {
           driver_id: newSession.driver_id,
           vehicle_id: newSession.vehicle_id,
           duty_type: newSession.duty_type,
-          session_date: getTodayDateIST(),
+          session_date: startIstDate,
           start_time: newSession.start_time,
           end_time: null,
           notes: newSession.notes,
@@ -1863,12 +1883,28 @@ export class FleetStore {
         } else if (data) {
           newSession.id = data.id;
         }
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.message?.includes('closing odometer')) {
+          throw err;
+        }
         console.error('Supabase startDutyAsync error:', err);
       }
     }
 
     const sessions = this.getDutySessions();
+    const existingLocalSame = sessions.find(
+      (s) => s.driver_id === driverId && s.status === 'ACTIVE' && (s.duty_type || 'NAVY') === dutyType
+    );
+    if (existingLocalSame) {
+      return existingLocalSame;
+    }
+    const existingLocalUber = sessions.find(
+      (s) => s.driver_id === driverId && s.status === 'ACTIVE' && s.duty_type === 'UBER'
+    );
+    if (existingLocalUber && dutyType === 'NAVY') {
+      throw new Error('Please logout your active Uber shift with a closing odometer before starting Navy duty.');
+    }
+
     sessions.forEach((s) => {
       if (s.driver_id === driverId && s.status === 'ACTIVE') {
         s.status = 'COMPLETED';
@@ -1876,8 +1912,6 @@ export class FleetStore {
         const prevType = s.duty_type || 'NAVY';
         if (prevType === 'NAVY' && dutyType === 'UBER') {
           s.notes = (s.notes ? `${s.notes} | ` : '') + `[Auto-ended: Switched to Uber at ${formatTimeIST(nowIso)}]`;
-        } else if (prevType === 'UBER' && dutyType === 'NAVY') {
-          s.notes = (s.notes ? `${s.notes} | ` : '') + `[Auto-ended: Switched to Navy Duty at ${formatTimeIST(nowIso)}]`;
         }
       }
     });
@@ -1933,11 +1967,20 @@ export class FleetStore {
     const driver = this.getDrivers().find((d) => d.id === driverId);
     const vehicleId = active?.vehicle_id || driver?.assigned_vehicle_id;
 
+    if (active?.duty_type === 'UBER' && (parsedOdo === undefined || parsedOdo <= 0)) {
+      throw new Error('Closing odometer reading is required to end Uber duty.');
+    }
+
     const diffMs = active?.start_time ? new Date(nowIso).getTime() - new Date(active.start_time).getTime() : 0;
     const totalMinutes = Math.max(0, Math.floor(diffMs / (1000 * 60)));
 
     // Validation before saving odometer or Uber Daily KM
     const previousOdo = vehicleId ? await this.getPreviousVehicleOdometerAsync(vehicleId, shiftDate) : null;
+    if (previousOdo && parsedOdo !== undefined && parsedOdo < previousOdo.reading) {
+      throw new Error(
+        `Closing odometer (${parsedOdo.toLocaleString()} km) cannot be less than previous reading (${previousOdo.reading.toLocaleString()} km)`
+      );
+    }
     const sameDayOdo = vehicleId
       ? this.getOdometerLogs().find((l) => l.vehicle_id === vehicleId && l.log_date === shiftDate)
       : undefined;
@@ -3066,12 +3109,22 @@ export class FleetStore {
         }
 
         if (params.source !== 'LOGOUT' && params.driver_id) {
-          await supabase
-            .from('duty_sessions')
-            .update({ odometer_end: finalTargetLog.closing_odometer, total_km: finalTargetLog.daily_km })
-            .eq('driver_id', params.driver_id)
-            .eq('session_date', logDate)
-            .then(() => null, () => null);
+          if (finalTargetLog.duty_session_id) {
+            await supabase
+              .from('duty_sessions')
+              .update({ odometer_end: finalTargetLog.closing_odometer, total_km: finalTargetLog.daily_km })
+              .eq('id', finalTargetLog.duty_session_id)
+              .then(() => null, () => null);
+          } else {
+            await supabase
+              .from('duty_sessions')
+              .update({ odometer_end: finalTargetLog.closing_odometer, total_km: finalTargetLog.daily_km })
+              .eq('driver_id', params.driver_id)
+              .eq('session_date', logDate)
+              .eq('duty_type', 'UBER')
+              .gte('total_working_minutes', 10)
+              .then(() => null, () => null);
+          }
         }
       } catch (err) {
         console.warn('Supabase recordVehicleOdometerAsync cloud sync warning:', err);
@@ -4422,6 +4475,12 @@ export class FleetStore {
         const onDutyDrivers = activeDutySessions.length;
         const onDutyNavyDrivers = activeDutySessions.filter((s: any) => (s.duty_type || 'NAVY') === 'NAVY').length;
         const onDutyUberDrivers = activeDutySessions.filter((s: any) => s.duty_type === 'UBER').length;
+        const todayDutySessions = duty.filter(
+          (s: any) => (s.session_date || getDateISTFromTimestamp(s.start_time)) === today
+        );
+        const todayNavyShifts = todayDutySessions.filter((s: any) => (s.duty_type || 'NAVY') === 'NAVY').length;
+        const todayUberShifts = todayDutySessions.filter((s: any) => s.duty_type === 'UBER').length;
+        const todayShifts = todayNavyShifts + todayUberShifts;
 
         const navyToday = this._computeNavyMetricsForDate(duty, today, navySettings, deletedIds);
 
@@ -4528,6 +4587,9 @@ export class FleetStore {
           onDutyNavyDrivers,
           onDutyUberDrivers,
           todayTrips,
+          todayShifts,
+          todayNavyShifts,
+          todayUberShifts,
           todayKm,
           todayOdometerCount,
           todayFuelExpense,
@@ -4565,6 +4627,12 @@ export class FleetStore {
     const onDutyDrivers = activeSessions.length;
     const onDutyNavyDrivers = activeSessions.filter((s) => (s.duty_type || 'NAVY') === 'NAVY').length;
     const onDutyUberDrivers = activeSessions.filter((s) => s.duty_type === 'UBER').length;
+    const todayDutySessions = allSessions.filter(
+      (s) => (s.session_date || getDateISTFromTimestamp(s.start_time)) === today
+    );
+    const todayNavyShifts = todayDutySessions.filter((s) => (s.duty_type || 'NAVY') === 'NAVY').length;
+    const todayUberShifts = todayDutySessions.filter((s) => s.duty_type === 'UBER').length;
+    const todayShifts = todayNavyShifts + todayUberShifts;
 
     const navyToday = this._computeNavyMetricsForDate(allSessions, today, navySettings);
 
@@ -4637,6 +4705,9 @@ export class FleetStore {
       onDutyNavyDrivers,
       onDutyUberDrivers,
       todayTrips,
+      todayShifts,
+      todayNavyShifts,
+      todayUberShifts,
       todayKm,
       todayOdometerCount,
       todayFuelExpense,

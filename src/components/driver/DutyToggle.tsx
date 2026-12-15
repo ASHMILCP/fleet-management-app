@@ -39,8 +39,10 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
   const [isEndNavyModalOpen, setIsEndNavyModalOpen] = useState<boolean>(false);
   const [isEndUberModalOpen, setIsEndUberModalOpen] = useState<boolean>(false);
 
-  // Logout Odometer Reading & Notes (for final Navy-only logout OR final Uber logout)
+  // Logout Odometer Reading, Mandatory Uber Earnings & Notes
   const [closingOdometer, setClosingOdometer] = useState<string>('');
+  const [uberEarningsInput, setUberEarningsInput] = useState<string>('');
+  const [noUberEarningsToday, setNoUberEarningsToday] = useState<boolean>(false);
   const [navyLogoutNotes, setNavyLogoutNotes] = useState<string>('');
   const [uberLogoutNotes, setUberLogoutNotes] = useState<string>('');
   const [previousOdo, setPreviousOdo] = useState<PreviousOdometerResult | null>(null);
@@ -175,6 +177,8 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
 
   const openLogoutModal = async (target: 'NAVY' | 'UBER') => {
     setClosingOdometer('');
+    setUberEarningsInput('');
+    setNoUberEarningsToday(false);
     setKmError('');
     setNavyLogoutNotes('');
     setUberLogoutNotes('');
@@ -187,10 +191,13 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
     }
 
     const vId = activeSession?.vehicle_id || selectedVehicleId;
+    const shiftDate = activeSession?.start_time
+      ? getDateISTFromTimestamp(activeSession.start_time)
+      : getTodayDateIST();
     if (vId) {
       setIsLoadingPrevOdo(true);
       try {
-        const prev = await FleetStore.getPreviousVehicleOdometerAsync(vId, getTodayDateIST());
+        const prev = await FleetStore.getPreviousVehicleOdometerAsync(vId, shiftDate);
         setPreviousOdo(prev);
       } catch (err) {
         console.warn('Could not load previous odometer:', err);
@@ -294,6 +301,14 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       return;
     }
 
+    const parsedEarnings = parseFloat(uberEarningsInput);
+    if (!noUberEarningsToday && (isNaN(parsedEarnings) || parsedEarnings <= 0)) {
+      setKmError(
+        "Please enter Today's Uber Earnings (greater than ₹0), or check 'No earnings today' to log ₹0."
+      );
+      return;
+    }
+
     const shiftDateStr = activeSession?.start_time
       ? getDateISTFromTimestamp(activeSession.start_time)
       : getTodayDateIST();
@@ -326,6 +341,20 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         uberLogoutNotes.trim() || undefined,
         parsedOdo
       );
+
+      if (!noUberEarningsToday && !isNaN(parsedEarnings) && parsedEarnings > 0) {
+        await FleetStore.addUberEarningAsync({
+          driver_id: driverId,
+          vehicle_id: targetVehicleId || undefined,
+          duty_session_id: activeSession?.id,
+          amount: parsedEarnings,
+          rides_count: 1,
+          category: 'UBER_EARNINGS',
+          earnings_date: shiftDateStr,
+          notes: uberLogoutNotes.trim() || 'Uber Earnings (Shift Logout)',
+        });
+      }
+
       setIsEndUberModalOpen(false);
 
       await broadcastDutyNotification({
@@ -345,6 +374,8 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       });
 
       setClosingOdometer('');
+      setUberEarningsInput('');
+      setNoUberEarningsToday(false);
       setUberLogoutNotes('');
       await loadDutyState();
       if (onDutyChanged) onDutyChanged();
@@ -865,6 +896,44 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                 )}
               </div>
             )}
+          </div>
+
+          {/* MANDATORY TODAY'S UBER EARNINGS (₹0 ALLOWED ONLY WITH EXPLICIT CHECKBOX) */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5">
+            <label className="block text-xs font-black text-slate-800 uppercase tracking-wider">
+              Today&apos;s Uber Earnings (₹) *
+            </label>
+            <div className="relative">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 font-bold text-sm">₹</span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                disabled={noUberEarningsToday}
+                value={noUberEarningsToday ? '0' : uberEarningsInput}
+                onChange={(e) => {
+                  setUberEarningsInput(e.target.value);
+                  setKmError('');
+                }}
+                placeholder="e.g. 1850"
+                className="w-full pl-8 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-base focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                required={!noUberEarningsToday}
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={noUberEarningsToday}
+                onChange={(e) => {
+                  setNoUberEarningsToday(e.target.checked);
+                  if (e.target.checked) setUberEarningsInput('0');
+                  else setUberEarningsInput('');
+                  setKmError('');
+                }}
+                className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+              />
+              <span>No earnings today (log ₹0)</span>
+            </label>
           </div>
 
           {kmError && (
