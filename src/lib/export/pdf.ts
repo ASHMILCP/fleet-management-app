@@ -23,9 +23,24 @@ export function exportToPDF(
 
   // Calculate aggregates
   const totalKm = items.reduce((sum, item) => sum + item.total_km, 0);
-  const totalEarnings = items.reduce((sum, item) => sum + (item.earnings || 0), 0);
+  const totalEarnings = items.reduce(
+    (sum, item) =>
+      sum + (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT' ? 0 : (item.earnings || 0)),
+    0
+  );
   const totalFuel = items.reduce((sum, item) => sum + item.fuel_amount, 0);
-  const totalNet = totalEarnings - totalFuel;
+  const totalUberRent = items.reduce(
+    (sum, item) =>
+      sum +
+      (item.uber_rent_amount ??
+        (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT'
+          ? item.net_profit !== undefined && item.net_profit < 0
+            ? Math.abs(item.net_profit)
+            : item.earnings || 0
+          : 0)),
+    0
+  );
+  const totalNet = totalEarnings - totalFuel - totalUberRent;
   const costPerKm = totalKm > 0 ? (totalFuel / totalKm).toFixed(2) : '0.00';
 
   // Title Header
@@ -49,17 +64,22 @@ export function exportToPDF(
   doc.setFontSize(9.5);
   doc.setTextColor(15, 23, 42); // Slate 900
   doc.text(`Total Records: ${items.length}`, 50, 97);
-  doc.text(`Distance: ${totalKm.toFixed(1)} KM`, 160, 97);
-  doc.text(`Gross Earnings: ₹${totalEarnings.toFixed(2)}`, 290, 97);
-  doc.text(`Fuel: ₹${totalFuel.toFixed(2)}`, 440, 97);
-  doc.text(`Avg KM Cost: ₹${costPerKm}/KM`, 550, 97);
-  doc.text(`Net Profit: ₹${totalNet.toFixed(2)}`, 680, 97);
+  doc.text(`Distance: ${totalKm.toFixed(1)} KM`, 150, 97);
+  doc.text(`Earnings: ₹${totalEarnings.toFixed(2)}`, 265, 97);
+  doc.text(`Fuel: ₹${totalFuel.toFixed(2)}`, 390, 97);
+  doc.text(`Uber Rent: ₹${totalUberRent.toFixed(2)}`, 495, 97);
+  doc.text(`Avg KM Cost: ₹${costPerKm}`, 605, 97);
+  doc.text(`Net Margin: ₹${totalNet.toFixed(2)}`, 705, 97);
 
   // Prepare table data
   const tableData = items.map((item) => {
     const rate = item.billing_rate_per_km || 0;
-    const earnings = item.earnings || 0;
-    const net = item.net_profit ?? (earnings - item.fuel_amount);
+    const isRent = item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT';
+    const earnings = isRent ? 0 : (item.earnings || 0);
+    const rentAmt =
+      item.uber_rent_amount ??
+      (isRent ? (item.net_profit !== undefined && item.net_profit < 0 ? Math.abs(item.net_profit) : item.earnings || 0) : 0);
+    const net = item.net_profit ?? (earnings - item.fuel_amount - rentAmt);
     const kmCost = item.total_km > 0 && item.fuel_amount > 0 ? `₹${(item.fuel_amount / item.total_km).toFixed(2)}` : '-';
     return [
       item.trip_date,

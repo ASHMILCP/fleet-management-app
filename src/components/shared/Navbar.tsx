@@ -40,7 +40,46 @@ export const Navbar: React.FC = () => {
   const { openInstallModal, isInstalled, isIos } = usePwa();
 
   useEffect(() => {
-    setCurrentUser(FleetStore.getCurrentUser());
+    let active = true;
+    const loadUser = async () => {
+      const localUser = FleetStore.getCurrentUser();
+      if (localUser && active) setCurrentUser(localUser);
+
+      try {
+        const supabase = createClient();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (!active) return;
+        if (!user) {
+          setCurrentUser(null);
+          return;
+        }
+        const { data: profile } = await supabase
+          .from('profiles')
+          .select('id, role, name, username, phone, status, created_at')
+          .eq('id', user.id)
+          .maybeSingle();
+        if (!active || !profile) return;
+        const resolved: Profile = {
+          id: profile.id,
+          role: profile.role === 'ADMIN' ? 'ADMIN' : 'DRIVER',
+          full_name: profile.name || profile.username || 'User',
+          username: profile.username || undefined,
+          phone: profile.phone || undefined,
+          is_active: profile.status ? profile.status === 'ACTIVE' : true,
+          created_at: profile.created_at || new Date().toISOString(),
+        };
+        FleetStore.setCurrentUser(resolved);
+        setCurrentUser(resolved);
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+    loadUser();
+    return () => {
+      active = false;
+    };
   }, [pathname]);
 
   const isAdmin = currentUser?.role === 'ADMIN' || pathname.startsWith('/admin');

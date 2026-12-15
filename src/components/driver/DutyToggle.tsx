@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { DutySession, Vehicle, DutyType } from '@/types';
-import { FleetStore } from '@/lib/store';
+import { FleetStore, isDailyTotalKmNote } from '@/lib/store';
 import { getTodayDateIST, formatTimeIST } from '@/lib/timezone';
 import { PreviousOdometerResult, computeDailyKmFromOdometer } from '@/lib/odometer';
 import { Modal } from '@/components/ui/Modal';
@@ -214,6 +214,17 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       return;
     }
 
+    const shiftMinutes = activeSession?.start_time
+      ? Math.max(0, Math.floor((Date.now() - new Date(activeSession.start_time).getTime()) / 60000))
+      : 0;
+    const calculatedKmPrecheck = previousOdo ? computeDailyKmFromOdometer(parsedOdo, previousOdo.reading) : 0;
+    if (activeSession && shiftMinutes < 10 && calculatedKmPrecheck > 5) {
+      setKmError(
+        `Cannot save ${calculatedKmPrecheck.toFixed(1)} km for a ${shiftMinutes}-minute shift. Shifts under 10 minutes allow at most 5 km.`
+      );
+      return;
+    }
+
     setIsSubmitting(true);
     setKmError('');
     try {
@@ -270,6 +281,31 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         `Closing odometer (${parsedOdo.toLocaleString()} km) cannot be less than previous reading (${previousOdo.reading.toLocaleString()} km)`
       );
       return;
+    }
+
+    const shiftMinutes = activeSession?.start_time
+      ? Math.max(0, Math.floor((Date.now() - new Date(activeSession.start_time).getTime()) / 60000))
+      : 0;
+    const calculatedKmPrecheck = previousOdo ? computeDailyKmFromOdometer(parsedOdo, previousOdo.reading) : 0;
+    if (activeSession && shiftMinutes < 10 && calculatedKmPrecheck > 5) {
+      setKmError(
+        `Cannot save ${calculatedKmPrecheck.toFixed(1)} km for a ${shiftMinutes}-minute shift. Shifts under 10 minutes allow at most 5 km.`
+      );
+      return;
+    }
+
+    const todayStr = getTodayDateIST();
+    const targetVehicleId = activeSession?.vehicle_id || selectedVehicleId;
+    if (targetVehicleId) {
+      const hasDup = FleetStore.getTrips().some(
+        (t) => t.vehicle_id === targetVehicleId && t.trip_date === todayStr && isDailyTotalKmNote(t.notes)
+      );
+      if (hasDup) {
+        setKmError(
+          `A Daily KM entry already exists for this vehicle on ${todayStr}. Delete or edit the existing entry instead of logging a second one.`
+        );
+        return;
+      }
     }
 
     setIsSubmitting(true);

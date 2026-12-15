@@ -1,11 +1,15 @@
 'use server';
 
 import { createClient } from '@/lib/supabase/server';
+import { requireAdminSession } from '@/lib/supabase/admin';
 import { revalidatePath } from 'next/cache';
 
 // Driver Management
 export async function toggleDriverActive(driverId: string, currentStatus: boolean) {
   try {
+    const gate = await requireAdminSession();
+    if (!gate.ok) return { success: false, error: gate.error };
+
     const supabase = await createClient();
     const newStatus = !currentStatus;
     
@@ -36,13 +40,15 @@ export async function updateDriverAction(params: {
   id: string;
   fullName: string;
   username?: string;
-  password?: string;
   phone?: string;
   licenseNumber?: string;
   assignedVehicleId?: string;
   isActive?: boolean;
 }) {
   try {
+    const gate = await requireAdminSession();
+    if (!gate.ok) return { success: false, error: gate.error };
+
     const supabase = await createClient();
     const active = params.isActive !== false;
 
@@ -54,7 +60,6 @@ export async function updateDriverAction(params: {
       is_active: active,
     };
     if (params.username) profilePayload.username = params.username.trim().toLowerCase();
-    if (params.password && params.password.trim()) profilePayload.password = params.password.trim();
     if (params.licenseNumber !== undefined) profilePayload.license_number = params.licenseNumber.trim() || null;
     if (params.assignedVehicleId !== undefined) profilePayload.assigned_vehicle_id = params.assignedVehicleId || null;
 
@@ -71,7 +76,6 @@ export async function updateDriverAction(params: {
         status: active ? 'ACTIVE' : 'INACTIVE',
       };
       if (params.username) corePayload.username = params.username.trim().toLowerCase();
-      if (params.password && params.password.trim()) corePayload.password = params.password.trim();
 
       const { error: retryError } = await supabase
         .from('profiles')

@@ -7,6 +7,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { DriverModal } from '@/components/admin/DriverModal';
+import { ResetPasswordModal } from '@/components/admin/ResetPasswordModal';
 import {
   Users,
   UserPlus,
@@ -17,8 +18,6 @@ import {
   Trash2,
   Search,
   KeyRound,
-  Eye,
-  EyeOff,
 } from 'lucide-react';
 
 export default function AdminDriversPage() {
@@ -27,7 +26,7 @@ export default function AdminDriversPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingDriver, setEditingDriver] = useState<Profile | null>(null);
-  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
+  const [resetPasswordDriver, setResetPasswordDriver] = useState<Profile | null>(null);
 
   const loadData = async () => {
     setDrivers(FleetStore.getDrivers());
@@ -59,17 +58,12 @@ export default function AdminDriversPage() {
   const handleDeleteDriver = async (driver: Profile) => {
     if (confirm(`Are you sure you want to delete driver "${driver.full_name}"? This action cannot be undone.`)) {
       setDrivers((prev) => prev.filter((d) => d.id !== driver.id));
-      await FleetStore.deleteDriverAsync(driver.id);
+      await Promise.all([
+        fetch(`/api/admin/drivers?id=${encodeURIComponent(driver.id)}`, { method: 'DELETE' }).catch(() => null),
+        FleetStore.deleteDriverAsync(driver.id),
+      ]);
       loadData();
     }
-  };
-
-
-  const togglePasswordVisibility = (driverId: string) => {
-    setVisiblePasswords((prev) => ({
-      ...prev,
-      [driverId]: !prev[driverId],
-    }));
   };
 
   const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
@@ -99,7 +93,7 @@ export default function AdminDriversPage() {
             <span>Driver Management &amp; Credentials</span>
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Create driver logins, inspect/reset passwords, assign fleet vehicles, and manage driver accounts
+            Create driver logins, reset passwords, assign fleet vehicles, and manage driver accounts
           </p>
         </div>
 
@@ -140,7 +134,7 @@ export default function AdminDriversPage() {
             <thead className="bg-slate-50 text-slate-600 text-xs uppercase font-bold tracking-wider border-b border-slate-200">
               <tr>
                 <th className="py-3.5 px-4">Driver Name</th>
-                <th className="py-3.5 px-4">Username &amp; Password</th>
+                <th className="py-3.5 px-4">Username</th>
                 <th className="py-3.5 px-4">Phone</th>
                 <th className="py-3.5 px-4">License No</th>
                 <th className="py-3.5 px-4">Assigned Vehicle</th>
@@ -172,35 +166,9 @@ export default function AdminDriversPage() {
 
                     <td className="py-4 px-4 text-slate-700 font-mono text-xs font-semibold">
                       {driver.username ? (
-                        <div className="space-y-1">
-                          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200/60">
-                            <KeyRound className="w-3 h-3 text-blue-500" />
-                            <span>@{driver.username}</span>
-                          </div>
-                          <div className="flex items-center gap-1.5 text-[11px] text-slate-600 pl-0.5">
-                            <span className="text-slate-400 font-normal">Pass:</span>
-                            <span className="font-mono font-bold text-slate-800">
-                              {visiblePasswords[driver.id]
-                                ? driver.password || '(None)'
-                                : driver.password
-                                ? '••••••••'
-                                : '(None)'}
-                            </span>
-                            {driver.password && (
-                              <button
-                                type="button"
-                                onClick={() => togglePasswordVisibility(driver.id)}
-                                className="text-slate-400 hover:text-slate-700 p-0.5 rounded transition-colors"
-                                title={visiblePasswords[driver.id] ? 'Hide Password' : 'Show Password'}
-                              >
-                                {visiblePasswords[driver.id] ? (
-                                  <EyeOff className="w-3.5 h-3.5" />
-                                ) : (
-                                  <Eye className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            )}
-                          </div>
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200/60">
+                          <KeyRound className="w-3 h-3 text-blue-500" />
+                          <span>@{driver.username}</span>
                         </div>
                       ) : (
                         <span className="text-slate-400 italic">No username set</span>
@@ -242,8 +210,17 @@ export default function AdminDriversPage() {
                     <td className="py-4 px-4 text-right">
                       <div className="flex items-center justify-end gap-1.5">
                         <button
+                          onClick={() => setResetPasswordDriver(driver)}
+                          title="Reset Password"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Reset Password</span>
+                        </button>
+
+                        <button
                           onClick={() => handleOpenEdit(driver)}
-                          title="Edit Driver Credentials"
+                          title="Edit Driver Details"
                           className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
                         >
                           <Edit2 className="w-4 h-4" />
@@ -310,32 +287,14 @@ export default function AdminDriversPage() {
                     <KeyRound className="w-3 h-3 text-blue-500" />
                     <span>{driver.username ? `@${driver.username}` : 'No username'}</span>
                   </div>
-                  {driver.username && (
-                    <div className="flex items-center gap-1.5 text-slate-600 font-mono">
-                      <span className="text-slate-400 text-[11px]">Pass:</span>
-                      <span className="font-bold text-slate-800">
-                        {visiblePasswords[driver.id]
-                          ? driver.password || '(None)'
-                          : driver.password
-                          ? '••••••••'
-                          : '(None)'}
-                      </span>
-                      {driver.password && (
-                        <button
-                          type="button"
-                          onClick={() => togglePasswordVisibility(driver.id)}
-                          className="p-1 text-slate-400 hover:text-slate-700"
-                          title={visiblePasswords[driver.id] ? 'Hide Password' : 'Show Password'}
-                        >
-                          {visiblePasswords[driver.id] ? (
-                            <EyeOff className="w-3.5 h-3.5" />
-                          ) : (
-                            <Eye className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      )}
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setResetPasswordDriver(driver)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold text-xs"
+                  >
+                    <KeyRound className="w-3 h-3" />
+                    <span>Reset Password</span>
+                  </button>
                 </div>
 
                 {/* METADATA ROW: PHONE, VEHICLE, LICENSE */}
@@ -425,6 +384,13 @@ export default function AdminDriversPage() {
         onClose={() => setIsModalOpen(false)}
         driver={editingDriver}
         onSave={loadData}
+      />
+
+      <ResetPasswordModal
+        isOpen={Boolean(resetPasswordDriver)}
+        onClose={() => setResetPasswordDriver(null)}
+        driver={resetPasswordDriver}
+        onSuccess={loadData}
       />
     </div>
   );

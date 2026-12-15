@@ -2,23 +2,36 @@
 
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { FleetStore } from '@/lib/store';
+import { createClient } from '@/lib/supabase/client';
 import { Loader2 } from 'lucide-react';
 
 export default function HomePage() {
   const router = useRouter();
 
   useEffect(() => {
-    const user = FleetStore.getCurrentUser();
-    if (user) {
-      if (user.role === 'ADMIN') {
-        router.replace('/admin');
-      } else {
-        router.replace('/driver');
+    const resolveSession = async () => {
+      try {
+        const supabase = createClient();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (!user) {
+          router.replace('/login');
+          return;
+        }
+        const { data: profile } = await supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', user.id)
+          .maybeSingle();
+
+        const role = profile?.role || user.user_metadata?.role;
+        router.replace(role === 'ADMIN' ? '/admin' : '/driver');
+      } catch {
+        router.replace('/login');
       }
-    } else {
-      router.replace('/login');
-    }
+    };
+    resolveSession();
   }, [router]);
 
   return (

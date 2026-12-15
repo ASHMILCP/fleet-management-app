@@ -49,6 +49,7 @@ import { AddOdometerDialog } from '@/components/driver/AddOdometerDialog';
 import { AddServiceDialog, SERVICE_TYPE_LABELS } from '@/components/shared/AddServiceDialog';
 import { EditTripModal } from '@/components/admin/EditTripModal';
 import { EditDutySessionModal } from '@/components/admin/EditDutySessionModal';
+import { ResetPasswordModal } from '@/components/admin/ResetPasswordModal';
 import { NavyDutyCalendar } from '@/components/shared/NavyDutyCalendar';
 import { deleteTripAction } from '@/actions/trips';
 import { deleteFuelLogAction } from '@/actions/fuel';
@@ -66,8 +67,6 @@ import {
   Table as TableIcon,
   Clock,
   KeyRound,
-  Eye,
-  EyeOff,
   Car,
   LogIn,
   CheckCircle2,
@@ -104,8 +103,8 @@ export default function AdminReportsPage() {
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('ALL');
   const [selectedServiceType, setSelectedServiceType] = useState<'ALL' | ServiceLogType>('ALL');
 
-  // Password visibility map for driver credentials inspection
-  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
+  // Driver password reset modal state
+  const [resetPasswordDriver, setResetPasswordDriver] = useState<Profile | null>(null);
   const [isUberDialogOpen, setIsUberDialogOpen] = useState<boolean>(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [editingItem, setEditingItem] = useState<DetailedReportItem | null>(null);
@@ -269,15 +268,20 @@ export default function AdminReportsPage() {
     () =>
       reportItems
         .filter((i) => i.company_name === 'Uber Rent' || i.uber_category === 'UBER_RENT')
-        .reduce((sum, item) => sum + (item.earnings || 0), 0),
+        .reduce(
+          (sum, item) =>
+            sum +
+            (item.uber_rent_amount ??
+              (item.net_profit !== undefined && item.net_profit < 0 ? Math.abs(item.net_profit) : item.earnings || 0)),
+          0
+        ),
     [reportItems]
   );
   const totalFuel = useMemo(
     () => reportItems.reduce((sum, item) => sum + (item.fuel_amount || 0), 0),
     [reportItems]
   );
-  const avgCostPerKm = totalKm > 0 ? parseFloat((totalFuel / totalKm).toFixed(2)) : 0;
-  const netProfit = totalEarnings - totalFuel;
+  const netProfit = parseFloat((totalEarnings - totalFuel - uberRentTotal).toFixed(2));
 
   // Aggregate metrics - Working Hours
   const totalWorkingMinutes = useMemo(
@@ -337,13 +341,6 @@ export default function AdminReportsPage() {
     setSelectedFuelType('ALL');
     setSelectedVehicleId('ALL');
     setSelectedServiceType('ALL');
-  };
-
-  const togglePasswordVisibility = (driverId: string) => {
-    setVisiblePasswords((prev) => ({
-      ...prev,
-      [driverId]: !prev[driverId],
-    }));
   };
 
   // Fuel breakdown across date/driver/vehicle filter (always available as CNG vs Petrol split)
@@ -460,6 +457,19 @@ export default function AdminReportsPage() {
       : periodFuelBreakdown.combinedTotal;
   const odometerAvgCostPerKm =
     odometerTotalKm > 0 ? parseFloat((activePeriodFuelTotal / odometerTotalKm).toFixed(2)) : 0;
+
+  // Use the same Odometer KM source (closing - previous closing) for Reports Fuel Cost / KM
+  // so Reports KPI & Odometer tab show the exact same number
+  const avgCostPerKm = useMemo(() => {
+    if (odometerTotalKm > 0) {
+      const fuelNumerator =
+        selectedCompanyId === 'ALL' && selectedDutyType === 'ALL'
+          ? periodFuelBreakdown.combinedTotal
+          : totalFuel;
+      return parseFloat((fuelNumerator / odometerTotalKm).toFixed(2));
+    }
+    return totalKm > 0 ? parseFloat((totalFuel / totalKm).toFixed(2)) : 0;
+  }, [odometerTotalKm, selectedCompanyId, selectedDutyType, periodFuelBreakdown.combinedTotal, totalFuel, totalKm]);
 
   const handleDeleteFuelSlip = async (fuelId: string) => {
     if (!window.confirm('Are you sure you want to delete this fuel entry?')) return;
@@ -884,33 +894,18 @@ export default function AdminReportsPage() {
               </div>
             </div>
 
-            {/* CREDENTIALS QUICK INSPECT */}
+            {/* CREDENTIALS ACTION */}
             <div className="flex flex-wrap items-center gap-3 bg-slate-800/80 p-3 rounded-xl border border-slate-700/80 text-xs">
               <div>
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">Login Password</span>
-                <div className="flex items-center gap-2 font-mono font-bold text-slate-200 mt-0.5">
-                  <span>
-                    {visiblePasswords[activeSelectedDriver.id]
-                      ? activeSelectedDriver.password || '(None set)'
-                      : activeSelectedDriver.password
-                      ? '••••••••'
-                      : '(None set)'}
-                  </span>
-                  {activeSelectedDriver.password && (
-                    <button
-                      type="button"
-                      onClick={() => togglePasswordVisibility(activeSelectedDriver.id)}
-                      className="text-slate-400 hover:text-white p-0.5 rounded transition-colors"
-                      title={visiblePasswords[activeSelectedDriver.id] ? 'Hide' : 'Reveal'}
-                    >
-                      {visiblePasswords[activeSelectedDriver.id] ? (
-                        <EyeOff className="w-3.5 h-3.5 text-blue-400" />
-                      ) : (
-                        <Eye className="w-3.5 h-3.5 text-blue-400" />
-                      )}
-                    </button>
-                  )}
-                </div>
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">Account Security</span>
+                <button
+                  type="button"
+                  onClick={() => setResetPasswordDriver(activeSelectedDriver)}
+                  className="inline-flex items-center gap-1.5 mt-1 px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-200 border border-blue-500/40 font-semibold transition-colors"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Reset Password</span>
+                </button>
               </div>
 
               <div className="h-6 w-px bg-slate-700"></div>
@@ -1165,7 +1160,7 @@ export default function AdminReportsPage() {
               ₹{avgCostPerKm.toFixed(2)} <span className="text-xs sm:text-sm font-semibold text-slate-500">/KM</span>
             </div>
             <div className="text-[10px] sm:text-[11px] text-amber-700 mt-0.5 sm:mt-1 truncate">
-              Fuel ÷ Total distance
+              {odometerTotalKm > 0 ? 'Fuel ÷ Odometer KM' : 'Fuel ÷ Total distance'}
             </div>
           </div>
 
@@ -1188,7 +1183,9 @@ export default function AdminReportsPage() {
             >
               {formatCurrencyINR(netProfit)}
             </div>
-            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 sm:mt-1 truncate">Earnings - Fuel</div>
+            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 sm:mt-1 truncate">
+              Earnings - Fuel - Uber Rent
+            </div>
           </div>
         </div>
       )}
@@ -2606,11 +2603,11 @@ export default function AdminReportsPage() {
                   <tr>
                     <th className="py-3 px-4">Driver Name</th>
                     <th className="py-3 px-4">Username</th>
-                    <th className="py-3 px-4">Password</th>
                     <th className="py-3 px-4">Phone</th>
                     <th className="py-3 px-4">Assigned Vehicle</th>
                     <th className="py-3 px-4 text-center">Status</th>
                     <th className="py-3 px-4 text-right">Created Date</th>
+                    <th className="py-3 px-4 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -2626,31 +2623,6 @@ export default function AdminReportsPage() {
                         </td>
                         <td className="py-3.5 px-4 font-mono text-xs font-semibold text-blue-700">
                           @{d.username || 'driver'}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-bold text-slate-800">
-                              {visiblePasswords[d.id]
-                                ? d.password || '(None set)'
-                                : d.password
-                                ? '••••••••'
-                                : '(None set)'}
-                            </span>
-                            {d.password && (
-                              <button
-                                type="button"
-                                onClick={() => togglePasswordVisibility(d.id)}
-                                className="text-slate-400 hover:text-slate-700 p-0.5 rounded transition-colors"
-                                title={visiblePasswords[d.id] ? 'Hide Password' : 'Show Password'}
-                              >
-                                {visiblePasswords[d.id] ? (
-                                  <EyeOff className="w-3.5 h-3.5 text-blue-600" />
-                                ) : (
-                                  <Eye className="w-3.5 h-3.5 text-blue-600" />
-                                )}
-                              </button>
-                            )}
-                          </div>
                         </td>
                         <td className="py-3.5 px-4 font-mono text-xs text-slate-600">
                           {d.phone || 'N/A'}
@@ -2669,6 +2641,16 @@ export default function AdminReportsPage() {
                         </td>
                         <td className="py-3.5 px-4 text-right text-xs text-slate-500 font-mono">
                           {formatDateIST(d.created_at)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setResetPasswordDriver(d)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold text-xs transition-colors"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>Reset Password</span>
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -2803,6 +2785,14 @@ export default function AdminReportsPage() {
           setEditingServiceLog(null);
         }}
         onSaved={refreshReportData}
+      />
+
+      {/* RESET DRIVER PASSWORD MODAL */}
+      <ResetPasswordModal
+        isOpen={Boolean(resetPasswordDriver)}
+        onClose={() => setResetPasswordDriver(null)}
+        driver={resetPasswordDriver}
+        onSuccess={refreshReportData}
       />
     </div>
   );

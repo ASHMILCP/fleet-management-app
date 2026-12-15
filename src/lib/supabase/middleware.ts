@@ -7,38 +7,21 @@ export async function updateSession(request: NextRequest) {
   });
 
   const pathname = request.nextUrl.pathname;
+  const isAdminPath = pathname.startsWith('/admin');
+  const isAdminApiPath = pathname.startsWith('/api/admin');
+  const isDriverPath = pathname.startsWith('/driver');
+  const isProtectedPath = isAdminPath || isAdminApiPath || isDriverPath;
 
-  // Check for local demo session cookie first (for interactive preview mode)
-  const demoRole = request.cookies.get('fleet_demo_role')?.value;
-  if (demoRole && demoRole.trim() !== '') {
-    if (pathname.startsWith('/admin') && demoRole !== 'ADMIN') {
-      const url = request.nextUrl.clone();
-      url.pathname = '/driver';
-      return NextResponse.redirect(url);
-    }
-    if (pathname.startsWith('/driver') && demoRole !== 'DRIVER' && demoRole !== 'ADMIN') {
-      const url = request.nextUrl.clone();
-      url.pathname = '/login';
-      return NextResponse.redirect(url);
-    }
-    if (pathname === '/login') {
-      // Already logged in
-      const url = request.nextUrl.clone();
-      url.pathname = demoRole === 'ADMIN' ? '/admin' : '/driver';
-      return NextResponse.redirect(url);
-    }
-    return supabaseResponse;
-  }
-
-  // Supabase SSR client
   const DEFAULT_SUPABASE_URL = 'https://fxtjhnpdiheosuvfargg.supabase.co';
   const DEFAULT_SUPABASE_KEY = 'sb_publishable_S-fybHl9ZAnFlzy78y-LCg_vspiZP4K';
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || DEFAULT_SUPABASE_URL;
   const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || DEFAULT_SUPABASE_KEY;
 
-  // If credentials are placeholder/sample, redirect protected routes to /login
   if (!supabaseUrl || supabaseUrl.includes('sample-fleet-app') || supabaseUrl.includes('your-project-id')) {
-    if (pathname.startsWith('/admin') || pathname.startsWith('/driver')) {
+    if (isAdminApiPath) {
+      return NextResponse.json({ error: 'Supabase not configured' }, { status: 401 });
+    }
+    if (isProtectedPath || pathname === '/') {
       const url = request.nextUrl.clone();
       url.pathname = '/login';
       return NextResponse.redirect(url);
@@ -67,28 +50,67 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  // Protected routes check
   if (!user) {
-    if (pathname.startsWith('/admin') || pathname.startsWith('/driver')) {
+    if (isAdminApiPath) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+    if (isProtectedPath || pathname === '/') {
       const url = request.nextUrl.clone();
       url.pathname = '/login';
-      return NextResponse.redirect(url);
+      const redirectRes = NextResponse.redirect(url);
+      if (request.cookies.has('fleet_demo_role')) {
+        redirectRes.cookies.delete('fleet_demo_role');
+      }
+      return redirectRes;
     }
-  } else {
-    // User is logged in, verify role from profiles table or metadata
-    const userRole = user.user_metadata?.role || 'DRIVER';
+    return supabaseResponse;
+  }
 
-    if (pathname.startsWith('/admin') && userRole !== 'ADMIN') {
-      const url = request.nextUrl.clone();
-      url.pathname = '/driver';
-      return NextResponse.redirect(url);
-    }
+  // Authoritative role & active check from public.profiles
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('role, status')
+    .eq('id', user.id)
+    .maybeSingle();
 
-    if (pathname === '/login') {
+  const isInactive = profile?.status && profile.status !== 'ACTIVE';
+  if (isInactive) {
+    if (isAdminApiPath) {
+      return NextResponse.json({ error: 'Account deactivated' }, { status: 403 });
+    }
+    if (isProtectedPath || pathname === '/') {
       const url = request.nextUrl.clone();
-      url.pathname = userRole === 'ADMIN' ? '/admin' : '/driver';
+      url.pathname = '/login';
+      url.searchParams.set('error', 'inactive');
       return NextResponse.redirect(url);
     }
+    return supabaseResponse;
+  }
+
+  const userRole =
+    profile?.role ||
+    (user.app_metadata?.role as string | undefined) ||
+    (user.user_metadata?.role as string | undefined) ||
+    'DRIVER';
+
+  if (isAdminApiPath && userRole !== 'ADMIN') {
+    return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+  }
+
+  if (isAdminPath && userRole !== 'ADMIN') {
+    const url = request.nextUrl.clone();
+    url.pathname = '/driver';
+    return NextResponse.redirect(url);
+  }
+
+  if (pathname === '/login' || pathname === '/') {
+    const url = request.nextUrl.clone();
+    url.pathname = userRole === 'ADMIN' ? '/admin' : '/driver';
+    return NextResponse.redirect(url);
+  }
+
+  if (request.cookies.has('fleet_demo_role')) {
+    supabaseResponse.cookies.delete('fleet_demo_role');
   }
 
   return supabaseResponse;

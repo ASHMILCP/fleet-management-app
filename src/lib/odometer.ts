@@ -137,3 +137,4 @@ export function recalculateOdometerChain(vehicleLogs: VehicleOdometerLog[]): {
     latestClosingOdometer,
   };
 }
+

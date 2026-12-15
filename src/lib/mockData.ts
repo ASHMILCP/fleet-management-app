@@ -9,7 +9,6 @@ export const INITIAL_ADMIN: Profile = {
   role: 'ADMIN',
   full_name: 'Fleet Administrator',
   username: 'admin',
-  password: 'admin123',
   phone: '+91 98999 99999',
   is_active: true,
   created_at: '2026-01-01T00:00:00+05:30',

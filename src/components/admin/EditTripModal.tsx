@@ -192,7 +192,13 @@ export const EditTripModal: React.FC<EditTripModalProps> = ({
         item.id.startsWith('uber-') ||
         (item.notes && item.notes.includes('[UBER_EARNINGS:'))
       ) {
-        let amount = String(item.earnings || item.total_km || '');
+        let amount = String(
+          item.uber_rent_amount ||
+            item.earnings ||
+            (item.net_profit !== undefined && item.net_profit < 0 ? Math.abs(item.net_profit) : 0) ||
+            item.total_km ||
+            ''
+        );
         let rides = '';
         let cleanNotes = item.notes || '';
         let category: 'UBER_EARNINGS' | 'UBER_RENT' =

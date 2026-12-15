@@ -10,8 +10,12 @@ export function exportToExcel(items: DetailedReportItem[], filename: string = 'f
 
   const dataRows = items.map((item) => {
     const rate = item.billing_rate_per_km || 0;
-    const earnings = item.earnings || 0;
-    const net = item.net_profit ?? (earnings - item.fuel_amount);
+    const isRent = item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT';
+    const earnings = isRent ? 0 : (item.earnings || 0);
+    const rentAmt =
+      item.uber_rent_amount ??
+      (isRent ? (item.net_profit !== undefined && item.net_profit < 0 ? Math.abs(item.net_profit) : item.earnings || 0) : 0);
+    const net = item.net_profit ?? (earnings - item.fuel_amount - rentAmt);
     const kmCost = item.total_km > 0 && item.fuel_amount > 0 ? (item.fuel_amount / item.total_km).toFixed(2) : '0.00';
     return {
       'Trip Date': item.trip_date,
@@ -26,17 +30,33 @@ export function exportToExcel(items: DetailedReportItem[], filename: string = 'f
       'Rate/KM (₹)': rate,
       'Gross Earnings (₹)': earnings,
       'Fuel Amount (₹)': item.fuel_amount,
+      'Uber Rent (₹)': rentAmt,
       'Fuel Cost/KM (₹)': kmCost,
-      'Net Profit (₹)': net,
+      'Net Margin (Earnings - Fuel - Uber Rent) (₹)': net,
       'Notes': item.notes || '',
     };
   });
 
   // Add Summary Row
   const totalKm = items.reduce((sum, item) => sum + item.total_km, 0);
-  const totalEarnings = items.reduce((sum, item) => sum + (item.earnings || 0), 0);
+  const totalEarnings = items.reduce(
+    (sum, item) =>
+      sum + (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT' ? 0 : (item.earnings || 0)),
+    0
+  );
   const totalFuel = items.reduce((sum, item) => sum + item.fuel_amount, 0);
-  const totalNet = totalEarnings - totalFuel;
+  const totalUberRent = items.reduce(
+    (sum, item) =>
+      sum +
+      (item.uber_rent_amount ??
+        (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT'
+          ? item.net_profit !== undefined && item.net_profit < 0
+            ? Math.abs(item.net_profit)
+            : item.earnings || 0
+          : 0)),
+    0
+  );
+  const totalNet = totalEarnings - totalFuel - totalUberRent;
   const costPerKm = totalKm > 0 ? (totalFuel / totalKm).toFixed(2) : '0.00';
 
   dataRows.push({
@@ -52,8 +72,9 @@ export function exportToExcel(items: DetailedReportItem[], filename: string = 'f
     'Rate/KM (₹)': '' as any,
     'Gross Earnings (₹)': totalEarnings as any,
     'Fuel Amount (₹)': totalFuel as any,
+    'Uber Rent (₹)': totalUberRent as any,
     'Fuel Cost/KM (₹)': costPerKm as any,
-    'Net Profit (₹)': totalNet as any,
+    'Net Margin (Earnings - Fuel - Uber Rent) (₹)': totalNet as any,
     'Notes': `Fleet Avg Cost: ₹${costPerKm}/KM`,
   });
 

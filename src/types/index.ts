@@ -18,7 +18,6 @@ export interface Profile {
   role: UserRole;
   full_name: string;
   username?: string;
-  password?: string;
   phone?: string;
   license_number?: string;
   assigned_vehicle_id?: string;
@@ -298,6 +297,7 @@ export interface DetailedReportItem {
   total_km: number;
   billing_rate_per_km: number;
   earnings: number;
+  uber_rent_amount?: number;
   fuel_amount: number;
   fuel_cost_per_km?: number; // fuel_amount / total_km
   net_profit?: number;

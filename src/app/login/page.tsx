@@ -3,10 +3,10 @@
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient, isLiveSupabaseConfigured } from '@/lib/supabase/client';
+import { resolveAuthEmail, extractUsernameFromEmail } from '@/lib/auth';
 import { FleetStore } from '@/lib/store';
 import { Profile } from '@/types';
-import { INITIAL_ADMIN } from '@/lib/mockData';
-import { Truck, Key, UserCheck, ShieldCheck, Lock, Smartphone, Download } from 'lucide-react';
+import { Truck, Key, Lock, Smartphone, Download } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { usePwa } from '@/components/pwa/PwaContext';
 
@@ -33,11 +33,20 @@ export default function LoginPage() {
       return;
     }
 
+    if (!isLiveSupabase) {
+      setErrorMsg('Authentication service is not configured.');
+      setIsLoading(false);
+      return;
+    }
+
     const getDeviceInfo = () => {
       if (typeof navigator === 'undefined') return 'Web Browser';
       const ua = navigator.userAgent;
       const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
-      const isPwa = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+      const isPwa =
+        typeof window !== 'undefined' &&
+        window.matchMedia &&
+        window.matchMedia('(display-mode: standalone)').matches;
       let os = 'Device';
       if (/iPhone|iPad|iPod/i.test(ua)) os = 'Apple iOS';
       else if (/Android/i.test(ua)) os = 'Android';
@@ -48,98 +57,100 @@ export default function LoginPage() {
       return `${os} ${isMobile ? 'Mobile' : ''} ${isPwa ? '• Installed PWA' : '• Browser'}`.trim();
     };
 
-    // 1. Instant check for Admin account
-    const admin = FleetStore.getAdminProfile();
-    const adminUserMatch =
-      admin.username?.toLowerCase() === inputUser.toLowerCase() ||
-      (inputUser.toLowerCase() === 'admin' && admin.username?.toLowerCase() === 'admin');
-    const adminPassMatch = admin.password === inputPass;
-    if (adminUserMatch && adminPassMatch) {
-      FleetStore.setCurrentUser(admin);
-      FleetStore.recordLoginAuditAsync(admin, { device: getDeviceInfo() });
-      router.push('/admin');
-      setIsLoading(false);
-      return;
-    }
-
-    // 2. Direct Supabase Cloud Database check (fastest, works on mobile & desktop for all created drivers)
-    const dbUser = await FleetStore.authenticateUserAsync(inputUser, inputPass);
-    if (dbUser) {
-      FleetStore.setCurrentUser(dbUser);
-      FleetStore.recordLoginAuditAsync(dbUser, { device: getDeviceInfo() });
-      router.push(dbUser.role === 'ADMIN' ? '/admin' : '/driver');
-      setIsLoading(false);
-      return;
-    }
-
-    // 3. Supabase Auth fallback (for accounts registered in Supabase Auth console)
-    if (isLiveSupabase) {
-      try {
-        const supabase = createClient();
-        const candidateEmails = inputUser.includes('@')
-          ? [inputUser]
-          : [
-              `${inputUser}@fleetpro.in`,
-              `${inputUser}@fleetapp.com`,
-              `${inputUser.toLowerCase()}@fleetapp.com`,
-            ];
-
-        for (const email of candidateEmails) {
-          const { data, error } = await supabase.auth.signInWithPassword({
+    try {
+      const supabase = createClient();
+      const email = resolveAuthEmail(inputUser);
+      const { data, error: signInErr } = email
+        ? await supabase.auth.signInWithPassword({
             email,
             password: inputPass,
-          });
+          })
+        : { data: { user: null }, error: new Error('Invalid username or email') };
 
-          if (!error && data.user) {
-            const { data: profile } = await supabase
-              .from('profiles')
-              .select('*')
-              .eq('id', data.user.id)
-              .maybeSingle();
+      const signedInUser = !signInErr ? data?.user : null;
 
-            // If the profile does not exist in profiles table, or is inactive, the admin removed them!
-            if (!profile || (profile.status && profile.status !== 'ACTIVE')) {
-              await supabase.auth.signOut();
-              setErrorMsg('This driver account has been removed by the admin.');
-              setIsLoading(false);
-              return;
-            }
-
-            if (profile.role === 'DRIVER') {
-              const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', profile.id).maybeSingle();
-              if (!drvCheck) {
-                await supabase.from('drivers').upsert({
-                  id: profile.id,
-                  user_id: profile.id,
-                  driver_id_code: 'DRV-' + profile.id.slice(0, 6).toUpperCase(),
-                  status: 'ACTIVE',
-                });
-              }
-            }
-
-            const userProfile: Profile = {
-              id: profile.id,
-              role: (profile.role as 'ADMIN' | 'DRIVER') || 'DRIVER',
-              full_name: profile.name || profile.full_name || inputUser,
-              phone: profile.phone,
-              is_active: true,
-              created_at: profile.created_at || new Date().toISOString(),
-            };
-
-            FleetStore.setCurrentUser(userProfile);
-            FleetStore.recordLoginAuditAsync(userProfile, { device: getDeviceInfo() });
-            router.push(userProfile.role === 'ADMIN' ? '/admin' : '/driver');
-            setIsLoading(false);
-            return;
-          }
-        }
-      } catch (err) {
-        console.error('Supabase auth fallback error:', err);
+      if (!signedInUser) {
+        setErrorMsg('Invalid Username/Email or Password.');
+        setIsLoading(false);
+        return;
       }
-    }
 
-    setErrorMsg('Invalid Username or Password. Please check your credentials.');
-    setIsLoading(false);
+      const { data: profile, error: profileErr } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', signedInUser.id)
+        .maybeSingle();
+
+      if (profileErr || !profile) {
+        await supabase.auth.signOut();
+        setErrorMsg('Account profile not found. Please contact the fleet administrator.');
+        setIsLoading(false);
+        return;
+      }
+
+      if (profile.status && profile.status !== 'ACTIVE') {
+        await supabase.auth.signOut();
+        setErrorMsg('This account has been deactivated by the administrator.');
+        setIsLoading(false);
+        return;
+      }
+
+      const role: 'ADMIN' | 'DRIVER' = profile.role === 'ADMIN' ? 'ADMIN' : 'DRIVER';
+      let assignedVehicleId: string | undefined = profile.assigned_vehicle_id || undefined;
+
+      if (role === 'DRIVER') {
+        const { data: drvRow } = await supabase
+          .from('drivers')
+          .select('id, vehicle_id, driver_id_code')
+          .or(`id.eq.${profile.id},user_id.eq.${profile.id}`)
+          .maybeSingle();
+
+        if (drvRow?.vehicle_id) {
+          assignedVehicleId = drvRow.vehicle_id;
+        } else if (!drvRow) {
+          await supabase
+            .from('drivers')
+            .upsert({
+              id: profile.id,
+              user_id: profile.id,
+              driver_id_code: 'DRV-' + profile.id.slice(0, 6).toUpperCase(),
+              vehicle_id: assignedVehicleId || null,
+              status: 'ACTIVE',
+            })
+            .then(() => null, () => null);
+        }
+      }
+
+      const resolvedUsername =
+        profile.username ||
+        signedInUser.user_metadata?.username ||
+        extractUsernameFromEmail(signedInUser.email) ||
+        inputUser.toLowerCase();
+
+      const userProfile: Profile = {
+        id: profile.id,
+        role,
+        full_name: profile.name || profile.full_name || resolvedUsername,
+        username: resolvedUsername,
+        phone: profile.phone || undefined,
+        license_number: profile.license_number || undefined,
+        assigned_vehicle_id: assignedVehicleId,
+        is_active: true,
+        created_at: profile.created_at || new Date().toISOString(),
+      };
+
+      FleetStore.setCurrentUser(userProfile);
+      FleetStore.recordLoginAuditAsync(userProfile, { device: getDeviceInfo() });
+
+      const targetPath = role === 'ADMIN' ? '/admin' : '/driver';
+      router.replace(targetPath);
+      router.refresh();
+    } catch (err) {
+      console.error('Supabase auth error:', err);
+      setErrorMsg('Unable to sign in right now. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
@@ -188,7 +199,7 @@ export default function LoginPage() {
                 type="text"
                 value={usernameOrEmail}
                 onChange={(e) => setUsernameOrEmail(e.target.value)}
-                placeholder="e.g. ramesh or admin"
+                placeholder="Username or email"
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}

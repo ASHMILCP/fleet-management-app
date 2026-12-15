@@ -13,7 +13,7 @@ export default function AdminLayout({
         {children}
       </main>
       <footer className="py-4 border-t border-slate-200 bg-white text-center text-xs text-slate-500">
-        FleetPro Administration Portal &bull; Timezone: Asia/Kolkata (IST) &bull; Supabase Backend Ready
+        FleetPro Administration Portal &bull; Timezone: Asia/Kolkata (IST)
       </footer>
     </div>
   );

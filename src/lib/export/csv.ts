@@ -20,15 +20,20 @@ export function exportToCSV(items: DetailedReportItem[], filename: string = 'fle
     'Rate/KM (₹)',
     'Gross Earnings (₹)',
     'Fuel Amount (₹)',
+    'Uber Rent (₹)',
     'KM Cost (₹/km)',
-    'Net Profit (₹)',
+    'Net Margin (Earnings - Fuel - Uber Rent) (₹)',
     'Notes',
   ];
 
   const rows = items.map((item) => {
     const rate = item.billing_rate_per_km || 0;
-    const earnings = item.earnings || 0;
-    const net = item.net_profit ?? (earnings - item.fuel_amount);
+    const isRent = item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT';
+    const earnings = isRent ? 0 : (item.earnings || 0);
+    const rentAmt =
+      item.uber_rent_amount ??
+      (isRent ? (item.net_profit !== undefined && item.net_profit < 0 ? Math.abs(item.net_profit) : item.earnings || 0) : 0);
+    const net = item.net_profit ?? (earnings - item.fuel_amount - rentAmt);
     const kmCost = item.total_km > 0 && item.fuel_amount > 0 ? (item.fuel_amount / item.total_km).toFixed(2) : '0.00';
     return [
       item.trip_date,
@@ -43,6 +48,7 @@ export function exportToCSV(items: DetailedReportItem[], filename: string = 'fle
       rate,
       earnings.toFixed(2),
       item.fuel_amount.toFixed(2),
+      rentAmt.toFixed(2),
       kmCost,
       net.toFixed(2),
       `"${(item.notes || '').replace(/"/g, '""')}"`,
@@ -51,9 +57,24 @@ export function exportToCSV(items: DetailedReportItem[], filename: string = 'fle
 
   // Calculate totals
   const totalKm = items.reduce((sum, item) => sum + item.total_km, 0);
-  const totalEarnings = items.reduce((sum, item) => sum + (item.earnings || 0), 0);
+  const totalEarnings = items.reduce(
+    (sum, item) =>
+      sum + (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT' ? 0 : (item.earnings || 0)),
+    0
+  );
   const totalFuel = items.reduce((sum, item) => sum + item.fuel_amount, 0);
-  const totalNet = totalEarnings - totalFuel;
+  const totalUberRent = items.reduce(
+    (sum, item) =>
+      sum +
+      (item.uber_rent_amount ??
+        (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT'
+          ? item.net_profit !== undefined && item.net_profit < 0
+            ? Math.abs(item.net_profit)
+            : item.earnings || 0
+          : 0)),
+    0
+  );
+  const totalNet = totalEarnings - totalFuel - totalUberRent;
   const avgCostPerKm = totalKm > 0 ? (totalFuel / totalKm).toFixed(2) : '0.00';
 
   const totalRow = [
@@ -69,6 +90,7 @@ export function exportToCSV(items: DetailedReportItem[], filename: string = 'fle
     '',
     totalEarnings.toFixed(2),
     totalFuel.toFixed(2),
+    totalUberRent.toFixed(2),
     avgCostPerKm,
     totalNet.toFixed(2),
     '',
