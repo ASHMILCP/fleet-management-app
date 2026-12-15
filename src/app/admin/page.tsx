@@ -73,28 +73,76 @@ export default function AdminDashboard() {
   const [serviceVehicleId, setServiceVehicleId] = useState<string | undefined>(undefined);
 
   // Filter states for Trip Entry Logs
-  const [tripDateFilter, setTripDateFilter] = useState<'TODAY' | 'YESTERDAY' | 'WEEK' | 'ALL' | 'CUSTOM'>('TODAY');
+  const [tripDateFilter, setTripDateFilter] = useState<'TODAY' | 'YESTERDAY' | 'WEEK' | 'ALL' | 'CUSTOM'>('WEEK');
   const [customTripDate, setCustomTripDate] = useState<string>(getTodayDateIST());
   const [tripSearch, setTripSearch] = useState<string>('');
   const [selectedDriverFilter, setSelectedDriverFilter] = useState<string>('ALL');
   const [lastSyncedTime, setLastSyncedTime] = useState<string>('');
+  const [monthSummary, setMonthSummary] = useState<{
+    km: number;
+    revenue: number;
+    fuel: number;
+    rent: number;
+    net: number;
+  }>({ km: 0, revenue: 0, fuel: 0, rent: 0, net: 0 });
 
   const loadDashboardData = async () => {
     setIsRefreshing(true);
     try {
       await FleetStore.syncWithSupabase();
-      const [data, allSessions, tripsList] = await Promise.all([
+      const today = getTodayDateIST();
+      const monthStart = `${today.slice(0, 7)}-01`;
+      const [data, allSessions, tripsList, monthReportItems, allOdoLogs, allFuelLogs] = await Promise.all([
         FleetStore.fetchAdminMetricsAsync(),
         FleetStore.fetchDutySessionsAsync(),
         FleetStore.fetchTripsAsync(),
+        FleetStore.fetchDetailedReportsAsync({
+          startDate: monthStart,
+          endDate: today,
+          driverId: 'ALL',
+          companyId: 'ALL',
+          dutyType: 'ALL',
+        }),
+        FleetStore.fetchOdometerLogsAsync(),
+        FleetStore.fetchFuelLogsAsync(),
       ]);
       setMetrics(data);
       setActiveSessions(allSessions.filter((s) => s.status === 'ACTIVE' || !s.end_time));
 
       setAllTrips(tripsList);
-      const today = getTodayDateIST();
       const tripsToday = tripsList.filter((t) => t.trip_date === today);
       setTodayTrips(tripsToday);
+
+      const monthOdoKm = allOdoLogs
+        .filter((o) => o.log_date >= monthStart && o.log_date <= today)
+        .reduce((sum, o) => sum + Number(o.daily_km || 0), 0);
+      const reportKm = monthReportItems.reduce((sum, i) => sum + Number(i.total_km || 0), 0);
+      const monthKm = parseFloat((monthOdoKm > 0 ? monthOdoKm : reportKm).toFixed(1));
+      const monthRevenue = parseFloat(
+        monthReportItems.reduce((sum, i) => sum + Number(i.earnings || 0), 0).toFixed(2)
+      );
+      const monthFuel = parseFloat(
+        allFuelLogs
+          .filter((f) => f.log_date >= monthStart && f.log_date <= today)
+          .reduce((sum, f) => sum + Number(f.amount || 0), 0)
+          .toFixed(2)
+      );
+      const monthRent = parseFloat(
+        monthReportItems
+          .filter((i) => i.company_name === 'Uber Rent' || i.uber_category === 'UBER_RENT')
+          .reduce(
+            (sum, i) =>
+              sum +
+              Number(
+                i.uber_rent_amount ??
+                  (i.net_profit !== undefined && i.net_profit < 0 ? Math.abs(i.net_profit) : 0)
+              ),
+            0
+          )
+          .toFixed(2)
+      );
+      const monthNet = parseFloat((monthRevenue - monthFuel - monthRent).toFixed(2));
+      setMonthSummary({ km: monthKm, revenue: monthRevenue, fuel: monthFuel, rent: monthRent, net: monthNet });
 
       setDrivers(FleetStore.getDrivers());
       setVehicles(FleetStore.getVehicles());
@@ -496,10 +544,63 @@ export default function AdminDashboard() {
         <StatCard
           title="Today's Fleet Revenue"
           value={formatCurrencyINR(metrics.todayTotalEarnings || 0)}
-          subtitle={`Navy: ${formatCurrencyINR(metrics.todayNavyRevenue || 0)} | Uber: ${formatCurrencyINR((metrics.todayUberEarnings || 0) + (metrics.todayUberRent || 0))}`}
+          subtitle={`Navy: ${formatCurrencyINR(metrics.todayNavyRevenue || 0)} | Uber: ${formatCurrencyINR(metrics.todayUberEarnings || 0)}`}
           icon={<Car className="w-5 h-5 text-emerald-500" />}
           variant="emerald"
         />
+      </div>
+
+      {/* THIS MONTH SUMMARY ROW */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-3.5 sm:p-4">
+        <div className="flex items-center justify-between mb-2.5">
+          <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+            <CalendarDays className="w-3.5 h-3.5 text-blue-600" />
+            <span>This Month Summary</span>
+          </span>
+          <Link href="/admin/reports" className="text-[11px] font-semibold text-blue-600 hover:underline">
+            View Detailed Ledger &rarr;
+          </Link>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/60">
+            <div className="text-[10px] font-bold uppercase text-slate-500">Month KM</div>
+            <div className="text-base sm:text-lg font-black font-mono text-slate-900 mt-0.5">
+              {monthSummary.km.toFixed(1)} km
+            </div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+            <div className="text-[10px] font-bold uppercase text-emerald-700">Month Revenue</div>
+            <div className="text-base sm:text-lg font-black font-mono text-emerald-900 mt-0.5">
+              {formatCurrencyINR(monthSummary.revenue)}
+            </div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/70">
+            <div className="text-[10px] font-bold uppercase text-amber-700">Month Fuel</div>
+            <div className="text-base sm:text-lg font-black font-mono text-amber-900 mt-0.5">
+              {formatCurrencyINR(monthSummary.fuel)}
+            </div>
+          </div>
+          <div
+            className={`p-2.5 rounded-xl border ${
+              monthSummary.net >= 0 ? 'bg-indigo-50/70 border-indigo-200/70' : 'bg-rose-50/70 border-rose-200/70'
+            }`}
+          >
+            <div
+              className={`text-[10px] font-bold uppercase ${
+                monthSummary.net >= 0 ? 'text-indigo-700' : 'text-rose-700'
+              }`}
+            >
+              Month Net
+            </div>
+            <div
+              className={`text-base sm:text-lg font-black font-mono mt-0.5 ${
+                monthSummary.net >= 0 ? 'text-indigo-900' : 'text-rose-800'
+              }`}
+            >
+              {formatCurrencyINR(monthSummary.net)}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* 3. LIVE ON-DUTY SHIFTS & FLEET HEALTH */}
@@ -645,7 +746,7 @@ export default function AdminDashboard() {
                   <div>
                     <div className="text-sm font-bold text-slate-800">Drivers</div>
                     <div className="text-xs text-slate-500">
-                      {metrics.totalDrivers} drivers registered
+                      {metrics.totalDrivers} {metrics.totalDrivers === 1 ? 'driver' : 'drivers'} registered
                     </div>
                   </div>
                 </div>
@@ -663,7 +764,7 @@ export default function AdminDashboard() {
                   <div>
                     <div className="text-sm font-bold text-slate-800">Vehicles</div>
                     <div className="text-xs text-slate-500">
-                      {vehicles.length} fleet vehicles
+                      {vehicles.length} fleet {vehicles.length === 1 ? 'vehicle' : 'vehicles'}
                     </div>
                   </div>
                 </div>

@@ -30,6 +30,7 @@ import {
   AlertCircle,
   CheckCircle2,
   RefreshCw,
+  Loader2,
 } from 'lucide-react';
 
 interface NavyDutyCalendarProps {
@@ -79,7 +80,8 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
   const [selectedDriverFilter, setSelectedDriverFilter] = useState<string>(
     driverId || 'ALL'
   );
-  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(false);
 
   // Day modal state
   const [activeDate, setActiveDate] = useState<string | null>(null);
@@ -117,6 +119,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     } catch (err) {
       console.error('Error loading Navy calendar data:', err);
     } finally {
+      setHasLoadedOnce(true);
       setIsLoading(false);
     }
   }, [driverId]);
@@ -414,9 +417,12 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                 <select
                   value={selectedDriverFilter}
                   onChange={(e) => setSelectedDriverFilter(e.target.value)}
-                  className="px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  disabled={!hasLoadedOnce && isLoading}
+                  className="px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none disabled:opacity-70"
                 >
-                  <option value="ALL">All Drivers ({drivers.length})</option>
+                  <option value="ALL">
+                    {!hasLoadedOnce && isLoading ? 'Loading drivers...' : `All Drivers (${drivers.length})`}
+                  </option>
                   {drivers.map((d) => (
                     <option key={d.id} value={d.id}>
                       {d.full_name} {d.username ? `(@${d.username})` : ''}
@@ -427,6 +433,24 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
             )}
           </div>
 
+          {/* INITIAL LOADING SKELETON / SPINNER OR CALENDAR CONTENT */}
+          {!hasLoadedOnce && isLoading ? (
+            <div className="space-y-4 py-2">
+              <div className={`grid grid-cols-2 ${isAdmin ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-3`}>
+                {Array.from({ length: isAdmin ? 4 : 3 }).map((_, idx) => (
+                  <div key={idx} className="p-3.5 rounded-2xl bg-slate-100 border border-slate-200 animate-pulse space-y-2">
+                    <div className="h-3 w-24 bg-slate-200 rounded"></div>
+                    <div className="h-6 w-20 bg-slate-200 rounded"></div>
+                  </div>
+                ))}
+              </div>
+              <div className="border border-slate-200 rounded-2xl bg-slate-50/70 py-16 flex flex-col items-center justify-center gap-3 text-slate-500">
+                <Loader2 className="w-7 h-7 text-blue-600 animate-spin" />
+                <span className="text-xs sm:text-sm font-semibold">Loading Navy duty calendar &amp; driver records...</span>
+              </div>
+            </div>
+          ) : (
+            <>
           {/* MONTH KPI SUMMARY STRIP */}
           <div className={`grid grid-cols-2 ${isAdmin ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-3`}>
             <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200">
@@ -593,6 +617,8 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
               })}
             </div>
           </div>
+            </>
+          )}
         </div>
       </Card>
 

@@ -6,9 +6,8 @@ import { createClient, isLiveSupabaseConfigured } from '@/lib/supabase/client';
 import { resolveAuthEmail, extractUsernameFromEmail } from '@/lib/auth';
 import { FleetStore } from '@/lib/store';
 import { Profile } from '@/types';
-import { Truck, Key, Lock, Smartphone, Download } from 'lucide-react';
+import { Truck, Key, Lock } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { usePwa } from '@/components/pwa/PwaContext';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -16,7 +15,6 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const { openInstallModal, isInstalled, isIos } = usePwa();
   const isLiveSupabase = isLiveSupabaseConfigured();
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -236,24 +234,6 @@ export default function LoginPage() {
               Sign In
             </Button>
           </form>
-
-          {/* INSTALL AS WEB APP OPTION */}
-          {!isInstalled && (
-            <div className="mt-6 pt-5 border-t border-slate-800 text-center">
-              <button
-                type="button"
-                onClick={openInstallModal}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/80 text-xs font-semibold transition-all shadow-xs hover:border-blue-500/50"
-              >
-                {isIos ? (
-                  <Smartphone className="w-3.5 h-3.5 text-blue-400" />
-                ) : (
-                  <Download className="w-3.5 h-3.5 text-blue-400" />
-                )}
-                <span>Add FleetPro to Mobile Home Screen</span>
-              </button>
-            </div>
-          )}
         </div>
       </div>
     </div>

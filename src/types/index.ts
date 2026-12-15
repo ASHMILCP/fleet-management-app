@@ -310,6 +310,7 @@ export interface DetailedReportItem {
   extra_hours_text?: string;
   base_revenue?: number;
   extra_revenue?: number;
+  child_items?: DetailedReportItem[];
 }
 
 export interface DutySessionReportItem {

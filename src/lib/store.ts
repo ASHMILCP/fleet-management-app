@@ -134,6 +134,143 @@ export function resolveEffectiveDailyKm(t: any): number {
   return Number(t.total_km || t.entered_km || t.one_side_km || 0);
 }
 
+/**
+ * Merges a driver's daily Uber rows (Uber Daily KM, Uber Earnings, Uber Rent,
+ * and fuel on that day) into ONE combined daily summary row per driver/vehicle/date.
+ */
+export function groupDailyUberReportItems(items: DetailedReportItem[]): DetailedReportItem[] {
+  const isUberItem = (item: DetailedReportItem) =>
+    item.duty_type === 'UBER' ||
+    item.company_name === 'Uber Platform' ||
+    item.company_name === 'Uber Rent' ||
+    item.company_name === 'Uber Daily KM' ||
+    item.company_name === 'Uber' ||
+    Boolean(item.uber_category);
+
+  const nonUber: DetailedReportItem[] = [];
+  const uberItems: DetailedReportItem[] = [];
+  for (const item of items) {
+    if (isUberItem(item)) {
+      uberItems.push(item);
+    } else {
+      nonUber.push(item);
+    }
+  }
+
+  // Track how many distinct vehicles each (driver, date) has in Uber items
+  const vehiclesByDriverDate = new Map<string, Set<string>>();
+  for (const u of uberItems) {
+    const ddKey = `${u.driver_id || u.driver_name}_${u.trip_date}`;
+    const vKey = u.vehicle_id || u.vehicle_reg || '';
+    if (!vehiclesByDriverDate.has(ddKey)) {
+      vehiclesByDriverDate.set(ddKey, new Set());
+    }
+    if (vKey) {
+      vehiclesByDriverDate.get(ddKey)!.add(vKey);
+    }
+  }
+
+  const groupedMap = new Map<string, DetailedReportItem[]>();
+  for (const u of uberItems) {
+    const ddKey = `${u.driver_id || u.driver_name}_${u.trip_date}`;
+    const distinctVehicles = vehiclesByDriverDate.get(ddKey);
+    const splitByVehicle = distinctVehicles && distinctVehicles.size > 1;
+    const vSuffix = splitByVehicle ? `_${u.vehicle_id || u.vehicle_reg || 'unassigned'}` : '';
+    const gKey = `${ddKey}${vSuffix}`;
+    const bucket = groupedMap.get(gKey) || [];
+    bucket.push(u);
+    groupedMap.set(gKey, bucket);
+  }
+
+  const mergedUber: DetailedReportItem[] = [];
+  for (const [gKey, bucket] of groupedMap.entries()) {
+    if (bucket.length === 1) {
+      mergedUber.push(bucket[0]);
+      continue;
+    }
+
+    const first = bucket[0];
+    const vehicleReg = bucket.find((b) => b.vehicle_reg)?.vehicle_reg;
+    const vehicleId = bucket.find((b) => b.vehicle_id)?.vehicle_id;
+    const totalKm = parseFloat(bucket.reduce((s, b) => s + Number(b.total_km || 0), 0).toFixed(2));
+    const earnings = parseFloat(
+      bucket
+        .reduce(
+          (s, b) =>
+            s + (b.company_name === 'Uber Rent' || b.uber_category === 'UBER_RENT' ? 0 : Number(b.earnings || 0)),
+          0
+        )
+        .toFixed(2)
+    );
+    const fuelAmount = parseFloat(bucket.reduce((s, b) => s + Number(b.fuel_amount || 0), 0).toFixed(2));
+    const rentAmount = parseFloat(
+      bucket
+        .reduce(
+          (s, b) =>
+            s +
+            Number(
+              b.uber_rent_amount ??
+                (b.company_name === 'Uber Rent' || b.uber_category === 'UBER_RENT'
+                  ? b.net_profit !== undefined && b.net_profit < 0
+                    ? Math.abs(b.net_profit)
+                    : b.earnings || 0
+                  : 0)
+            ),
+          0
+        )
+        .toFixed(2)
+    );
+    const netProfit = parseFloat((earnings - fuelAmount - rentAmount).toFixed(2));
+    const fuelCostPerKm = totalKm > 0 && fuelAmount > 0 ? parseFloat((fuelAmount / totalKm).toFixed(2)) : 0;
+
+    const noteParts = Array.from(
+      new Set(
+        bucket
+          .map((b) => (b.notes || '').trim())
+          .filter((n) => n && n !== 'Uber Platform Earnings' && n !== 'Uber Vehicle Rent')
+      )
+    );
+
+    const latestCreatedAt = bucket.reduce(
+      (latest, b) => (b.created_at > latest ? b.created_at : latest),
+      first.created_at
+    );
+
+    mergedUber.push({
+      id: `uber-day-${gKey}`,
+      driver_id: first.driver_id,
+      company_id: first.company_id,
+      vehicle_id: vehicleId,
+      trip_date: first.trip_date,
+      driver_name: first.driver_name,
+      driver_phone: first.driver_phone,
+      vehicle_reg: vehicleReg,
+      company_name: 'Uber',
+      duty_type: 'UBER',
+      trip_type: 'TWO_SIDE',
+      one_side_km: totalKm,
+      multiplier: 1,
+      total_km: totalKm,
+      billing_rate_per_km: 0,
+      earnings,
+      uber_rent_amount: rentAmount,
+      fuel_amount: fuelAmount,
+      fuel_cost_per_km: fuelCostPerKm,
+      net_profit: netProfit,
+      created_at: latestCreatedAt,
+      notes: noteParts.join(' | ') || undefined,
+      child_items: bucket,
+    });
+  }
+
+  return [...nonUber, ...mergedUber].sort((a, b) => {
+    if (a.trip_date !== b.trip_date) {
+      return b.trip_date > a.trip_date ? 1 : -1;
+    }
+    return b.created_at.localeCompare(a.created_at);
+  });
+}
+
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const SCHEMA_VERSION_KEY = 'fleet_schema_version_v2';

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { FleetStore } from '@/lib/store';
+import { FleetStore, groupDailyUberReportItems } from '@/lib/store';
 import {
   DetailedReportItem,
   DutySessionReportItem,
@@ -44,6 +44,7 @@ import { subscribeToDutyNotifications } from '@/lib/notifications';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { Modal } from '@/components/ui/Modal';
 import { AddUberEarningsDialog } from '@/components/driver/AddUberEarningsDialog';
 import { AddOdometerDialog } from '@/components/driver/AddOdometerDialog';
 import { AddServiceDialog, SERVICE_TYPE_LABELS } from '@/components/shared/AddServiceDialog';
@@ -105,6 +106,8 @@ export default function AdminReportsPage() {
 
   // Driver password reset modal state
   const [resetPasswordDriver, setResetPasswordDriver] = useState<Profile | null>(null);
+  const [showLegacyClients, setShowLegacyClients] = useState<boolean>(false);
+  const [groupEditChildren, setGroupEditChildren] = useState<DetailedReportItem[] | null>(null);
   const [isUberDialogOpen, setIsUberDialogOpen] = useState<boolean>(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [editingItem, setEditingItem] = useState<DetailedReportItem | null>(null);
@@ -160,7 +163,7 @@ export default function AdminReportsPage() {
 
       const currentVehicles = FleetStore.getVehicles();
       setVehicles(currentVehicles);
-      setReportItems(tripData);
+      setReportItems(groupDailyUberReportItems(tripData));
       setWorkingHoursItems(hoursData);
       setRawOdometerLogs(allOdoLogs);
       setRawFuelLogs(allFuelLogs);
@@ -194,6 +197,15 @@ export default function AdminReportsPage() {
   }, [filterCriteria]);
 
   const handleOpenEditEntry = (item: DetailedReportItem) => {
+    if (item.child_items && item.child_items.length > 0) {
+      if (item.child_items.length === 1) {
+        setEditingItem(item.child_items[0]);
+        setIsEditModalOpen(true);
+      } else {
+        setGroupEditChildren(item.child_items);
+      }
+      return;
+    }
     if (item.company_name.includes('Fuel') || item.id.startsWith('fuel-')) {
       alert('Fuel expenses can be deleted here or logged from the Driver dashboard.');
       return;
@@ -209,6 +221,27 @@ export default function AdminReportsPage() {
   };
 
   const handleDeleteEntry = async (item: DetailedReportItem) => {
+    if (item.child_items && item.child_items.length > 1) {
+      if (
+        !confirm(
+          `Delete all ${item.child_items.length} grouped Uber entries for ${item.driver_name} on ${formatDateIST(item.trip_date)}?`
+        )
+      ) {
+        return;
+      }
+      await Promise.all(
+        item.child_items.flatMap((child) => {
+          const cleanId = child.id.startsWith('uber-') ? child.id.replace('uber-', '') : child.id;
+          return [
+            FleetStore.deleteTripAsync(cleanId),
+            FleetStore.deleteUberEarningAsync(cleanId),
+            deleteTripAction(cleanId),
+          ];
+        })
+      );
+      refreshReportData();
+      return;
+    }
     if (item.duty_type === 'NAVY' || item.id.startsWith('navy-')) {
       setActiveTab('hours');
       setSelectedDutyType('NAVY');
@@ -216,7 +249,11 @@ export default function AdminReportsPage() {
       return;
     }
     const isFuel = item.company_name.includes('Fuel') || item.id.startsWith('fuel-');
-    const isUber = item.company_name === 'Uber Platform' || item.company_name === 'Uber Rent' || item.id.startsWith('uber-');
+    const isUber =
+      item.company_name === 'Uber' ||
+      item.company_name === 'Uber Platform' ||
+      item.company_name === 'Uber Rent' ||
+      item.id.startsWith('uber-');
     const label = isFuel ? 'Fuel Expense Entry' : (isUber ? 'Uber Platform Entry' : 'Trip Entry');
     const amountOrKm = isFuel
       ? `₹${item.fuel_amount}`
@@ -230,7 +267,8 @@ export default function AdminReportsPage() {
           deleteFuelLogAction(cleanFuelId),
         ]);
       } else {
-        const cleanId = item.id.startsWith('uber-') ? item.id.replace('uber-', '') : item.id;
+        const targetItem = item.child_items?.[0] || item;
+        const cleanId = targetItem.id.startsWith('uber-') ? targetItem.id.replace('uber-', '') : targetItem.id;
         await Promise.all([
           FleetStore.deleteTripAsync(cleanId),
           FleetStore.deleteUberEarningAsync(cleanId),
@@ -279,6 +317,10 @@ export default function AdminReportsPage() {
   );
   const totalFuel = useMemo(
     () => reportItems.reduce((sum, item) => sum + (item.fuel_amount || 0), 0),
+    [reportItems]
+  );
+  const showRateAndMultiplierCols = useMemo(
+    () => reportItems.some((item) => item.billing_rate_per_km > 0 || item.multiplier > 1),
     [reportItems]
   );
   const netProfit = parseFloat((totalEarnings - totalFuel - uberRentTotal).toFixed(2));
@@ -1073,17 +1115,27 @@ export default function AdminReportsPage() {
                   <option value="NAVY">🛡️ Navy Contract (₹1,800 + Extra Hrs)</option>
                   <option value="UBER">🚕 Uber Platform (Earnings, Rent &amp; KM)</option>
                 </optgroup>
-                <optgroup label="Archived Client History">
-                  <option value="LEGACY">📁 All Legacy Client Trips</option>
-                  {companies
-                    .filter((c) => !c.name.toLowerCase().includes('uber'))
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
+                <optgroup label="Legacy">
+                  <option value="LEGACY">📁 Legacy (TransAsia, Carnival, EY, Dodge, Cognizant)</option>
+                  {(showLegacyClients || !['ALL', 'NAVY', 'UBER', 'LEGACY'].includes(selectedCompanyId)) &&
+                    companies
+                      .filter((c) => !c.name.toLowerCase().includes('uber'))
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          &nbsp;&nbsp;{c.name}
+                        </option>
+                      ))}
                 </optgroup>
               </select>
+              {companies.some((c) => !c.name.toLowerCase().includes('uber')) && (
+                <button
+                  type="button"
+                  onClick={() => setShowLegacyClients((prev) => !prev)}
+                  className="mt-1 text-[11px] font-semibold text-blue-600 hover:underline"
+                >
+                  {showLegacyClients ? 'Hide individual legacy clients' : 'Filter individual legacy clients'}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1341,7 +1393,7 @@ export default function AdminReportsPage() {
               {/* DESKTOP TABLE VIEW */}
               <div
                 className={`${
-                  displayMode === 'auto' ? 'hidden lg:block' : displayMode === 'cards' ? 'hidden' : 'block'
+                  displayMode === 'auto' ? 'hidden md:block' : displayMode === 'cards' ? 'hidden' : 'block'
                 } overflow-x-auto`}
               >
                 <table className="w-full text-left text-sm">
@@ -1350,22 +1402,36 @@ export default function AdminReportsPage() {
                       <th className="py-3.5 px-4">Trip Date</th>
                       <th className="py-3.5 px-4">Driver</th>
                       <th className="py-3.5 px-4">Vehicle Plate</th>
-                      <th className="py-3.5 px-4">Client Company</th>
-                      <th className="py-3.5 px-4">Trip Type</th>
-                      <th className="py-3.5 px-4 text-right">1-Way KM</th>
-                      <th className="py-3.5 px-4 text-center">Multi</th>
+                      <th className="py-3.5 px-4">Mode / Client</th>
+                      <th className="py-3.5 px-4">Type</th>
+                      {showRateAndMultiplierCols && (
+                        <>
+                          <th className="py-3.5 px-4 text-right">1-Way KM</th>
+                          <th className="py-3.5 px-4 text-center">Multi</th>
+                        </>
+                      )}
                       <th className="py-3.5 px-4 text-right">Total KM</th>
-                      <th className="py-3.5 px-4 text-right">Rate/KM</th>
+                      {showRateAndMultiplierCols && <th className="py-3.5 px-4 text-right">Rate/KM</th>}
                       <th className="py-3.5 px-4 text-right">Earnings</th>
                       <th className="py-3.5 px-4 text-right">Fuel (₹)</th>
+                      <th className="py-3.5 px-4 text-right">Rent (₹)</th>
                       <th className="py-3.5 px-4 text-right">KM Cost</th>
-                      <th className="py-3.5 px-4 text-right">Net Profit</th>
+                      <th className="py-3.5 px-4 text-right">Net Margin</th>
                       <th className="py-3.5 px-4">Notes</th>
                       <th className="py-3.5 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {reportItems.map((item) => (
+                    {reportItems.map((item) => {
+                      const rentAmt =
+                        item.uber_rent_amount ??
+                        (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT'
+                          ? item.net_profit !== undefined && item.net_profit < 0
+                            ? Math.abs(item.net_profit)
+                            : item.earnings || 0
+                          : 0);
+                      const isGroupedUber = item.company_name === 'Uber' && (item.child_items?.length || 0) > 1;
+                      return (
                       <tr key={item.id} className="hover:bg-slate-50/60 transition-colors">
                         <td className="py-3.5 px-4 whitespace-nowrap font-medium text-slate-900">
                           {formatDateIST(item.trip_date)}
@@ -1386,6 +1452,11 @@ export default function AdminReportsPage() {
                               <span className="font-normal text-[10px] text-blue-200">
                                 {item.working_hours_text || 'Contract'}
                               </span>
+                            </span>
+                          ) : isGroupedUber ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-slate-900 text-white text-xs font-bold">
+                              <span>UBER</span>
+                              <span className="font-normal text-[10px] text-emerald-300">Daily Summary</span>
                             </span>
                           ) : item.uber_category === 'UBER_RENT' || item.company_name === 'Uber Rent' ? (
                             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-indigo-950 text-white text-xs font-bold">
@@ -1418,6 +1489,10 @@ export default function AdminReportsPage() {
                                 </span>
                               )}
                             </div>
+                          ) : isGroupedUber ? (
+                            <Badge variant="success" size="sm">
+                              UBER DAILY
+                            </Badge>
                           ) : item.uber_category === 'UBER_RENT' || item.company_name === 'Uber Rent' ? (
                             <Badge variant="purple" size="sm">
                               UBER RENT
@@ -1436,40 +1511,49 @@ export default function AdminReportsPage() {
                             </Badge>
                           )}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono text-slate-600">
-                          {item.one_side_km} km
-                        </td>
-                        <td className="py-3.5 px-4 text-center font-mono font-bold text-slate-400">
-                          x{item.multiplier}
-                        </td>
+                        {showRateAndMultiplierCols && (
+                          <>
+                            <td className="py-3.5 px-4 text-right font-mono text-slate-600">
+                              {item.multiplier > 1 && item.one_side_km > 0 ? `${item.one_side_km} km` : ''}
+                            </td>
+                            <td className="py-3.5 px-4 text-center font-mono font-bold text-slate-400">
+                              {item.multiplier > 1 ? `x${item.multiplier}` : ''}
+                            </td>
+                          </>
+                        )}
                         <td className="py-3.5 px-4 text-right font-mono font-extrabold text-slate-900">
-                          {item.total_km} km
+                          {item.total_km > 0 ? `${item.total_km} km` : ''}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono text-slate-600">
-                          {item.billing_rate_per_km > 0 ? `₹${item.billing_rate_per_km}` : '-'}
-                        </td>
+                        {showRateAndMultiplierCols && (
+                          <td className="py-3.5 px-4 text-right font-mono text-slate-600">
+                            {item.billing_rate_per_km > 0 ? `₹${item.billing_rate_per_km}` : ''}
+                          </td>
+                        )}
                         <td className="py-3.5 px-4 text-right font-mono font-bold text-emerald-700">
-                          {item.earnings > 0 ? formatCurrencyINR(item.earnings) : '-'}
+                          {item.earnings > 0 ? formatCurrencyINR(item.earnings) : ''}
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono font-semibold text-amber-700">
-                          {item.fuel_amount > 0 ? formatCurrencyINR(item.fuel_amount) : '-'}
+                          {item.fuel_amount > 0 ? formatCurrencyINR(item.fuel_amount) : ''}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-semibold text-indigo-700">
+                          {rentAmt > 0 ? formatCurrencyINR(rentAmt) : ''}
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono font-bold text-amber-800">
                           {item.total_km > 0 && item.fuel_amount > 0
                             ? `₹${(item.fuel_amount / item.total_km).toFixed(2)}/km`
-                            : '-'}
+                            : ''}
                         </td>
                         <td
                           className={`py-3.5 px-4 text-right font-mono font-bold ${
-                            (item.net_profit ?? (item.earnings - item.fuel_amount)) >= 0
+                            (item.net_profit ?? (item.earnings - item.fuel_amount - rentAmt)) >= 0
                               ? 'text-emerald-800'
                               : 'text-rose-600'
                           }`}
                         >
-                          {formatCurrencyINR(item.net_profit ?? (item.earnings - item.fuel_amount))}
+                          {formatCurrencyINR(item.net_profit ?? (item.earnings - item.fuel_amount - rentAmt))}
                         </td>
                         <td className="py-3.5 px-4 text-xs text-slate-500 max-w-xs truncate">
-                          {item.notes || '-'}
+                          {item.notes || ''}
                         </td>
                         <td className="py-3.5 px-4 text-right whitespace-nowrap">
                           {item.company_name !== 'Fuel Log (Direct)' ? (
@@ -1495,23 +1579,27 @@ export default function AdminReportsPage() {
                           )}
                         </td>
                       </tr>
-                    ))}
+                    );
+                    })}
                   </tbody>
                   <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-bold text-slate-900">
                     <tr>
                       <td className="py-3.5 px-4 uppercase text-xs">Total Summary</td>
-                      <td colSpan={6} className="py-3.5 px-4 text-xs text-slate-500">
+                      <td colSpan={showRateAndMultiplierCols ? 6 : 4} className="py-3.5 px-4 text-xs text-slate-500">
                         {reportItems.length} records &bull; Fleet Avg Fuel Cost: ₹{avgCostPerKm.toFixed(2)}/KM
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono text-sm font-black">
                         {totalKm.toFixed(1)} km
                       </td>
-                      <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-400">-</td>
+                      {showRateAndMultiplierCols && <td></td>}
                       <td className="py-3.5 px-4 text-right font-mono text-sm font-black text-emerald-700">
                         {formatCurrencyINR(totalEarnings)}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono text-sm font-black text-amber-700">
                         {formatCurrencyINR(totalFuel)}
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono text-sm font-black text-indigo-700">
+                        {formatCurrencyINR(uberRentTotal)}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono text-sm font-black text-amber-800">
                         ₹{avgCostPerKm.toFixed(2)}/km
@@ -1533,10 +1621,19 @@ export default function AdminReportsPage() {
               {/* MOBILE CARDS VIEW */}
               <div
                 className={`${
-                  displayMode === 'auto' ? 'block lg:hidden' : displayMode === 'table' ? 'hidden' : 'block'
+                  displayMode === 'auto' ? 'block md:hidden' : displayMode === 'table' ? 'hidden' : 'block'
                 } space-y-3 divide-y divide-slate-100`}
               >
-                {reportItems.map((item) => (
+                {reportItems.map((item) => {
+                  const rentAmt =
+                    item.uber_rent_amount ??
+                    (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT'
+                      ? item.net_profit !== undefined && item.net_profit < 0
+                        ? Math.abs(item.net_profit)
+                        : item.earnings || 0
+                      : 0);
+                  const isGroupedUber = item.company_name === 'Uber' && (item.child_items?.length || 0) > 1;
+                  return (
                   <div key={item.id} className="py-3.5 first:pt-0 last:pb-0 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
@@ -1552,6 +1649,10 @@ export default function AdminReportsPage() {
                       {item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
                         <Badge variant="info" size="sm">
                           NAVY CONTRACT
+                        </Badge>
+                      ) : isGroupedUber ? (
+                        <Badge variant="success" size="sm">
+                          UBER DAILY
                         </Badge>
                       ) : item.uber_category === 'UBER_RENT' || item.company_name === 'Uber Rent' ? (
                         <Badge variant="purple" size="sm">
@@ -1581,6 +1682,11 @@ export default function AdminReportsPage() {
                               {item.working_hours_text || 'Contract'}
                             </span>
                           </span>
+                        ) : isGroupedUber ? (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-slate-900 text-white text-xs font-bold">
+                            <span>UBER</span>
+                            <span className="font-normal text-[10px] text-emerald-300">Daily Summary</span>
+                          </span>
                         ) : item.uber_category === 'UBER_RENT' || item.company_name === 'Uber Rent' ? (
                           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-indigo-950 text-white text-xs font-bold">
                             <span>UBER</span>
@@ -1606,33 +1712,49 @@ export default function AdminReportsPage() {
                     </div>
 
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                      <div className="bg-slate-50 p-2 rounded-xl text-center border border-slate-100">
-                        <span className="text-[10px] uppercase font-bold text-slate-400 block">Distance</span>
-                        <span className="font-mono font-bold text-slate-800">{item.total_km} km</span>
-                        <span className="text-[10px] text-slate-400 block">
-                          ({item.one_side_km} × {item.multiplier})
-                        </span>
-                      </div>
-                      <div className="bg-slate-50 p-2 rounded-xl text-center border border-slate-100">
-                        <span className="text-[10px] uppercase font-bold text-slate-400 block">Rate / KM</span>
-                        <span className="font-mono font-bold text-slate-700">
-                          {item.billing_rate_per_km > 0 ? `₹${item.billing_rate_per_km}` : '-'}
-                        </span>
-                      </div>
-                      <div className="bg-slate-50 p-2 rounded-xl text-center border border-slate-100">
-                        <span className="text-[10px] uppercase font-bold text-slate-400 block">Fuel Spent</span>
-                        <span className="font-mono font-bold text-amber-700">
-                          {item.fuel_amount > 0 ? formatCurrencyINR(item.fuel_amount) : '₹0'}
-                        </span>
-                      </div>
-                      <div className="bg-amber-50/50 p-2 rounded-xl text-center border border-amber-200/60">
-                        <span className="text-[10px] uppercase font-bold text-amber-700 block">KM Cost</span>
-                        <span className="font-mono font-bold text-amber-800">
-                          {item.total_km > 0 && item.fuel_amount > 0
-                            ? `₹${(item.fuel_amount / item.total_km).toFixed(2)}/km`
-                            : '-'}
-                        </span>
-                      </div>
+                      {item.total_km > 0 && (
+                        <div className="bg-slate-50 p-2 rounded-xl text-center border border-slate-100">
+                          <span className="text-[10px] uppercase font-bold text-slate-400 block">Distance</span>
+                          <span className="font-mono font-bold text-slate-800">{item.total_km} km</span>
+                          {item.multiplier > 1 && (
+                            <span className="text-[10px] text-slate-400 block">
+                              ({item.one_side_km} × {item.multiplier})
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {item.billing_rate_per_km > 0 && (
+                        <div className="bg-slate-50 p-2 rounded-xl text-center border border-slate-100">
+                          <span className="text-[10px] uppercase font-bold text-slate-400 block">Rate / KM</span>
+                          <span className="font-mono font-bold text-slate-700">
+                            ₹{item.billing_rate_per_km}
+                          </span>
+                        </div>
+                      )}
+                      {item.fuel_amount > 0 && (
+                        <div className="bg-slate-50 p-2 rounded-xl text-center border border-slate-100">
+                          <span className="text-[10px] uppercase font-bold text-slate-400 block">Fuel Spent</span>
+                          <span className="font-mono font-bold text-amber-700">
+                            {formatCurrencyINR(item.fuel_amount)}
+                          </span>
+                        </div>
+                      )}
+                      {rentAmt > 0 && (
+                        <div className="bg-indigo-50/50 p-2 rounded-xl text-center border border-indigo-200/60">
+                          <span className="text-[10px] uppercase font-bold text-indigo-700 block">Uber Rent</span>
+                          <span className="font-mono font-bold text-indigo-900">
+                            {formatCurrencyINR(rentAmt)}
+                          </span>
+                        </div>
+                      )}
+                      {item.total_km > 0 && item.fuel_amount > 0 && (
+                        <div className="bg-amber-50/50 p-2 rounded-xl text-center border border-amber-200/60">
+                          <span className="text-[10px] uppercase font-bold text-amber-700 block">KM Cost</span>
+                          <span className="font-mono font-bold text-amber-800">
+                            ₹{(item.fuel_amount / item.total_km).toFixed(2)}/km
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-100/70 border border-slate-200/80 text-xs">
@@ -1643,15 +1765,15 @@ export default function AdminReportsPage() {
                         </span>
                       </div>
                       <div className="text-right">
-                        <span className="text-[10px] uppercase font-bold text-slate-500 block">Net Profit</span>
+                        <span className="text-[10px] uppercase font-bold text-slate-500 block">Net Margin</span>
                         <span
                           className={`font-mono font-extrabold text-sm ${
-                            (item.net_profit ?? (item.earnings - item.fuel_amount)) >= 0
+                            (item.net_profit ?? (item.earnings - item.fuel_amount - rentAmt)) >= 0
                               ? 'text-indigo-800'
                               : 'text-rose-600'
                           }`}
                         >
-                          {formatCurrencyINR(item.net_profit ?? (item.earnings - item.fuel_amount))}
+                          {formatCurrencyINR(item.net_profit ?? (item.earnings - item.fuel_amount - rentAmt))}
                         </span>
                       </div>
                     </div>
@@ -1682,7 +1804,8 @@ export default function AdminReportsPage() {
                       </div>
                     )}
                   </div>
-                ))}
+                );
+                })}
               </div>
             </>
           )}
@@ -2794,6 +2917,43 @@ export default function AdminReportsPage() {
         driver={resetPasswordDriver}
         onSuccess={refreshReportData}
       />
+
+      {/* GROUPED UBER ENTRY PICKER MODAL */}
+      <Modal
+        isOpen={Boolean(groupEditChildren)}
+        onClose={() => setGroupEditChildren(null)}
+        title="Select Uber Record to Edit"
+        subtitle="Choose which part of this day's grouped Uber summary you want to edit"
+      >
+        <div className="space-y-2.5">
+          {(groupEditChildren || []).map((child) => (
+            <button
+              key={child.id}
+              type="button"
+              onClick={() => {
+                setGroupEditChildren(null);
+                setEditingItem(child);
+                setIsEditModalOpen(true);
+              }}
+              className="w-full p-3 rounded-xl border border-slate-200 hover:border-blue-400 hover:bg-blue-50/60 flex items-center justify-between text-left transition-colors"
+            >
+              <div>
+                <div className="text-xs font-bold text-slate-900">{child.company_name}</div>
+                <div className="text-[11px] text-slate-500 mt-0.5 truncate max-w-xs">
+                  {child.notes || formatDateIST(child.trip_date)}
+                </div>
+              </div>
+              <div className="font-mono font-bold text-xs text-slate-800">
+                {child.total_km > 0
+                  ? `${child.total_km} km`
+                  : child.uber_rent_amount
+                  ? `-₹${child.uber_rent_amount}`
+                  : `₹${child.earnings}`}
+              </div>
+            </button>
+          ))}
+        </div>
+      </Modal>
     </div>
   );
 }

@@ -59,15 +59,10 @@ export const PwaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsAndroid(androidDevice);
     setIsMobile(mobileDevice);
 
-    // Check banner dismissal timestamp (suppress for 3 days after dismiss)
+    // Keep banner permanently dismissed once closed by user
     const dismissedAt = localStorage.getItem(STORAGE_KEY_BANNER_DISMISSED);
     if (dismissedAt) {
-      const elapsedDays = (Date.now() - parseInt(dismissedAt, 10)) / (1000 * 60 * 60 * 24);
-      if (elapsedDays < 3) {
-        setIsBannerDismissed(true);
-      } else {
-        setIsBannerDismissed(false);
-      }
+      setIsBannerDismissed(true);
     } else {
       setIsBannerDismissed(false);
     }
