@@ -1919,6 +1919,8 @@ export class FleetStore {
     const active = sessions.find((s) => s.driver_id === driverId && s.status === 'ACTIVE');
     const nowIso = new Date().toISOString();
     const today = getTodayDateIST();
+    // Anchor shift odometer & Uber Daily KM to shift START date (IST), so post-midnight logouts count on the shift's start day
+    const shiftDate = active?.start_time ? getDateISTFromTimestamp(active.start_time) : today;
     const parsedOdo =
       odometerReading !== undefined && odometerReading !== null && !isNaN(Number(odometerReading))
         ? parseFloat(Number(odometerReading).toFixed(1))
@@ -1935,9 +1937,9 @@ export class FleetStore {
     const totalMinutes = Math.max(0, Math.floor(diffMs / (1000 * 60)));
 
     // Validation before saving odometer or Uber Daily KM
-    const previousOdo = vehicleId ? await this.getPreviousVehicleOdometerAsync(vehicleId, today) : null;
+    const previousOdo = vehicleId ? await this.getPreviousVehicleOdometerAsync(vehicleId, shiftDate) : null;
     const sameDayOdo = vehicleId
-      ? this.getOdometerLogs().find((l) => l.vehicle_id === vehicleId && l.log_date === today)
+      ? this.getOdometerLogs().find((l) => l.vehicle_id === vehicleId && l.log_date === shiftDate)
       : undefined;
 
     let candidateDailyKm = parsedKm;
@@ -1978,12 +1980,12 @@ export class FleetStore {
         (t) =>
           !deletedIds.has(t.id) &&
           t.vehicle_id === vehicleId &&
-          t.trip_date === today &&
+          t.trip_date === shiftDate &&
           isDailyTotalKmNote(t.notes)
       );
       if (hasLocalDuplicate) {
         throw new Error(
-          `A Daily KM entry already exists for this vehicle on ${today}. Delete or edit the existing entry instead of logging a second one.`
+          `A Daily KM entry already exists for this vehicle on ${shiftDate}. Delete or edit the existing entry instead of logging a second one.`
         );
       }
       if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
@@ -1992,13 +1994,13 @@ export class FleetStore {
           .from('trips')
           .select('id, notes')
           .eq('vehicle_id', vehicleId)
-          .eq('trip_date', today);
+          .eq('trip_date', shiftDate);
         const hasCloudDuplicate = (existingDailyRows || []).some(
           (row: any) => !deletedIds.has(row.id) && isDailyTotalKmNote(row.notes)
         );
         if (hasCloudDuplicate) {
           throw new Error(
-            `A Daily KM entry already exists for this vehicle on ${today}. Delete or edit the existing entry instead of logging a second one.`
+            `A Daily KM entry already exists for this vehicle on ${shiftDate}. Delete or edit the existing entry instead of logging a second one.`
           );
         }
       }
@@ -2010,7 +2012,7 @@ export class FleetStore {
         vehicle_id: vehicleId,
         driver_id: driverId,
         duty_session_id: active?.id || null,
-        log_date: today,
+        log_date: shiftDate,
         closing_odometer: parsedOdo,
         source: 'LOGOUT',
         notes: notes || `${(active?.duty_type || 'NAVY') === 'UBER' ? 'Uber' : 'Navy'} Final Logout Odometer`,
@@ -2096,7 +2098,7 @@ export class FleetStore {
             trip_type: 'TWO_SIDE',
             multiplier: 1,
             total_km: parsedKm,
-            trip_date: today,
+            trip_date: shiftDate,
             notes: `Daily Total KM Run (Uber Shift: ${formatTimeIST(active.start_time)} - ${formatTimeIST(nowIso)})` + (parsedOdo !== undefined ? ` | Odo: ${parsedOdo}` : '') + (notes ? ` | ${notes}` : ''),
           });
         } catch (err) {
@@ -5429,7 +5431,7 @@ export class FleetStore {
           full_name: d.full_name,
           role: d.role,
           login_time: d.created_at,
-          device_info: 'Driver Account Created & First Login',
+          device_info: d.role === 'ADMIN' ? 'Admin Account Provisioned' : 'Driver Account Created',
           status: 'SUCCESS',
           phone: d.phone || '',
           ip_address: 'System Onboarding',
@@ -5450,9 +5452,9 @@ export class FleetStore {
       }
     }
 
-    // Filter
+    // Filter using IST calendar date
     const filtered = deduplicated.filter((item) => {
-      const dateStr = item.login_time ? item.login_time.split('T')[0] : '';
+      const dateStr = item.login_time ? getDateISTFromTimestamp(item.login_time) : '';
       if (filters.startDate && dateStr && dateStr < filters.startDate) return false;
       if (filters.endDate && dateStr && dateStr > filters.endDate) return false;
       if (filters.driverId !== 'ALL' && item.user_id !== filters.driverId) return false;

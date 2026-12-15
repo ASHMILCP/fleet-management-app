@@ -298,21 +298,31 @@ export default function AdminReportsPage() {
   const uberEarningsTotal = useMemo(
     () =>
       reportItems
-        .filter((i) => i.company_name === 'Uber Platform' || i.uber_category === 'UBER_EARNINGS')
+        .filter(
+          (i) =>
+            i.duty_type === 'UBER' ||
+            i.company_name === 'Uber' ||
+            i.company_name === 'Uber Platform' ||
+            i.uber_category === 'UBER_EARNINGS'
+        )
         .reduce((sum, item) => sum + (item.earnings || 0), 0),
     [reportItems]
   );
   const uberRentTotal = useMemo(
     () =>
-      reportItems
-        .filter((i) => i.company_name === 'Uber Rent' || i.uber_category === 'UBER_RENT')
-        .reduce(
-          (sum, item) =>
-            sum +
-            (item.uber_rent_amount ??
-              (item.net_profit !== undefined && item.net_profit < 0 ? Math.abs(item.net_profit) : item.earnings || 0)),
-          0
-        ),
+      reportItems.reduce((sum, item) => {
+        if (item.uber_rent_amount !== undefined) {
+          return sum + Number(item.uber_rent_amount || 0);
+        }
+        if (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT') {
+          const fallback =
+            item.net_profit !== undefined && item.net_profit < 0
+              ? Math.abs(item.net_profit)
+              : item.earnings || 0;
+          return sum + Number(fallback || 0);
+        }
+        return sum;
+      }, 0),
     [reportItems]
   );
   const totalFuel = useMemo(
@@ -491,6 +501,11 @@ export default function AdminReportsPage() {
     () => odometerRows.reduce((sum, r) => sum + Number(r.daily_km || 0), 0),
     [odometerRows]
   );
+  const useOdometerDistance =
+    odometerTotalKm > 0 &&
+    (selectedCompanyId === 'ALL' || selectedCompanyId === 'UBER') &&
+    selectedDutyType !== 'NAVY';
+  const displayTotalKm = useOdometerDistance ? odometerTotalKm : totalKm;
   const activePeriodFuelTotal =
     selectedFuelType === 'CNG'
       ? periodFuelBreakdown.cngTotal
@@ -1173,9 +1188,11 @@ export default function AdminReportsPage() {
           <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs">
             <div className="text-[11px] sm:text-xs font-bold text-blue-600 uppercase">Total Distance</div>
             <div className="text-xl sm:text-2xl font-black text-blue-950 font-mono mt-1 truncate">
-              {totalKm.toFixed(1)} <span className="text-xs sm:text-sm font-semibold">KM</span>
+              {displayTotalKm.toFixed(1)} <span className="text-xs sm:text-sm font-semibold">KM</span>
             </div>
-            <div className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 sm:mt-1 truncate">Sum of total_km</div>
+            <div className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 sm:mt-1 truncate">
+              {useOdometerDistance ? 'Odometer (closing − prev)' : 'Sum of trip distance'}
+            </div>
           </div>
 
           <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-emerald-200 shadow-xs bg-emerald-50/30">
@@ -1187,8 +1204,8 @@ export default function AdminReportsPage() {
               {formatCurrencyINR(totalEarnings)}
             </div>
             <div className="text-[10px] sm:text-[11px] text-emerald-600 mt-0.5 sm:mt-1 truncate">
-              {navyRevenueTotal > 0 || uberEarningsTotal > 0 || uberRentTotal > 0
-                ? `Navy: ${formatCurrencyINR(navyRevenueTotal)} | Uber: ${formatCurrencyINR(uberEarningsTotal + uberRentTotal)}`
+              {navyRevenueTotal > 0 || uberEarningsTotal > 0
+                ? `Navy: ${formatCurrencyINR(navyRevenueTotal)} | Uber: ${formatCurrencyINR(uberEarningsTotal)}`
                 : 'Trips & Platform revenue'}
             </div>
           </div>
@@ -1236,7 +1253,7 @@ export default function AdminReportsPage() {
               {formatCurrencyINR(netProfit)}
             </div>
             <div className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 sm:mt-1 truncate">
-              Earnings - Fuel - Uber Rent
+              Rent: {formatCurrencyINR(uberRentTotal)} &bull; Net = Gross − Fuel − Rent
             </div>
           </div>
         </div>
@@ -1589,7 +1606,7 @@ export default function AdminReportsPage() {
                         {reportItems.length} records &bull; Fleet Avg Fuel Cost: ₹{avgCostPerKm.toFixed(2)}/KM
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono text-sm font-black">
-                        {totalKm.toFixed(1)} km
+                        {displayTotalKm.toFixed(1)} km
                       </td>
                       {showRateAndMultiplierCols && <td></td>}
                       <td className="py-3.5 px-4 text-right font-mono text-sm font-black text-emerald-700">

@@ -127,6 +127,7 @@ export async function POST(req: NextRequest) {
       phone,
       role: 'DRIVER',
       status: isActive ? 'ACTIVE' : 'INACTIVE',
+      ...(id ? {} : { created_at: new Date().toISOString() }),
     };
     if (cleanUsername) coreProfile.username = cleanUsername;
 

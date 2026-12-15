@@ -78,6 +78,7 @@ export default function AdminDashboard() {
   const [tripSearch, setTripSearch] = useState<string>('');
   const [selectedDriverFilter, setSelectedDriverFilter] = useState<string>('ALL');
   const [lastSyncedTime, setLastSyncedTime] = useState<string>('');
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(false);
   const [monthSummary, setMonthSummary] = useState<{
     km: number;
     revenue: number;
@@ -151,6 +152,7 @@ export default function AdminDashboard() {
     } catch (err) {
       console.error('Error loading admin dashboard data:', err);
     } finally {
+      setHasLoadedOnce(true);
       setIsRefreshing(false);
     }
   };
@@ -380,6 +382,37 @@ export default function AdminDashboard() {
       </div>
 
       {/* 2. SUMMARY METRIC CARDS (ALL 7 REQUIRED BY SPEC) */}
+      {!hasLoadedOnce ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={`sk-r1-${i}`} className="bg-white rounded-2xl border border-slate-200/80 p-5 animate-pulse space-y-3">
+                <div className="h-3 w-24 bg-slate-200 rounded"></div>
+                <div className="h-7 w-20 bg-slate-200 rounded"></div>
+                <div className="h-3 w-32 bg-slate-100 rounded"></div>
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={`sk-r2-${i}`} className="bg-white rounded-2xl border border-slate-200/80 p-5 animate-pulse space-y-3">
+                <div className="h-3 w-28 bg-slate-200 rounded"></div>
+                <div className="h-7 w-24 bg-slate-200 rounded"></div>
+                <div className="h-3 w-36 bg-slate-100 rounded"></div>
+              </div>
+            ))}
+          </div>
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 animate-pulse space-y-3">
+            <div className="h-3 w-36 bg-slate-200 rounded"></div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={`sk-m-${i}`} className="h-14 bg-slate-100 rounded-xl"></div>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {/* Total Drivers */}
         <StatCard
@@ -602,6 +635,8 @@ export default function AdminDashboard() {
           </div>
         </div>
       </div>
+        </>
+      )}
 
       {/* 3. LIVE ON-DUTY SHIFTS & FLEET HEALTH */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

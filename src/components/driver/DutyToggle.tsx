@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { DutySession, Vehicle, DutyType } from '@/types';
 import { FleetStore, isDailyTotalKmNote } from '@/lib/store';
-import { getTodayDateIST, formatTimeIST } from '@/lib/timezone';
+import { getTodayDateIST, getDateISTFromTimestamp, formatTimeIST } from '@/lib/timezone';
 import { PreviousOdometerResult, computeDailyKmFromOdometer } from '@/lib/odometer';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
@@ -294,15 +294,17 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       return;
     }
 
-    const todayStr = getTodayDateIST();
+    const shiftDateStr = activeSession?.start_time
+      ? getDateISTFromTimestamp(activeSession.start_time)
+      : getTodayDateIST();
     const targetVehicleId = activeSession?.vehicle_id || selectedVehicleId;
     if (targetVehicleId) {
       const hasDup = FleetStore.getTrips().some(
-        (t) => t.vehicle_id === targetVehicleId && t.trip_date === todayStr && isDailyTotalKmNote(t.notes)
+        (t) => t.vehicle_id === targetVehicleId && t.trip_date === shiftDateStr && isDailyTotalKmNote(t.notes)
       );
       if (hasDup) {
         setKmError(
-          `A Daily KM entry already exists for this vehicle on ${todayStr}. Delete or edit the existing entry instead of logging a second one.`
+          `A Daily KM entry already exists for this vehicle on ${shiftDateStr}. Delete or edit the existing entry instead of logging a second one.`
         );
         return;
       }
