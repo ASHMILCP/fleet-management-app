@@ -8,6 +8,9 @@ import {
   LoginAuditItem,
   VehicleOdometerLog,
   OdometerReportRow,
+  VehicleServiceLog,
+  ServiceLogType,
+  ServiceReportRow,
   FuelLog,
   Vehicle,
   Profile,
@@ -15,23 +18,27 @@ import {
   ReportFilterCriteria,
 } from '@/types';
 import { getTodayDateIST, formatDateIST, formatTimeIST, formatDateTimeIST, formatCurrencyINR } from '@/lib/timezone';
+import { computeVehicleServiceStatus } from '@/lib/service';
 import {
   exportToExcel,
   exportWorkingHoursToExcel,
   exportLoginDetailsToExcel,
   exportOdometerLogsToExcel,
+  exportServiceLogsToExcel,
 } from '@/lib/export/excel';
 import {
   exportToCSV,
   exportWorkingHoursToCSV,
   exportLoginDetailsToCSV,
   exportOdometerLogsToCSV,
+  exportServiceLogsToCSV,
 } from '@/lib/export/csv';
 import {
   exportToPDF,
   exportWorkingHoursToPDF,
   exportLoginDetailsToPDF,
   exportOdometerLogsToPDF,
+  exportServiceLogsToPDF,
 } from '@/lib/export/pdf';
 import { subscribeToDutyNotifications } from '@/lib/notifications';
 import { Card } from '@/components/ui/Card';
@@ -39,6 +46,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { AddUberEarningsDialog } from '@/components/driver/AddUberEarningsDialog';
 import { AddOdometerDialog } from '@/components/driver/AddOdometerDialog';
+import { AddServiceDialog, SERVICE_TYPE_LABELS } from '@/components/shared/AddServiceDialog';
 import { EditTripModal } from '@/components/admin/EditTripModal';
 import { EditDutySessionModal } from '@/components/admin/EditDutySessionModal';
 import { NavyDutyCalendar } from '@/components/shared/NavyDutyCalendar';
@@ -71,6 +79,7 @@ import {
   Trash2,
   CalendarDays,
   Gauge,
+  Wrench,
 } from 'lucide-react';
 
 export default function AdminReportsPage() {
@@ -80,8 +89,8 @@ export default function AdminReportsPage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [displayMode, setDisplayMode] = useState<'auto' | 'cards' | 'table'>('auto');
 
-  // Active Report Tab: 'trips' | 'hours' | 'odometer' | 'calendar' | 'logins'
-  const [activeTab, setActiveTab] = useState<'trips' | 'hours' | 'odometer' | 'calendar' | 'logins'>('trips');
+  // Active Report Tab: 'trips' | 'hours' | 'odometer' | 'service' | 'calendar' | 'logins'
+  const [activeTab, setActiveTab] = useState<'trips' | 'hours' | 'odometer' | 'service' | 'calendar' | 'logins'>('trips');
 
   // Filter state
   const today = getTodayDateIST();
@@ -93,6 +102,7 @@ export default function AdminReportsPage() {
   const [selectedDutyType, setSelectedDutyType] = useState<'ALL' | 'NAVY' | 'UBER'>('ALL');
   const [selectedFuelType, setSelectedFuelType] = useState<'ALL' | 'CNG' | 'PETROL'>('ALL');
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('ALL');
+  const [selectedServiceType, setSelectedServiceType] = useState<'ALL' | ServiceLogType>('ALL');
 
   // Password visibility map for driver credentials inspection
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
@@ -103,12 +113,15 @@ export default function AdminReportsPage() {
   const [isEditDutyModalOpen, setIsEditDutyModalOpen] = useState<boolean>(false);
   const [isOdometerDialogOpen, setIsOdometerDialogOpen] = useState<boolean>(false);
   const [editingOdometerLog, setEditingOdometerLog] = useState<VehicleOdometerLog | null>(null);
+  const [isServiceDialogOpen, setIsServiceDialogOpen] = useState<boolean>(false);
+  const [editingServiceLog, setEditingServiceLog] = useState<VehicleServiceLog | null>(null);
 
   // Report datasets
   const [reportItems, setReportItems] = useState<DetailedReportItem[]>([]);
   const [workingHoursItems, setWorkingHoursItems] = useState<DutySessionReportItem[]>([]);
   const [rawOdometerLogs, setRawOdometerLogs] = useState<VehicleOdometerLog[]>([]);
   const [rawFuelLogs, setRawFuelLogs] = useState<FuelLog[]>([]);
+  const [rawServiceLogs, setRawServiceLogs] = useState<VehicleServiceLog[]>([]);
   const [loginAuditItems, setLoginAuditItems] = useState<LoginAuditItem[]>([]);
 
   // Selected driver object if specific driver is selected
@@ -137,12 +150,13 @@ export default function AdminReportsPage() {
       setDrivers(currentDrivers);
       setCompanies(currentCompanies);
 
-      const [tripData, hoursData, loginsData, allOdoLogs, allFuelLogs] = await Promise.all([
+      const [tripData, hoursData, loginsData, allOdoLogs, allFuelLogs, allServiceLogs] = await Promise.all([
         FleetStore.fetchDetailedReportsAsync(filterCriteria),
         FleetStore.fetchWorkingHoursReportsAsync(filterCriteria),
         FleetStore.fetchLoginAuditsAsync(filterCriteria),
         FleetStore.fetchOdometerLogsAsync(),
         FleetStore.fetchFuelLogsAsync(),
+        FleetStore.fetchServiceLogsAsync(),
       ]);
 
       const currentVehicles = FleetStore.getVehicles();
@@ -151,6 +165,7 @@ export default function AdminReportsPage() {
       setWorkingHoursItems(hoursData);
       setRawOdometerLogs(allOdoLogs);
       setRawFuelLogs(allFuelLogs);
+      setRawServiceLogs(allServiceLogs);
       setLoginAuditItems(loginsData);
     } catch (err) {
       console.error('Error refreshing report data:', err);
@@ -321,6 +336,7 @@ export default function AdminReportsPage() {
     setSelectedDutyType('ALL');
     setSelectedFuelType('ALL');
     setSelectedVehicleId('ALL');
+    setSelectedServiceType('ALL');
   };
 
   const togglePasswordVisibility = (driverId: string) => {
@@ -460,6 +476,69 @@ export default function AdminReportsPage() {
     await refreshReportData();
   };
 
+  const serviceRows: ServiceReportRow[] = useMemo(() => {
+    const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
+    const driverMap = new Map(drivers.map((d) => [d.id, d]));
+
+    return rawServiceLogs
+      .filter((s) => {
+        if (startDate && s.service_date < startDate) return false;
+        if (endDate && s.service_date > endDate) return false;
+        if (selectedVehicleId !== 'ALL' && s.vehicle_id !== selectedVehicleId) return false;
+        if (selectedServiceType !== 'ALL' && s.service_type !== selectedServiceType) return false;
+        if (selectedDriverId !== 'ALL' && s.driver_id !== selectedDriverId && s.logged_by_id !== selectedDriverId) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (b.service_date > a.service_date ? 1 : b.service_date < a.service_date ? -1 : 0))
+      .map((s) => {
+        const v = vehicleMap.get(s.vehicle_id);
+        const drv = s.driver_id ? driverMap.get(s.driver_id) : undefined;
+        return {
+          id: s.id,
+          service_date: s.service_date,
+          vehicle_id: s.vehicle_id,
+          vehicle_reg: v?.registration_number || 'Unassigned',
+          vehicle_model: v?.model,
+          service_type: s.service_type,
+          service_odometer: Number(s.service_odometer || 0),
+          next_due_odometer: s.next_due_odometer ?? null,
+          bill_amount: Number(s.bill_amount || 0),
+          reset_service_cycle: s.reset_service_cycle !== false,
+          logged_by_name: s.logged_by_name || drv?.full_name || 'Staff',
+          logged_by_role: s.logged_by_role || 'ADMIN',
+          workshop_name: s.workshop_name,
+          notes: s.notes,
+          raw: s,
+        };
+      });
+  }, [rawServiceLogs, vehicles, drivers, startDate, endDate, selectedVehicleId, selectedServiceType, selectedDriverId]);
+
+  const totalServiceBills = useMemo(
+    () => serviceRows.reduce((sum, r) => sum + Number(r.bill_amount || 0), 0),
+    [serviceRows]
+  );
+
+  const periodic20kServiceSpend = useMemo(
+    () =>
+      serviceRows
+        .filter((r) => r.reset_service_cycle)
+        .reduce((sum, r) => sum + Number(r.bill_amount || 0), 0),
+    [serviceRows]
+  );
+
+  const vehiclesDueForService = useMemo(
+    () => vehicles.filter((v) => v.is_active && computeVehicleServiceStatus(v).status !== 'OK'),
+    [vehicles]
+  );
+
+  const handleDeleteServiceRow = async (row: ServiceReportRow) => {
+    if (!window.confirm(`Delete service record (${row.vehicle_reg} on ${row.service_date})?`)) return;
+    await FleetStore.deleteServiceLogAsync(row.id);
+    await refreshReportData();
+  };
+
   const driverFilePrefix = activeSelectedDriver
     ? `${activeSelectedDriver.username || activeSelectedDriver.full_name.toLowerCase().replace(/\s+/g, '-')}-`
     : '';
@@ -475,6 +554,11 @@ export default function AdminReportsPage() {
       exportOdometerLogsToExcel(
         odometerRows,
         `odometer-daily-km-${driverFilePrefix}${startDate}-to-${endDate}.xlsx`
+      );
+    } else if (activeTab === 'service') {
+      exportServiceLogsToExcel(
+        serviceRows,
+        `service-history-${driverFilePrefix}${startDate}-to-${endDate}.xlsx`
       );
     } else if (activeTab === 'logins') {
       exportLoginDetailsToExcel(
@@ -499,6 +583,11 @@ export default function AdminReportsPage() {
       exportOdometerLogsToCSV(
         odometerRows,
         `odometer-daily-km-${driverFilePrefix}${startDate}-to-${endDate}.csv`
+      );
+    } else if (activeTab === 'service') {
+      exportServiceLogsToCSV(
+        serviceRows,
+        `service-history-${driverFilePrefix}${startDate}-to-${endDate}.csv`
       );
     } else if (activeTab === 'logins') {
       exportLoginDetailsToCSV(
@@ -525,6 +614,12 @@ export default function AdminReportsPage() {
         odometerRows,
         filterCriteria,
         `odometer-daily-km-${driverFilePrefix}${startDate}-to-${endDate}.pdf`
+      );
+    } else if (activeTab === 'service') {
+      exportServiceLogsToPDF(
+        serviceRows,
+        filterCriteria,
+        `service-history-${driverFilePrefix}${startDate}-to-${endDate}.pdf`
       );
     } else if (activeTab === 'logins') {
       exportLoginDetailsToPDF(
@@ -590,6 +685,18 @@ export default function AdminReportsPage() {
             leftIcon={<FileSpreadsheet className="w-4 h-4 text-emerald-600" />}
           >
             Excel
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setEditingServiceLog(null);
+              setIsServiceDialogOpen(true);
+            }}
+            className="border-emerald-300 text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 hover:text-emerald-800 font-bold"
+            leftIcon={<Wrench className="w-4 h-4 text-emerald-600" />}
+          >
+            + Log Service
           </Button>
           <Button
             variant="outline"
@@ -682,6 +789,25 @@ export default function AdminReportsPage() {
               }`}
             >
               {odometerRows.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('service')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
+              activeTab === 'service'
+                ? 'bg-teal-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <Wrench className="w-4 h-4" />
+            <span>Service History</span>
+            <span
+              className={`text-xs px-2 py-0.5 rounded-full ${
+                activeTab === 'service' ? 'bg-teal-800 text-teal-100' : 'bg-slate-200/70 text-slate-600'
+              }`}
+            >
+              {serviceRows.length}
             </span>
           </button>
 
@@ -917,6 +1043,24 @@ export default function AdminReportsPage() {
                 <option value="ALL">All Fuels (CNG + Petrol)</option>
                 <option value="CNG">CNG Only</option>
                 <option value="PETROL">Petrol Only</option>
+              </select>
+            </div>
+          ) : activeTab === 'service' ? (
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5 uppercase">
+                Service Type
+              </label>
+              <select
+                value={selectedServiceType}
+                onChange={(e) => setSelectedServiceType(e.target.value as 'ALL' | ServiceLogType)}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none font-semibold"
+              >
+                <option value="ALL">All Service Types</option>
+                {(Object.keys(SERVICE_TYPE_LABELS) as ServiceLogType[]).map((k) => (
+                  <option key={k} value={k}>
+                    {SERVICE_TYPE_LABELS[k]}
+                  </option>
+                ))}
               </select>
             </div>
           ) : (
@@ -2246,6 +2390,193 @@ export default function AdminReportsPage() {
         </div>
       )}
 
+      {activeTab === 'service' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-gradient-to-br from-teal-600 to-emerald-700 p-4 sm:p-5 rounded-2xl text-white shadow-md">
+              <span className="text-xs font-semibold text-emerald-100 uppercase tracking-wider">
+                Total Service Bills
+              </span>
+              <div className="text-xl sm:text-2xl font-black mt-1 font-mono">
+                {formatCurrencyINR(totalServiceBills)}
+              </div>
+              <span className="text-[11px] text-emerald-100">
+                {serviceRows.length} service record(s)
+              </span>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                20K Periodic Service Bills
+              </span>
+              <div className="text-xl sm:text-2xl font-black text-slate-900 mt-1 font-mono">
+                {formatCurrencyINR(periodic20kServiceSpend)}
+              </div>
+              <span className="text-[11px] text-slate-400">Cycle-resetting services</span>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                Repairs / Other Bills
+              </span>
+              <div className="text-xl sm:text-2xl font-black text-amber-700 mt-1 font-mono">
+                {formatCurrencyINR(Math.max(0, totalServiceBills - periodic20kServiceSpend))}
+              </div>
+              <span className="text-[11px] text-slate-400">Minor repairs &amp; spares</span>
+            </div>
+
+            <div
+              className={`p-4 sm:p-5 rounded-2xl border shadow-xs ${
+                vehiclesDueForService.length > 0
+                  ? 'bg-rose-50 border-rose-200'
+                  : 'bg-emerald-50/40 border-emerald-200'
+              }`}
+            >
+              <span className="text-xs font-semibold text-slate-600 uppercase tracking-wider">
+                Vehicles Due (20K)
+              </span>
+              <div
+                className={`text-xl sm:text-2xl font-black mt-1 font-mono ${
+                  vehiclesDueForService.length > 0 ? 'text-rose-700' : 'text-emerald-700'
+                }`}
+              >
+                {vehiclesDueForService.length}
+              </div>
+              <span className="text-[11px] text-slate-500">
+                {vehiclesDueForService.length > 0
+                  ? vehiclesDueForService.map((v) => v.registration_number).join(', ')
+                  : 'All vehicles on schedule'}
+              </span>
+            </div>
+          </div>
+
+          <Card
+            title={
+              <div className="flex items-center gap-2">
+                <Wrench className="w-5 h-5 text-teal-600" />
+                <span className="font-bold text-slate-800 text-sm sm:text-base">
+                  Vehicle Service History &amp; Maintenance Bills ({serviceRows.length})
+                </span>
+              </div>
+            }
+            subtitle="Periodic 20,000 KM service records & repair bills logged by Admin or Driver"
+            action={
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setEditingServiceLog(null);
+                  setIsServiceDialogOpen(true);
+                }}
+                className="text-emerald-700 border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100"
+                leftIcon={<Wrench className="w-4 h-4" />}
+              >
+                + Mark Service Done
+              </Button>
+            }
+          >
+            {serviceRows.length === 0 ? (
+              <div className="text-center py-12 text-slate-400">
+                <Wrench className="w-12 h-12 mx-auto mb-2 opacity-30 stroke-[1.5]" />
+                <p className="text-base font-semibold text-slate-600">No service bills recorded in date range</p>
+                <p className="text-xs text-slate-400 mt-1">
+                  Click &ldquo;+ Mark Service Done&rdquo; to record a 20K service or repair bill.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 text-slate-600 text-xs uppercase font-bold tracking-wider border-b border-slate-200">
+                    <tr>
+                      <th className="py-3.5 px-4">Service Date</th>
+                      <th className="py-3.5 px-4">Vehicle</th>
+                      <th className="py-3.5 px-4">Type</th>
+                      <th className="py-3.5 px-4 text-right">Service Odo</th>
+                      <th className="py-3.5 px-4 text-right">Next Due</th>
+                      <th className="py-3.5 px-4 text-right">Bill Amount</th>
+                      <th className="py-3.5 px-4">Workshop / Notes</th>
+                      <th className="py-3.5 px-4">Logged By</th>
+                      <th className="py-3.5 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {serviceRows.map((row) => (
+                      <tr key={row.id} className="hover:bg-slate-50/60 transition-colors">
+                        <td className="py-3.5 px-4 font-mono text-xs font-bold text-slate-900 whitespace-nowrap">
+                          {row.service_date}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono text-xs font-semibold text-slate-800 whitespace-nowrap">
+                          {row.vehicle_reg}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <Badge variant={row.reset_service_cycle ? 'success' : 'neutral'} size="sm">
+                            {SERVICE_TYPE_LABELS[row.service_type] || row.service_type}
+                          </Badge>
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-xs font-bold text-slate-900">
+                          {row.service_odometer.toLocaleString()} km
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-xs font-semibold text-emerald-700">
+                          {row.next_due_odometer != null ? `${row.next_due_odometer.toLocaleString()} km` : '-'}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-sm font-black text-slate-900">
+                          {formatCurrencyINR(row.bill_amount)}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs text-slate-600 max-w-xs">
+                          <div className="font-semibold text-slate-800 truncate">{row.workshop_name || '-'}</div>
+                          {row.notes && <div className="text-slate-400 truncate">{row.notes}</div>}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs whitespace-nowrap">
+                          <span className="font-semibold text-slate-800">{row.logged_by_name}</span>{' '}
+                          <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                            {row.logged_by_role}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingServiceLog(row.raw);
+                                setIsServiceDialogOpen(true);
+                              }}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+                              title="Edit Service Record"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteServiceRow(row)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                              title="Delete Service Record"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-bold text-slate-900">
+                    <tr>
+                      <td className="py-3.5 px-4 text-xs uppercase">Total ({serviceRows.length})</td>
+                      <td colSpan={4} className="py-3.5 px-4 text-xs text-slate-500">
+                        Total vehicle maintenance &amp; 20K periodic service expenditure
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono text-sm font-black text-emerald-800">
+                        {formatCurrencyINR(totalServiceBills)}
+                      </td>
+                      <td colSpan={3}></td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
       {activeTab === 'calendar' && (
         <NavyDutyCalendar
           mode="ADMIN"
@@ -2457,6 +2788,19 @@ export default function AdminReportsPage() {
         onClose={() => {
           setIsOdometerDialogOpen(false);
           setEditingOdometerLog(null);
+        }}
+        onSaved={refreshReportData}
+      />
+
+      {/* ADD / EDIT VEHICLE SERVICE MODAL */}
+      <AddServiceDialog
+        mode="ADMIN"
+        defaultVehicleId={selectedVehicleId !== 'ALL' ? selectedVehicleId : undefined}
+        editingLog={editingServiceLog}
+        isOpen={isServiceDialogOpen}
+        onClose={() => {
+          setIsServiceDialogOpen(false);
+          setEditingServiceLog(null);
         }}
         onSaved={refreshReportData}
       />

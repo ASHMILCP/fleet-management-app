@@ -1,4 +1,4 @@
-import { DetailedReportItem, DutySessionReportItem, LoginAuditItem, OdometerReportRow, ReportFilterCriteria } from '@/types';
+import { DetailedReportItem, DutySessionReportItem, LoginAuditItem, OdometerReportRow, ServiceReportRow, ReportFilterCriteria } from '@/types';
 import { formatDateTimeIST } from '@/lib/timezone';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -436,6 +436,108 @@ export function exportOdometerLogsToPDF(
     theme: 'grid',
     headStyles: {
       fillColor: [37, 99, 235],
+      textColor: 255,
+      fontStyle: 'bold',
+      fontSize: 9,
+    },
+    bodyStyles: {
+      fontSize: 8,
+      textColor: [51, 65, 85],
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    margin: { left: 40, right: 40 },
+    didParseCell: function (data) {
+      if (data.row.index === tableData.length - 1) {
+        data.cell.styles.fontStyle = 'bold';
+        data.cell.styles.fillColor = [226, 232, 240];
+      }
+    },
+  });
+
+  doc.save(filename);
+}
+
+export function exportServiceLogsToPDF(
+  items: ServiceReportRow[],
+  filters?: ReportFilterCriteria,
+  filename: string = 'vehicle-service-history.pdf'
+) {
+  if (!items || items.length === 0) {
+    alert('No service records available to export');
+    return;
+  }
+
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'pt',
+    format: 'a4',
+  });
+
+  doc.setFontSize(18);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Vehicle Service History & 20K Maintenance Bills', 40, 45);
+
+  doc.setFontSize(10);
+  doc.setTextColor(100, 116, 139);
+  const dateRange = filters ? `Date Range: ${filters.startDate} to ${filters.endDate}` : 'All Dates';
+  doc.text(dateRange, 40, 65);
+  doc.text(`Generated: ${formatDateTimeIST(new Date().toISOString())} (IST)`, 40, 80);
+
+  const totalBill = items.reduce((s, r) => s + Number(r.bill_amount || 0), 0);
+
+  doc.setFontSize(10);
+  doc.setTextColor(30, 41, 59);
+  doc.text(
+    `Services Logged: ${items.length}   |   Total Service Bills: ₹${totalBill.toLocaleString('en-IN')}`,
+    40,
+    102
+  );
+
+  const tableData = items.map((item) => [
+    item.service_date,
+    item.vehicle_reg || 'Unassigned',
+    item.service_type,
+    `${item.service_odometer.toLocaleString()} km`,
+    item.next_due_odometer ? `${item.next_due_odometer.toLocaleString()} km` : '-',
+    `₹${item.bill_amount.toLocaleString('en-IN')}`,
+    item.workshop_name || '-',
+    `${item.logged_by_name} (${item.logged_by_role})`,
+    item.notes || '-',
+  ]);
+
+  tableData.push([
+    'TOTAL',
+    `${items.length} Services`,
+    '',
+    '',
+    '',
+    `₹${totalBill.toFixed(2)}`,
+    '',
+    '',
+    '',
+  ]);
+
+  autoTable(doc, {
+    startY: 118,
+    head: [
+      [
+        'Date',
+        'Vehicle',
+        'Type',
+        'Odometer',
+        'Next Due',
+        'Bill Amount',
+        'Workshop',
+        'Logged By',
+        'Notes',
+      ],
+    ],
+    body: tableData,
+    theme: 'grid',
+    headStyles: {
+      fillColor: [16, 185, 129],
       textColor: 255,
       fontStyle: 'bold',
       fontSize: 9,

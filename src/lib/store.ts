@@ -13,6 +13,8 @@ import {
   UberEntryType,
   VehicleOdometerLog,
   OdometerLogSource,
+  VehicleServiceLog,
+  ServiceLogType,
   DriverTodaySummary,
   AdminSummaryMetrics,
   DetailedReportItem,
@@ -48,6 +50,7 @@ import {
   recalculateOdometerChain,
   PreviousOdometerResult,
 } from './odometer';
+import { computeNextServiceMilestone, DEFAULT_SERVICE_INTERVAL_KM } from './service';
 import { createClient, isLiveSupabaseConfigured } from './supabase/client';
 
 export const DEFAULT_NAVY_CONTRACT_SETTINGS: NavyContractSettings = {
@@ -102,6 +105,7 @@ const STORAGE_KEYS = {
   FUEL_LOGS: 'fleet_fuel_logs_v1',
   UBER_EARNINGS: 'fleet_uber_earnings_v1',
   ODOMETER_LOGS: 'fleet_odometer_logs_v1',
+  SERVICE_LOGS: 'fleet_vehicle_service_logs_v1',
   CURRENT_USER: 'fleet_current_user_v1',
   INITIALIZED: 'fleet_initialized_v1',
   DELETED_DRIVERS: 'fleet_deleted_drivers_v1',
@@ -338,6 +342,7 @@ export class FleetStore {
     setItem(STORAGE_KEYS.FUEL_LOGS, []);
     setItem(STORAGE_KEYS.UBER_EARNINGS, []);
     setItem(STORAGE_KEYS.ODOMETER_LOGS, []);
+    setItem(STORAGE_KEYS.SERVICE_LOGS, []);
 
     const current = this.getCurrentUser();
     if (current && current.role === 'DRIVER') {
@@ -351,6 +356,7 @@ export class FleetStore {
         supabase.from('fuel_expenses').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
         supabase.from('uber_earnings').delete().neq('id', '00000000-0000-0000-0000-000000000000').then(r => r, () => null),
         supabase.from('vehicle_odometer_logs').delete().neq('id', '00000000-0000-0000-0000-000000000000').then(r => r, () => null),
+        supabase.from('vehicle_service_logs').delete().neq('id', '00000000-0000-0000-0000-000000000000').then(r => r, () => null),
         supabase.from('duty_sessions').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
         supabase.from('profiles').delete().neq('role', 'ADMIN'),
         supabase.from('vehicles').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
@@ -383,7 +389,7 @@ export class FleetStore {
     if (typeof window === 'undefined' || !isLiveSupabaseConfigured()) return;
     try {
       const supabase = createClient();
-      const [vRes, cRes, pRes, dRes, tRes, fRes, drvRes, uRes, odoRes] = await Promise.all([
+      const [vRes, cRes, pRes, dRes, tRes, fRes, drvRes, uRes, odoRes, svcRes] = await Promise.all([
         supabase.from('vehicles').select('*'),
         supabase.from('companies').select('*'),
         supabase.from('profiles').select('*'),
@@ -393,10 +399,12 @@ export class FleetStore {
         supabase.from('drivers').select('*'),
         supabase.from('uber_earnings').select('*').then((r) => r, () => ({ data: [] })),
         supabase.from('vehicle_odometer_logs').select('*').order('log_date', { ascending: false }).then((r) => r, () => ({ data: null })),
+        supabase.from('vehicle_service_logs').select('*').order('service_date', { ascending: false }).then((r) => r, () => ({ data: null })),
       ]);
 
       // 1. VEHICLES SYNC
       if (Array.isArray(vRes.data)) {
+        const localVehiclesMap = new Map(this.getVehicles().map((v) => [v.id, v]));
         const seenRegs = new Set<string>();
         const seenIds = new Set<string>();
         const cloudVehicles: Vehicle[] = [];
@@ -407,16 +415,41 @@ export class FleetStore {
           if (!seenIds.has(row.id) && !seenRegs.has(cleanReg)) {
             seenIds.add(row.id);
             seenRegs.add(cleanReg);
+            const localV = localVehiclesMap.get(row.id);
+            const curOdo =
+              row.current_odometer !== null && row.current_odometer !== undefined && !isNaN(Number(row.current_odometer))
+                ? Number(row.current_odometer)
+                : localV?.current_odometer ?? null;
+            const isKL84Initial20kDone =
+              cleanReg === 'KL84F7331' &&
+              row.next_service_odometer == null &&
+              localV?.next_service_odometer == null &&
+              (curOdo ?? 0) >= 20000;
+
             cloudVehicles.push({
               id: row.id,
               registration_number: row.registration_number.toUpperCase().trim(),
               model: row.model || '',
               fuel_type: row.fuel_type || 'CNG',
               is_active: row.status ? row.status === 'ACTIVE' : (row.is_active !== undefined ? row.is_active : true),
-              current_odometer:
-                row.current_odometer !== null && row.current_odometer !== undefined && !isNaN(Number(row.current_odometer))
-                  ? Number(row.current_odometer)
-                  : null,
+              current_odometer: curOdo,
+              service_interval_km:
+                row.service_interval_km !== null && row.service_interval_km !== undefined
+                  ? Number(row.service_interval_km)
+                  : localV?.service_interval_km ?? DEFAULT_SERVICE_INTERVAL_KM,
+              last_service_odometer:
+                row.last_service_odometer !== null && row.last_service_odometer !== undefined
+                  ? Number(row.last_service_odometer)
+                  : isKL84Initial20kDone
+                  ? Number(curOdo || 20590)
+                  : localV?.last_service_odometer ?? null,
+              next_service_odometer:
+                row.next_service_odometer !== null && row.next_service_odometer !== undefined
+                  ? Number(row.next_service_odometer)
+                  : isKL84Initial20kDone
+                  ? 40000
+                  : localV?.next_service_odometer ?? null,
+              last_service_date: row.last_service_date || localV?.last_service_date || null,
               created_at: row.created_at || new Date().toISOString(),
             });
           }
@@ -727,6 +760,35 @@ export class FleetStore {
         setItem(STORAGE_KEYS.ODOMETER_LOGS, cloudOdo);
       }
 
+      // 9. VEHICLE SERVICE LOGS SYNC
+      if (svcRes && Array.isArray(svcRes.data)) {
+        const deletedIds = getDeletedEntityIds();
+        const cloudService: VehicleServiceLog[] = svcRes.data
+          .filter((row: any) => row && row.id && !deletedIds.has(row.id))
+          .map((row: any) => ({
+            id: row.id,
+            vehicle_id: row.vehicle_id,
+            driver_id: row.driver_id || null,
+            logged_by_id: row.logged_by_id || null,
+            logged_by_name: row.logged_by_name || undefined,
+            logged_by_role: row.logged_by_role || 'ADMIN',
+            service_date: row.service_date,
+            service_odometer: Number(row.service_odometer || 0),
+            next_due_odometer:
+              row.next_due_odometer !== null && row.next_due_odometer !== undefined
+                ? Number(row.next_due_odometer)
+                : null,
+            bill_amount: Number(row.bill_amount || 0),
+            service_type: (row.service_type as ServiceLogType) || 'PERIODIC_20K',
+            reset_service_cycle: row.reset_service_cycle !== false,
+            workshop_name: row.workshop_name || undefined,
+            notes: row.notes || undefined,
+            created_at: row.created_at || new Date().toISOString(),
+            updated_at: row.updated_at || undefined,
+          }));
+        setItem(STORAGE_KEYS.SERVICE_LOGS, cloudService);
+      }
+
       setItem(STORAGE_KEYS.INITIALIZED, 'true');
     } catch (err) {
       console.error('Error syncing with Supabase:', err);
@@ -772,6 +834,32 @@ export class FleetStore {
           : parseFloat(Number(vehicle.current_odometer).toFixed(1))
         : target?.current_odometer ?? null;
 
+    const nextIntervalKm =
+      vehicle.service_interval_km !== undefined
+        ? vehicle.service_interval_km === null || isNaN(Number(vehicle.service_interval_km))
+          ? DEFAULT_SERVICE_INTERVAL_KM
+          : Number(vehicle.service_interval_km)
+        : target?.service_interval_km ?? DEFAULT_SERVICE_INTERVAL_KM;
+
+    const nextLastServiceOdo =
+      vehicle.last_service_odometer !== undefined
+        ? vehicle.last_service_odometer === null || isNaN(Number(vehicle.last_service_odometer))
+          ? null
+          : parseFloat(Number(vehicle.last_service_odometer).toFixed(1))
+        : target?.last_service_odometer ?? null;
+
+    const nextDueServiceOdo =
+      vehicle.next_service_odometer !== undefined
+        ? vehicle.next_service_odometer === null || isNaN(Number(vehicle.next_service_odometer))
+          ? null
+          : parseFloat(Number(vehicle.next_service_odometer).toFixed(1))
+        : target?.next_service_odometer ?? null;
+
+    const nextLastServiceDate =
+      vehicle.last_service_date !== undefined
+        ? vehicle.last_service_date
+        : target?.last_service_date ?? null;
+
     if (target) {
       const idx = vehicles.findIndex((v) => v.id === target.id);
       targetVehicle = {
@@ -783,6 +871,10 @@ export class FleetStore {
         fuel_type: vehicle.fuel_type || target.fuel_type,
         is_active: vehicle.is_active !== undefined ? vehicle.is_active : target.is_active,
         current_odometer: nextOdometer,
+        service_interval_km: nextIntervalKm,
+        last_service_odometer: nextLastServiceOdo,
+        next_service_odometer: nextDueServiceOdo,
+        last_service_date: nextLastServiceDate,
       };
       if (idx !== -1) {
         vehicles[idx] = targetVehicle;
@@ -797,6 +889,10 @@ export class FleetStore {
         fuel_type: vehicle.fuel_type || 'CNG',
         is_active: vehicle.is_active !== undefined ? vehicle.is_active : true,
         current_odometer: nextOdometer,
+        service_interval_km: nextIntervalKm,
+        last_service_odometer: nextLastServiceOdo,
+        next_service_odometer: nextDueServiceOdo,
+        last_service_date: nextLastServiceDate,
         created_at: new Date().toISOString(),
       };
       vehicles.unshift(targetVehicle);
@@ -804,7 +900,7 @@ export class FleetStore {
 
     setItem(STORAGE_KEYS.VEHICLES, vehicles);
 
-    // Direct Supabase Cloud write (with fallback if current_odometer column is not added yet)
+    // Direct Supabase Cloud write (with fallback if odometer/service columns are not added yet)
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
       const supabase = createClient();
       const basePayload = {
@@ -814,18 +910,28 @@ export class FleetStore {
         fuel_type: targetVehicle.fuel_type,
         status: targetVehicle.is_active ? 'ACTIVE' : 'INACTIVE',
       };
-      const fullPayload =
+      const odoPayload =
         targetVehicle.current_odometer !== null && targetVehicle.current_odometer !== undefined
           ? { ...basePayload, current_odometer: targetVehicle.current_odometer }
           : basePayload;
+      const fullPayload: Record<string, any> = {
+        ...odoPayload,
+        service_interval_km: targetVehicle.service_interval_km ?? DEFAULT_SERVICE_INTERVAL_KM,
+        last_service_odometer: targetVehicle.last_service_odometer ?? null,
+        next_service_odometer: targetVehicle.next_service_odometer ?? null,
+        last_service_date: targetVehicle.last_service_date ?? null,
+      };
 
       supabase
         .from('vehicles')
         .upsert(fullPayload)
         .then(async ({ error }) => {
           if (error) {
-            const { error: fallbackErr } = await supabase.from('vehicles').upsert(basePayload);
-            if (fallbackErr) console.error('Supabase direct vehicle save error:', fallbackErr);
+            const { error: odoErr } = await supabase.from('vehicles').upsert(odoPayload);
+            if (odoErr) {
+              const { error: fallbackErr } = await supabase.from('vehicles').upsert(basePayload);
+              if (fallbackErr) console.error('Supabase direct vehicle save error:', fallbackErr);
+            }
           }
         });
     }
@@ -2792,6 +2898,263 @@ export class FleetStore {
     } else {
       setItem(STORAGE_KEYS.ODOMETER_LOGS, remaining);
     }
+    return true;
+  }
+
+  // ==========================================
+  // VEHICLE SERVICE HISTORY & 20K INTERVAL TRACKING
+  // ==========================================
+  static getServiceLogs(): VehicleServiceLog[] {
+    const deletedIds = getDeletedEntityIds();
+    const raw = getItem<VehicleServiceLog[]>(STORAGE_KEYS.SERVICE_LOGS, []);
+    const seen = new Set<string>();
+    return raw
+      .filter((s) => {
+        if (!s || !s.id || deletedIds.has(s.id) || !s.vehicle_id) return false;
+        if (seen.has(s.id)) return false;
+        seen.add(s.id);
+        return true;
+      })
+      .sort((a, b) =>
+        b.service_date !== a.service_date
+          ? b.service_date > a.service_date
+            ? 1
+            : -1
+          : (b.created_at || '').localeCompare(a.created_at || '')
+      );
+  }
+
+  static async fetchServiceLogsAsync(): Promise<VehicleServiceLog[]> {
+    if (typeof window === 'undefined' || !isLiveSupabaseConfigured()) {
+      return this.getServiceLogs();
+    }
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase
+        .from('vehicle_service_logs')
+        .select('*')
+        .order('service_date', { ascending: false });
+      if (!error && Array.isArray(data)) {
+        const deletedIds = getDeletedEntityIds();
+        const mapped: VehicleServiceLog[] = data
+          .filter((row: any) => row && row.id && !deletedIds.has(row.id))
+          .map((row: any) => ({
+            id: row.id,
+            vehicle_id: row.vehicle_id,
+            driver_id: row.driver_id || null,
+            logged_by_id: row.logged_by_id || null,
+            logged_by_name: row.logged_by_name || undefined,
+            logged_by_role: row.logged_by_role || 'ADMIN',
+            service_date: row.service_date,
+            service_odometer: Number(row.service_odometer || 0),
+            next_due_odometer:
+              row.next_due_odometer !== null && row.next_due_odometer !== undefined
+                ? Number(row.next_due_odometer)
+                : null,
+            bill_amount: Number(row.bill_amount || 0),
+            service_type: (row.service_type as ServiceLogType) || 'PERIODIC_20K',
+            reset_service_cycle: row.reset_service_cycle !== false,
+            workshop_name: row.workshop_name || undefined,
+            notes: row.notes || undefined,
+            created_at: row.created_at || new Date().toISOString(),
+            updated_at: row.updated_at || undefined,
+          }));
+        setItem(STORAGE_KEYS.SERVICE_LOGS, mapped);
+        return mapped;
+      }
+    } catch (err) {
+      console.warn('Supabase fetchServiceLogsAsync fallback to local:', err);
+    }
+    return this.getServiceLogs();
+  }
+
+  static async recordVehicleServiceAsync(params: {
+    id?: string;
+    vehicle_id: string;
+    driver_id?: string | null;
+    logged_by_id?: string | null;
+    logged_by_name?: string;
+    logged_by_role?: 'ADMIN' | 'DRIVER';
+    service_date?: string;
+    service_odometer: number;
+    next_due_odometer?: number | null;
+    bill_amount: number;
+    service_type?: ServiceLogType;
+    reset_service_cycle?: boolean;
+    workshop_name?: string;
+    notes?: string;
+  }): Promise<VehicleServiceLog> {
+    const vehicles = this.getVehicles();
+    const vehicle = vehicles.find((v) => v.id === params.vehicle_id);
+    if (!vehicle) {
+      throw new Error('Selected vehicle not found');
+    }
+
+    const serviceOdo = parseFloat(Number(params.service_odometer).toFixed(1));
+    if (isNaN(serviceOdo) || serviceOdo < 0) {
+      throw new Error('Please enter a valid odometer reading');
+    }
+    const billAmt = parseFloat(Number(params.bill_amount).toFixed(2));
+    if (isNaN(billAmt) || billAmt < 0) {
+      throw new Error('Please enter a valid bill amount');
+    }
+
+    const interval = Number(vehicle.service_interval_km || DEFAULT_SERVICE_INTERVAL_KM);
+    const resetCycle = params.reset_service_cycle !== undefined ? params.reset_service_cycle : true;
+    const computedNextDue =
+      params.next_due_odometer !== undefined &&
+      params.next_due_odometer !== null &&
+      !isNaN(Number(params.next_due_odometer)) &&
+      Number(params.next_due_odometer) > 0
+        ? parseFloat(Number(params.next_due_odometer).toFixed(1))
+        : resetCycle
+        ? computeNextServiceMilestone(serviceOdo, interval)
+        : vehicle.next_service_odometer ?? computeNextServiceMilestone(serviceOdo, interval);
+
+    const nowIso = new Date().toISOString();
+    const serviceDate = params.service_date || getTodayDateIST();
+    const existingLogs = this.getServiceLogs();
+    const existing = params.id ? existingLogs.find((s) => s.id === params.id) : undefined;
+
+    const record: VehicleServiceLog = {
+      id: existing?.id || params.id || generateUUID(),
+      vehicle_id: params.vehicle_id,
+      driver_id: params.driver_id !== undefined ? params.driver_id : existing?.driver_id || null,
+      logged_by_id: params.logged_by_id !== undefined ? params.logged_by_id : existing?.logged_by_id || null,
+      logged_by_name: params.logged_by_name || existing?.logged_by_name || 'Staff',
+      logged_by_role: params.logged_by_role || existing?.logged_by_role || 'ADMIN',
+      service_date: serviceDate,
+      service_odometer: serviceOdo,
+      next_due_odometer: computedNextDue,
+      bill_amount: billAmt,
+      service_type: params.service_type || existing?.service_type || 'PERIODIC_20K',
+      reset_service_cycle: resetCycle,
+      workshop_name: params.workshop_name !== undefined ? params.workshop_name : existing?.workshop_name,
+      notes: params.notes !== undefined ? params.notes : existing?.notes,
+      created_at: existing?.created_at || nowIso,
+      updated_at: nowIso,
+    };
+
+    const nextLogs = [record, ...existingLogs.filter((s) => s.id !== record.id)];
+    setItem(STORAGE_KEYS.SERVICE_LOGS, nextLogs);
+
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      try {
+        const supabase = createClient();
+        const { error } = await supabase.from('vehicle_service_logs').upsert({
+          id: record.id,
+          vehicle_id: record.vehicle_id,
+          driver_id: record.driver_id || null,
+          logged_by_id: record.logged_by_id || null,
+          logged_by_name: record.logged_by_name || null,
+          logged_by_role: record.logged_by_role || 'ADMIN',
+          service_date: record.service_date,
+          service_odometer: record.service_odometer,
+          next_due_odometer: record.next_due_odometer ?? null,
+          bill_amount: record.bill_amount,
+          service_type: record.service_type,
+          reset_service_cycle: record.reset_service_cycle,
+          workshop_name: record.workshop_name || null,
+          notes: record.notes || null,
+          created_at: record.created_at,
+          updated_at: record.updated_at || nowIso,
+        });
+        if (error) console.warn('Supabase vehicle_service_logs upsert skipped/error:', error.message);
+      } catch (err) {
+        console.warn('Supabase recordVehicleServiceAsync warning:', err);
+      }
+    }
+
+    // Update vehicle service milestones (and current odometer if service odometer is higher)
+    if (resetCycle) {
+      const latestResettingLog = nextLogs
+        .filter((s) => s.vehicle_id === params.vehicle_id && s.reset_service_cycle)
+        .sort((a, b) =>
+          b.service_odometer !== a.service_odometer
+            ? b.service_odometer - a.service_odometer
+            : b.service_date > a.service_date
+            ? 1
+            : -1
+        )[0];
+
+      const effectiveLastLog = latestResettingLog || record;
+      this.saveVehicle({
+        id: vehicle.id,
+        registration_number: vehicle.registration_number,
+        model: vehicle.model,
+        fuel_type: vehicle.fuel_type,
+        is_active: vehicle.is_active,
+        current_odometer: Math.max(Number(vehicle.current_odometer || 0), serviceOdo),
+        service_interval_km: interval,
+        last_service_odometer: effectiveLastLog.service_odometer,
+        next_service_odometer:
+          effectiveLastLog.next_due_odometer ??
+          computeNextServiceMilestone(effectiveLastLog.service_odometer, interval),
+        last_service_date: effectiveLastLog.service_date,
+      });
+    } else if (serviceOdo > Number(vehicle.current_odometer || 0)) {
+      this.saveVehicle({
+        id: vehicle.id,
+        registration_number: vehicle.registration_number,
+        model: vehicle.model,
+        fuel_type: vehicle.fuel_type,
+        is_active: vehicle.is_active,
+        current_odometer: serviceOdo,
+      });
+    }
+
+    return record;
+  }
+
+  static async deleteServiceLogAsync(id: string): Promise<boolean> {
+    markEntityDeleted(id);
+    const allLogs = this.getServiceLogs();
+    const target = allLogs.find((s) => s.id === id);
+    const remaining = allLogs.filter((s) => s.id !== id);
+    setItem(STORAGE_KEYS.SERVICE_LOGS, remaining);
+
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      try {
+        const supabase = createClient();
+        await supabase.from('vehicle_service_logs').delete().eq('id', id);
+      } catch (err) {
+        console.warn('Supabase deleteServiceLogAsync error:', err);
+      }
+    }
+
+    if (target && target.reset_service_cycle) {
+      const vehicle = this.getVehicles().find((v) => v.id === target.vehicle_id);
+      if (vehicle) {
+        const prevResetLog = remaining
+          .filter((s) => s.vehicle_id === target.vehicle_id && s.reset_service_cycle)
+          .sort((a, b) =>
+            b.service_odometer !== a.service_odometer
+              ? b.service_odometer - a.service_odometer
+              : b.service_date > a.service_date
+              ? 1
+              : -1
+          )[0];
+
+        if (prevResetLog) {
+          this.saveVehicle({
+            id: vehicle.id,
+            registration_number: vehicle.registration_number,
+            model: vehicle.model,
+            fuel_type: vehicle.fuel_type,
+            is_active: vehicle.is_active,
+            last_service_odometer: prevResetLog.service_odometer,
+            next_service_odometer:
+              prevResetLog.next_due_odometer ??
+              computeNextServiceMilestone(
+                prevResetLog.service_odometer,
+                Number(vehicle.service_interval_km || DEFAULT_SERVICE_INTERVAL_KM)
+              ),
+            last_service_date: prevResetLog.service_date,
+          });
+        }
+      }
+    }
+
     return true;
   }
 

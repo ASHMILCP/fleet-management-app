@@ -1,4 +1,4 @@
-import { DetailedReportItem, DutySessionReportItem, LoginAuditItem, OdometerReportRow } from '@/types';
+import { DetailedReportItem, DutySessionReportItem, LoginAuditItem, OdometerReportRow, ServiceReportRow } from '@/types';
 import { formatDateTimeIST } from '@/lib/timezone';
 
 export function exportToCSV(items: DetailedReportItem[], filename: string = 'fleet-report.csv') {
@@ -281,6 +281,71 @@ export function exportOdometerLogsToCSV(
     totalPetrol.toFixed(2),
     totalFuel.toFixed(2),
     avgFuelPerKm,
+    '',
+    '',
+  ];
+
+  const csvContent =
+    '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(',')), totalRow.join(',')].join('\r\n');
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function exportServiceLogsToCSV(
+  items: ServiceReportRow[],
+  filename: string = 'vehicle-service-history.csv'
+) {
+  if (!items || items.length === 0) {
+    alert('No service records available to export');
+    return;
+  }
+
+  const headers = [
+    'Service Date',
+    'Vehicle Plate',
+    'Service Type',
+    'Odometer at Service (KM)',
+    'Next Due (KM)',
+    'Bill Amount (₹)',
+    'Resets 20K Cycle',
+    'Workshop / Garage',
+    'Logged By',
+    'Notes',
+  ];
+
+  const rows = items.map((item) => [
+    item.service_date,
+    `"${(item.vehicle_reg || 'Unassigned').replace(/"/g, '""')}"`,
+    item.service_type,
+    item.service_odometer.toFixed(1),
+    item.next_due_odometer !== null && item.next_due_odometer !== undefined
+      ? item.next_due_odometer.toFixed(1)
+      : '-',
+    item.bill_amount.toFixed(2),
+    item.reset_service_cycle ? 'Yes' : 'No',
+    `"${(item.workshop_name || '').replace(/"/g, '""')}"`,
+    `"${item.logged_by_name.replace(/"/g, '""')} (${item.logged_by_role})"`,
+    `"${(item.notes || '').replace(/"/g, '""')}"`,
+  ]);
+
+  const totalBill = items.reduce((s, r) => s + Number(r.bill_amount || 0), 0);
+  const totalRow = [
+    'TOTAL',
+    `"${items.length} Services"`,
+    '',
+    '',
+    '',
+    totalBill.toFixed(2),
+    '',
+    '',
     '',
     '',
   ];

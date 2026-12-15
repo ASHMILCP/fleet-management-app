@@ -36,7 +36,66 @@ export interface Vehicle {
   fuel_type: FuelType;
   is_active: boolean;
   current_odometer?: number | null;
+  service_interval_km?: number | null;
+  last_service_odometer?: number | null;
+  next_service_odometer?: number | null;
+  last_service_date?: string | null;
   created_at: string;
+}
+
+export type ServiceLogType =
+  | 'PERIODIC_20K'
+  | 'OIL_FILTER'
+  | 'BRAKES_TIRES'
+  | 'REPAIR'
+  | 'OTHER';
+
+export interface VehicleServiceLog {
+  id: string;
+  vehicle_id: string;
+  driver_id?: string | null;
+  logged_by_id?: string | null;
+  logged_by_name?: string;
+  logged_by_role?: UserRole;
+  service_date: string; // YYYY-MM-DD (IST)
+  service_odometer: number;
+  next_due_odometer?: number | null;
+  bill_amount: number;
+  service_type: ServiceLogType;
+  reset_service_cycle: boolean;
+  workshop_name?: string;
+  notes?: string;
+  created_at: string;
+  updated_at?: string;
+  vehicle?: Vehicle;
+}
+
+export interface VehicleServiceStatus {
+  intervalKm: number;
+  currentOdometer: number;
+  lastServiceOdometer: number;
+  nextDueOdometer: number;
+  kmRemaining: number;
+  progressPercent: number;
+  status: 'OK' | 'DUE_SOON' | 'OVERDUE';
+}
+
+export interface ServiceReportRow {
+  id: string;
+  service_date: string;
+  vehicle_id: string;
+  vehicle_reg: string;
+  vehicle_model?: string;
+  service_type: ServiceLogType;
+  service_odometer: number;
+  next_due_odometer: number | null;
+  bill_amount: number;
+  reset_service_cycle: boolean;
+  logged_by_name: string;
+  logged_by_role: UserRole;
+  workshop_name?: string;
+  notes?: string;
+  raw: VehicleServiceLog;
 }
 
 export type OdometerLogSource = 'LOGOUT' | 'MANUAL' | 'ADMIN';

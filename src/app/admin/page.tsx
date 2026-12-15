@@ -34,10 +34,14 @@ import {
   Search,
   Filter,
   CheckCircle,
+  Wrench,
+  AlertTriangle,
 } from 'lucide-react';
 import { AdminProfileModal } from '@/components/admin/AdminProfileModal';
 import { EditTripModal } from '@/components/admin/EditTripModal';
 import { EditDutySessionModal } from '@/components/admin/EditDutySessionModal';
+import { AddServiceDialog } from '@/components/shared/AddServiceDialog';
+import { computeVehicleServiceStatus } from '@/lib/service';
 import { subscribeToDutyNotifications } from '@/lib/notifications';
 
 export default function AdminDashboard() {
@@ -65,6 +69,8 @@ export default function AdminDashboard() {
   const [editingTripReportItem, setEditingTripReportItem] = useState<DetailedReportItem | null>(null);
   const [editingDutySession, setEditingDutySession] = useState<DutySessionReportItem | null>(null);
   const [isEditDutyOpen, setIsEditDutyOpen] = useState(false);
+  const [isServiceDialogOpen, setIsServiceDialogOpen] = useState(false);
+  const [serviceVehicleId, setServiceVehicleId] = useState<string | undefined>(undefined);
 
   // Filter states for Trip Entry Logs
   const [tripDateFilter, setTripDateFilter] = useState<'TODAY' | 'YESTERDAY' | 'WEEK' | 'ALL' | 'CUSTOM'>('TODAY');
@@ -294,6 +300,19 @@ export default function AdminDashboard() {
           <Button
             variant="outline"
             size="sm"
+            onClick={() => {
+              setServiceVehicleId(undefined);
+              setIsServiceDialogOpen(true);
+            }}
+            className="border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100"
+            leftIcon={<Wrench className="w-4 h-4 text-emerald-600" />}
+          >
+            + Log Service
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => setIsAdminModalOpen(true)}
             leftIcon={<KeyRound className="w-4 h-4 text-purple-600" />}
           >
@@ -352,6 +371,90 @@ export default function AdminDashboard() {
           variant="purple"
         />
       </div>
+
+      {/* VEHICLE 20K SERVICE ALERTS & NEXT SCHEDULE */}
+      {vehicles.length > 0 && (() => {
+        const serviceItems = vehicles
+          .filter((v) => v.is_active)
+          .map((v) => ({ vehicle: v, svc: computeVehicleServiceStatus(v) }));
+        const alerts = serviceItems.filter((x) => x.svc.status !== 'OK');
+        const primary = alerts[0] || serviceItems[0];
+        if (!primary) return null;
+
+        return (
+          <div
+            className={`p-4 rounded-2xl border shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              alerts.some((a) => a.svc.status === 'OVERDUE')
+                ? 'bg-rose-50 border-rose-300 text-rose-950'
+                : alerts.length > 0
+                ? 'bg-amber-50 border-amber-300 text-amber-950'
+                : 'bg-white border-slate-200/80 text-slate-900'
+            }`}
+          >
+            <div className="flex items-start sm:items-center gap-3">
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  alerts.some((a) => a.svc.status === 'OVERDUE')
+                    ? 'bg-rose-100 text-rose-600'
+                    : alerts.length > 0
+                    ? 'bg-amber-100 text-amber-600'
+                    : 'bg-emerald-50 text-emerald-600'
+                }`}
+              >
+                {alerts.length > 0 ? <AlertTriangle className="w-5 h-5" /> : <Wrench className="w-5 h-5" />}
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-bold">
+                    {alerts.length > 0
+                      ? `${alerts.length} Vehicle(s) Due for 20K Periodic Service`
+                      : `20K Service Schedule On Track`}
+                  </span>
+                  <Badge
+                    variant={
+                      primary.svc.status === 'OVERDUE'
+                        ? 'danger'
+                        : primary.svc.status === 'DUE_SOON'
+                        ? 'warning'
+                        : 'success'
+                    }
+                    size="sm"
+                  >
+                    {primary.vehicle.registration_number}:{' '}
+                    {primary.svc.status === 'OVERDUE'
+                      ? `Overdue ${Math.abs(primary.svc.kmRemaining).toLocaleString()} km`
+                      : primary.svc.status === 'DUE_SOON'
+                      ? `Due in ${primary.svc.kmRemaining.toLocaleString()} km`
+                      : `${primary.svc.kmRemaining.toLocaleString()} km left`}
+                  </Badge>
+                </div>
+                <p className="text-xs text-slate-600 mt-0.5 font-mono">
+                  {primary.vehicle.registration_number} &bull; Current: <strong>{primary.svc.currentOdometer.toLocaleString()} km</strong> &bull; Next Service Due: <strong>{primary.svc.nextDueOdometer.toLocaleString()} km</strong>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                variant={alerts.length > 0 ? 'primary' : 'outline'}
+                size="sm"
+                onClick={() => {
+                  setServiceVehicleId(primary.vehicle.id);
+                  setIsServiceDialogOpen(true);
+                }}
+                leftIcon={<Wrench className="w-4 h-4" />}
+              >
+                Mark Service Done
+              </Button>
+              <Link href="/admin/vehicles">
+                <Button variant="outline" size="sm">
+                  All Vehicles
+                </Button>
+              </Link>
+            </div>
+          </div>
+        );
+      })()}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {/* Today's KM */}
@@ -1022,6 +1125,18 @@ export default function AdminDashboard() {
           setEditingDutySession(null);
         }}
         session={editingDutySession}
+        onSaved={loadDashboardData}
+      />
+
+      {/* MARK VEHICLE SERVICE DONE MODAL */}
+      <AddServiceDialog
+        mode="ADMIN"
+        defaultVehicleId={serviceVehicleId}
+        isOpen={isServiceDialogOpen}
+        onClose={() => {
+          setIsServiceDialogOpen(false);
+          setServiceVehicleId(undefined);
+        }}
         onSaved={loadDashboardData}
       />
     </div>

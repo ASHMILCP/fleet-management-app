@@ -7,6 +7,8 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { VehicleModal } from '@/components/admin/VehicleModal';
+import { AddServiceDialog } from '@/components/shared/AddServiceDialog';
+import { computeVehicleServiceStatus } from '@/lib/service';
 import {
   Truck,
   Plus,
@@ -16,6 +18,7 @@ import {
   Trash2,
   Search,
   CheckCircle2,
+  Wrench,
 } from 'lucide-react';
 
 export default function AdminVehiclesPage() {
@@ -23,6 +26,8 @@ export default function AdminVehiclesPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
+  const [isServiceDialogOpen, setIsServiceDialogOpen] = useState(false);
+  const [serviceVehicleId, setServiceVehicleId] = useState<string | undefined>(undefined);
 
   const loadData = async () => {
     setVehicles(FleetStore.getVehicles());
@@ -122,12 +127,15 @@ export default function AdminVehiclesPage() {
                 <th className="py-3.5 px-4">Vehicle Model</th>
                 <th className="py-3.5 px-4">Fuel Type</th>
                 <th className="py-3.5 px-4 text-right">Current Odometer</th>
+                <th className="py-3.5 px-4">Next 20K Service</th>
                 <th className="py-3.5 px-4 text-center">Status</th>
                 <th className="py-3.5 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredVehicles.map((vehicle) => (
+              {filteredVehicles.map((vehicle) => {
+                const svc = computeVehicleServiceStatus(vehicle);
+                return (
                 <tr key={vehicle.id} className="hover:bg-slate-50/60 transition-colors">
                   <td className="py-4 px-4 font-bold text-slate-900 font-mono text-sm">
                     <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-900">
@@ -156,6 +164,41 @@ export default function AdminVehiclesPage() {
                       : <span className="text-slate-400 font-normal italic">Not set</span>}
                   </td>
 
+                  <td className="py-4 px-4 min-w-[170px]">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs font-mono">
+                        <span className="font-bold text-slate-800">
+                          {svc.nextDueOdometer.toLocaleString()} km
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                            svc.status === 'OVERDUE'
+                              ? 'bg-rose-100 text-rose-800'
+                              : svc.status === 'DUE_SOON'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-emerald-100 text-emerald-800'
+                          }`}
+                        >
+                          {svc.status === 'OVERDUE'
+                            ? `-${Math.abs(svc.kmRemaining).toLocaleString()} km`
+                            : `${svc.kmRemaining.toLocaleString()} left`}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            svc.status === 'OVERDUE'
+                              ? 'bg-rose-500'
+                              : svc.status === 'DUE_SOON'
+                              ? 'bg-amber-500'
+                              : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${svc.progressPercent}%` }}
+                        />
+                      </div>
+                    </div>
+                  </td>
+
                   <td className="py-4 px-4 text-center">
                     <Badge variant={vehicle.is_active ? 'success' : 'neutral'} size="sm">
                       {vehicle.is_active ? 'In Service' : 'Deactivated'}
@@ -164,6 +207,18 @@ export default function AdminVehiclesPage() {
 
                   <td className="py-4 px-4 text-right">
                     <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setServiceVehicleId(vehicle.id);
+                          setIsServiceDialogOpen(true);
+                        }}
+                        title="Mark Service Done & Log Bill"
+                        className="p-1.5 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors"
+                      >
+                        <Wrench className="w-4 h-4" />
+                      </button>
+
                       <button
                         onClick={() => handleOpenEdit(vehicle)}
                         title="Edit Vehicle"
@@ -194,7 +249,8 @@ export default function AdminVehiclesPage() {
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -238,7 +294,30 @@ export default function AdminVehiclesPage() {
                 </div>
               </div>
 
+              <div className="flex items-center justify-between gap-2 text-xs bg-slate-50 p-2.5 rounded-xl border border-slate-200/70 font-mono">
+                <span className="text-slate-500 font-sans">
+                  Next 20K Service: <strong className="font-mono text-slate-900">{computeVehicleServiceStatus(vehicle).nextDueOdometer.toLocaleString()} km</strong>
+                </span>
+                <span className="font-bold text-emerald-700">
+                  {computeVehicleServiceStatus(vehicle).kmRemaining >= 0
+                    ? `${computeVehicleServiceStatus(vehicle).kmRemaining.toLocaleString()} km left`
+                    : `Overdue ${Math.abs(computeVehicleServiceStatus(vehicle).kmRemaining).toLocaleString()} km`}
+                </span>
+              </div>
+
               <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-50">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setServiceVehicleId(vehicle.id);
+                    setIsServiceDialogOpen(true);
+                  }}
+                  className="text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+                  leftIcon={<Wrench className="w-3.5 h-3.5" />}
+                >
+                  Service
+                </Button>
                 <Button
                   variant="outline"
                   size="sm"
@@ -289,6 +368,17 @@ export default function AdminVehiclesPage() {
         onClose={() => setIsModalOpen(false)}
         vehicle={editingVehicle}
         onSave={loadData}
+      />
+
+      <AddServiceDialog
+        mode="ADMIN"
+        defaultVehicleId={serviceVehicleId}
+        isOpen={isServiceDialogOpen}
+        onClose={() => {
+          setIsServiceDialogOpen(false);
+          setServiceVehicleId(undefined);
+        }}
+        onSaved={loadData}
       />
     </div>
   );

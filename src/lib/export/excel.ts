@@ -1,4 +1,4 @@
-import { DetailedReportItem, DutySessionReportItem, LoginAuditItem, OdometerReportRow } from '@/types';
+import { DetailedReportItem, DutySessionReportItem, LoginAuditItem, OdometerReportRow, ServiceReportRow } from '@/types';
 import { formatDateTimeIST } from '@/lib/timezone';
 import * as XLSX from 'xlsx';
 
@@ -224,6 +224,49 @@ export function exportOdometerLogsToExcel(
   const worksheet = XLSX.utils.json_to_sheet(dataRows);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Odometer & Daily KM');
+  XLSX.writeFile(workbook, filename);
+}
+
+export function exportServiceLogsToExcel(
+  items: ServiceReportRow[],
+  filename: string = 'vehicle-service-history.xlsx'
+) {
+  if (!items || items.length === 0) {
+    alert('No service records available to export');
+    return;
+  }
+
+  const dataRows = items.map((item) => ({
+    'Service Date': item.service_date,
+    'Vehicle Plate': item.vehicle_reg || 'Unassigned',
+    'Service Type': item.service_type,
+    'Odometer at Service (KM)': item.service_odometer,
+    'Next Due (KM)': item.next_due_odometer ?? '',
+    'Bill Amount (₹)': item.bill_amount,
+    'Resets 20K Cycle': item.reset_service_cycle ? 'Yes' : 'No',
+    'Workshop / Garage': item.workshop_name || '',
+    'Logged By': `${item.logged_by_name} (${item.logged_by_role})`,
+    'Notes': item.notes || '',
+  }));
+
+  const totalBill = items.reduce((s, r) => s + Number(r.bill_amount || 0), 0);
+
+  dataRows.push({
+    'Service Date': 'TOTAL',
+    'Vehicle Plate': `${items.length} Services`,
+    'Service Type': '' as any,
+    'Odometer at Service (KM)': '' as any,
+    'Next Due (KM)': '',
+    'Bill Amount (₹)': parseFloat(totalBill.toFixed(2)),
+    'Resets 20K Cycle': '',
+    'Workshop / Garage': '',
+    'Logged By': '',
+    'Notes': '',
+  });
+
+  const worksheet = XLSX.utils.json_to_sheet(dataRows);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Service History');
   XLSX.writeFile(workbook, filename);
 }
 

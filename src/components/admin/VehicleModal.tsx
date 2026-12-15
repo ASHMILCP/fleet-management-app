@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { Vehicle, FuelType } from '@/types';
 import { FleetStore } from '@/lib/store';
+import { computeNextServiceMilestone, DEFAULT_SERVICE_INTERVAL_KM } from '@/lib/service';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 
@@ -23,6 +24,10 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
   const [model, setModel] = useState('');
   const [fuelType, setFuelType] = useState<FuelType>('CNG');
   const [currentOdometer, setCurrentOdometer] = useState<string>('');
+  const [serviceIntervalKm, setServiceIntervalKm] = useState<string>('20000');
+  const [lastServiceOdometer, setLastServiceOdometer] = useState<string>('');
+  const [nextServiceOdometer, setNextServiceOdometer] = useState<string>('20000');
+  const [lastServiceDate, setLastServiceDate] = useState<string>('');
   const [isActive, setIsActive] = useState(true);
 
   useEffect(() => {
@@ -36,12 +41,29 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
             ? String(vehicle.current_odometer)
             : ''
         );
+        const interval = vehicle.service_interval_km || DEFAULT_SERVICE_INTERVAL_KM;
+        setServiceIntervalKm(String(interval));
+        setLastServiceOdometer(
+          vehicle.last_service_odometer !== null && vehicle.last_service_odometer !== undefined
+            ? String(vehicle.last_service_odometer)
+            : ''
+        );
+        setNextServiceOdometer(
+          vehicle.next_service_odometer !== null && vehicle.next_service_odometer !== undefined
+            ? String(vehicle.next_service_odometer)
+            : String(interval)
+        );
+        setLastServiceDate(vehicle.last_service_date || '');
         setIsActive(vehicle.is_active);
       } else {
         setRegistrationNumber('');
         setModel('');
         setFuelType('CNG');
         setCurrentOdometer('');
+        setServiceIntervalKm('20000');
+        setLastServiceOdometer('');
+        setNextServiceOdometer('20000');
+        setLastServiceDate('');
         setIsActive(true);
       }
     }
@@ -60,12 +82,20 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
       return;
     }
 
+    const parsedInterval = serviceIntervalKm.trim() ? parseFloat(serviceIntervalKm) : DEFAULT_SERVICE_INTERVAL_KM;
+    const parsedLastSvc = lastServiceOdometer.trim() ? parseFloat(lastServiceOdometer) : null;
+    const parsedNextSvc = nextServiceOdometer.trim() ? parseFloat(nextServiceOdometer) : null;
+
     FleetStore.saveVehicle({
       id: vehicle?.id,
       registration_number: registrationNumber.toUpperCase().trim(),
       model: model.trim(),
       fuel_type: fuelType,
       current_odometer: parsedOdo,
+      service_interval_km: parsedInterval > 0 ? parsedInterval : DEFAULT_SERVICE_INTERVAL_KM,
+      last_service_odometer: parsedLastSvc,
+      next_service_odometer: parsedNextSvc,
+      last_service_date: lastServiceDate.trim() || null,
       is_active: isActive,
     });
 
@@ -155,6 +185,75 @@ export const VehicleModal: React.FC<VehicleModalProps> = ({
           <p className="text-[11px] text-slate-500 mt-1">
             Used as baseline to auto-calculate Day 1 KM. Automatically updates on driver logout.
           </p>
+        </div>
+
+        {/* 20K PERIODIC SERVICE SCHEDULE */}
+        <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+          <div className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+            Periodic Service Schedule (Every 20,000 KM)
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1 uppercase">
+                Service Interval (KM)
+              </label>
+              <input
+                type="number"
+                step="1000"
+                min="1000"
+                value={serviceIntervalKm}
+                onChange={(e) => setServiceIntervalKm(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 text-xs font-mono font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1 uppercase">
+                Last Service Odometer (KM)
+              </label>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                value={lastServiceOdometer}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLastServiceOdometer(val);
+                  const num = parseFloat(val);
+                  const intv = parseFloat(serviceIntervalKm) || DEFAULT_SERVICE_INTERVAL_KM;
+                  if (!isNaN(num) && num >= 0) {
+                    setNextServiceOdometer(String(computeNextServiceMilestone(num, intv)));
+                  }
+                }}
+                placeholder="e.g. 20590"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 text-xs font-mono font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1 uppercase">
+                Next Service Due (KM)
+              </label>
+              <input
+                type="number"
+                step="100"
+                min="0"
+                value={nextServiceOdometer}
+                onChange={(e) => setNextServiceOdometer(e.target.value)}
+                placeholder="e.g. 40000"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 text-xs font-mono font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1 uppercase">
+                Last Service Date
+              </label>
+              <input
+                type="date"
+                value={lastServiceDate}
+                onChange={(e) => setLastServiceDate(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 text-xs font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              />
+            </div>
+          </div>
         </div>
 
         <div className="flex items-center gap-3 pt-2">

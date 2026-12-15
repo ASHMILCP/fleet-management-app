@@ -3,7 +3,16 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { FleetStore } from '@/lib/store';
-import { Profile, FuelLog, UberEarning, VehicleOdometerLog, DriverTodaySummary } from '@/types';
+import {
+  Profile,
+  FuelLog,
+  UberEarning,
+  Vehicle,
+  VehicleOdometerLog,
+  VehicleServiceLog,
+  DriverTodaySummary,
+} from '@/types';
+import { computeVehicleServiceStatus } from '@/lib/service';
 import {
   getTodayDateIST,
   getYesterdayDateIST,
@@ -15,6 +24,7 @@ import { DutyToggle } from '@/components/driver/DutyToggle';
 import { AddFuelDialog } from '@/components/driver/AddFuelDialog';
 import { AddUberEarningsDialog } from '@/components/driver/AddUberEarningsDialog';
 import { AddOdometerDialog } from '@/components/driver/AddOdometerDialog';
+import { AddServiceDialog, SERVICE_TYPE_LABELS } from '@/components/shared/AddServiceDialog';
 import { TodaySummaryCard } from '@/components/driver/TodaySummaryCard';
 import { deleteTripAction } from '@/actions/trips';
 import { deleteFuelLogAction } from '@/actions/fuel';
@@ -32,6 +42,9 @@ import {
   Edit2,
   History,
   Gauge,
+  Wrench,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
 
 export default function DriverDashboard() {
@@ -40,8 +53,10 @@ export default function DriverDashboard() {
   const [isFuelDialogOpen, setIsFuelDialogOpen] = useState(false);
   const [isUberDialogOpen, setIsUberDialogOpen] = useState(false);
   const [isOdometerDialogOpen, setIsOdometerDialogOpen] = useState(false);
+  const [isServiceDialogOpen, setIsServiceDialogOpen] = useState(false);
   const [editingUber, setEditingUber] = useState<UberEarning | null>(null);
   const [editingOdometer, setEditingOdometer] = useState<VehicleOdometerLog | null>(null);
+  const [editingService, setEditingService] = useState<VehicleServiceLog | null>(null);
   const [todaySummary, setTodaySummary] = useState<DriverTodaySummary>({
     dutySession: null,
     startTime: null,
@@ -61,6 +76,8 @@ export default function DriverDashboard() {
   const [todayFuelLogs, setTodayFuelLogs] = useState<FuelLog[]>([]);
   const [recentUberLogs, setRecentUberLogs] = useState<UberEarning[]>([]);
   const [recentOdometerLogs, setRecentOdometerLogs] = useState<VehicleOdometerLog[]>([]);
+  const [driverVehicle, setDriverVehicle] = useState<Vehicle | null>(null);
+  const [vehicleServiceLogs, setVehicleServiceLogs] = useState<VehicleServiceLog[]>([]);
   const [refreshIndex, setRefreshIndex] = useState(0);
 
   const refreshData = useCallback(async () => {
@@ -73,14 +90,25 @@ export default function DriverDashboard() {
     setCurrentUser(user);
 
     try {
-      const [summary, allFuel, allUber, allOdometer] = await Promise.all([
+      const [summary, allFuel, allUber, allOdometer, allService] = await Promise.all([
         FleetStore.fetchDriverTodaySummaryAsync(user.id),
         FleetStore.fetchFuelLogsAsync(),
         FleetStore.fetchUberEarningsAsync(),
         FleetStore.fetchOdometerLogsAsync(),
+        FleetStore.fetchServiceLogsAsync(),
       ]);
 
       setTodaySummary(summary);
+
+      const allVeh = FleetStore.getVehicles();
+      const driverVehicleId = summary?.dutySession?.vehicle_id || user.assigned_vehicle_id || allVeh[0]?.id;
+      const vehObj = allVeh.find((v) => v.id === driverVehicleId) || null;
+      setDriverVehicle(vehObj);
+
+      const vehServices = driverVehicleId
+        ? allService.filter((s) => s.vehicle_id === driverVehicleId)
+        : allService;
+      setVehicleServiceLogs(vehServices);
 
       const today = getTodayDateIST();
       const userFuelToday = allFuel.filter(
@@ -98,7 +126,6 @@ export default function DriverDashboard() {
         });
       setRecentUberLogs(userUberRecent);
 
-      const driverVehicleId = summary?.dutySession?.vehicle_id || user.assigned_vehicle_id;
       const userOdoRecent = allOdometer
         .filter(
           (o) =>
@@ -157,6 +184,18 @@ export default function DriverDashboard() {
       alert('Could not delete odometer reading: ' + (err.message || 'Error'));
     }
   };
+
+  const handleDeleteService = async (serviceId: string) => {
+    if (!window.confirm('Delete this service record?')) return;
+    try {
+      await FleetStore.deleteServiceLogAsync(serviceId);
+      handleStateChange();
+    } catch (err: any) {
+      alert('Could not delete service record: ' + (err.message || 'Error'));
+    }
+  };
+
+  const serviceStatus = driverVehicle ? computeVehicleServiceStatus(driverVehicle) : null;
 
   return (
     <div className="space-y-6">
@@ -227,6 +266,18 @@ export default function DriverDashboard() {
             variant="secondary"
             size="md"
             onClick={() => {
+              setEditingService(null);
+              setIsServiceDialogOpen(true);
+            }}
+            className="border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800"
+            leftIcon={<Wrench className="w-4 h-4 text-emerald-600" />}
+          >
+            Log Service
+          </Button>
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => {
               setEditingUber(null);
               setIsUberDialogOpen(true);
             }}
@@ -244,6 +295,77 @@ export default function DriverDashboard() {
           driverId={currentUser.id}
           onDutyChanged={handleStateChange}
         />
+      )}
+
+      {/* VEHICLE 20K SERVICE STATUS & DUE REMINDER */}
+      {driverVehicle && serviceStatus && (
+        <div
+          className={`p-4 rounded-2xl border shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            serviceStatus.status === 'OVERDUE'
+              ? 'bg-rose-50 border-rose-300 text-rose-950'
+              : serviceStatus.status === 'DUE_SOON'
+              ? 'bg-amber-50 border-amber-300 text-amber-950'
+              : 'bg-white border-slate-200/80 text-slate-900'
+          }`}
+        >
+          <div className="flex items-start sm:items-center gap-3">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                serviceStatus.status === 'OVERDUE'
+                  ? 'bg-rose-100 text-rose-600'
+                  : serviceStatus.status === 'DUE_SOON'
+                  ? 'bg-amber-100 text-amber-600'
+                  : 'bg-emerald-50 text-emerald-600'
+              }`}
+            >
+              {serviceStatus.status === 'OK' ? (
+                <CheckCircle2 className="w-5 h-5" />
+              ) : (
+                <AlertTriangle className="w-5 h-5" />
+              )}
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold">
+                  {driverVehicle.registration_number} — 20K Service Tracker
+                </span>
+                <Badge
+                  variant={
+                    serviceStatus.status === 'OVERDUE'
+                      ? 'danger'
+                      : serviceStatus.status === 'DUE_SOON'
+                      ? 'warning'
+                      : 'success'
+                  }
+                  size="sm"
+                >
+                  {serviceStatus.status === 'OVERDUE'
+                    ? `Overdue by ${Math.abs(serviceStatus.kmRemaining).toLocaleString()} km`
+                    : serviceStatus.status === 'DUE_SOON'
+                    ? `Due in ${serviceStatus.kmRemaining.toLocaleString()} km`
+                    : `${serviceStatus.kmRemaining.toLocaleString()} km left`}
+                </Badge>
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5 font-mono">
+                Current: <strong>{serviceStatus.currentOdometer.toLocaleString()} km</strong> &bull; Last Service:{' '}
+                <strong>{serviceStatus.lastServiceOdometer.toLocaleString()} km</strong> &bull; Next Service Due:{' '}
+                <strong>{serviceStatus.nextDueOdometer.toLocaleString()} km</strong>
+              </p>
+            </div>
+          </div>
+
+          <Button
+            variant={serviceStatus.status === 'OK' ? 'outline' : 'primary'}
+            size="sm"
+            onClick={() => {
+              setEditingService(null);
+              setIsServiceDialogOpen(true);
+            }}
+            leftIcon={<Wrench className="w-4 h-4" />}
+          >
+            Mark Service Done
+          </Button>
+        </div>
       )}
 
       {/* 3. TODAY'S SUMMARY CARD */}
@@ -625,6 +747,115 @@ export default function DriverDashboard() {
               </div>
             )}
           </Card>
+
+          {/* Vehicle Service History & Bills */}
+          <Card
+            title={
+              <div className="flex items-center gap-2">
+                <Wrench className="w-4 h-4 text-emerald-600" />
+                <span>Vehicle Service History ({vehicleServiceLogs.length})</span>
+              </div>
+            }
+            subtitle={
+              driverVehicle
+                ? `${driverVehicle.registration_number} • Periodic service every ${(driverVehicle.service_interval_km || 20000).toLocaleString()} km`
+                : 'Periodic 20K services & workshop bills'
+            }
+            action={
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setEditingService(null);
+                  setIsServiceDialogOpen(true);
+                }}
+                className="h-8 px-2.5 text-xs text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 border-emerald-200"
+                leftIcon={<PlusCircle className="w-3.5 h-3.5" />}
+              >
+                + Mark Service
+              </Button>
+            }
+          >
+            {vehicleServiceLogs.length === 0 ? (
+              <div className="text-center py-6 text-slate-400">
+                <Wrench className="w-8 h-8 mx-auto mb-1 opacity-30 stroke-[1.5]" />
+                <p className="text-xs font-semibold text-slate-600">No service bills recorded yet</p>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  When a 20K service or repair is completed, click &ldquo;Mark Service&rdquo; above to save the bill.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {vehicleServiceLogs.slice(0, 6).map((svc) => {
+                  const canDriverModify =
+                    svc.logged_by_id === currentUser?.id && isTodayOrYesterdayIST(svc.service_date);
+                  return (
+                    <div
+                      key={svc.id}
+                      className="py-3 flex items-center justify-between hover:bg-slate-50/50 rounded-xl px-2 transition-colors gap-2"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Badge variant={svc.reset_service_cycle ? 'success' : 'neutral'} size="sm">
+                          {SERVICE_TYPE_LABELS[svc.service_type] || svc.service_type}
+                        </Badge>
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-900 truncate">
+                            {svc.workshop_name || svc.notes || 'Vehicle Maintenance'}
+                          </div>
+                          <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap font-mono">
+                            <span>{svc.service_date}</span>
+                            <span>&bull;</span>
+                            <span>At {svc.service_odometer.toLocaleString()} km</span>
+                            {svc.next_due_odometer != null && (
+                              <>
+                                <span>&bull;</span>
+                                <span className="text-emerald-700 font-semibold">
+                                  Next: {svc.next_due_odometer.toLocaleString()} km
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right mr-1">
+                          <span className="text-base font-extrabold text-slate-900 font-mono">
+                            {formatCurrencyINR(svc.bill_amount)}
+                          </span>
+                          <span className="text-[10px] text-slate-400 block">
+                            By {svc.logged_by_role || 'ADMIN'}
+                          </span>
+                        </div>
+                        {canDriverModify && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingService(svc);
+                                setIsServiceDialogOpen(true);
+                              }}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+                              title="Edit Service Record"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteService(svc.id)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                              title="Delete Service Record"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
         </div>
       </div>
 
@@ -656,6 +887,18 @@ export default function DriverDashboard() {
             onClose={() => {
               setIsOdometerDialogOpen(false);
               setEditingOdometer(null);
+            }}
+            onSaved={handleStateChange}
+          />
+          <AddServiceDialog
+            mode="DRIVER"
+            driverId={currentUser.id}
+            defaultVehicleId={driverVehicle?.id || todaySummary?.dutySession?.vehicle_id || currentUser.assigned_vehicle_id}
+            editingLog={editingService}
+            isOpen={isServiceDialogOpen}
+            onClose={() => {
+              setIsServiceDialogOpen(false);
+              setEditingService(null);
             }}
             onSaved={handleStateChange}
           />
