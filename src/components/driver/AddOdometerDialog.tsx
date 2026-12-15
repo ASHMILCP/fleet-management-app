@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { Vehicle, VehicleOdometerLog } from '@/types';
 import { FleetStore } from '@/lib/store';
 import { PreviousOdometerResult } from '@/lib/odometer';
-import { getTodayDateIST, getYesterdayDateIST } from '@/lib/timezone';
+import { getTodayDateIST, getYesterdayDateIST, getDateISTFromTimestamp } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Gauge, Calendar, Car, CheckCircle2, AlertTriangle, ArrowRight } from 'lucide-react';
@@ -60,9 +60,9 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
       return;
     }
 
+    const activeDuty = driverId ? FleetStore.getActiveDutySession(driverId) : undefined;
     let resolvedVehicleId = defaultVehicleId || '';
     if (!resolvedVehicleId && driverId) {
-      const activeDuty = FleetStore.getActiveDutySession(driverId);
       const drv = FleetStore.getDrivers().find((d) => d.id === driverId) || FleetStore.getCurrentUser();
       resolvedVehicleId = activeDuty?.vehicle_id || drv?.assigned_vehicle_id || '';
     }
@@ -71,7 +71,7 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
     }
 
     setVehicleId(resolvedVehicleId);
-    setLogDate(todayStr);
+    setLogDate(activeDuty?.start_time ? getDateISTFromTimestamp(activeDuty.start_time) : todayStr);
     setClosingOdometer('');
     setNotes('');
   }, [isOpen, editingLog, defaultVehicleId, driverId, todayStr]);

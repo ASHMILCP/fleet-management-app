@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { Company, TripType } from '@/types';
 import { FleetStore } from '@/lib/store';
-import { getTodayDateIST, getCurrentTime24IST, formatTimeIST } from '@/lib/timezone';
+import { getTodayDateIST, getDateISTFromTimestamp, getCurrentTime24IST, formatTimeIST } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Navigation, Plus, Calculator, CheckCircle, ArrowRight, Calendar, Clock } from 'lucide-react';
@@ -35,7 +35,8 @@ export const AddTripDialog: React.FC<AddTripDialogProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setTripDate(getTodayDateIST());
+      const activeDuty = FleetStore.getActiveDutySession(driverId);
+      setTripDate(activeDuty?.start_time ? getDateISTFromTimestamp(activeDuty.start_time) : getTodayDateIST());
       setTripTime(getCurrentTime24IST());
       const initialActive = FleetStore.getActiveCompanies();
       setCompanies(initialActive);

@@ -442,7 +442,22 @@ export class FleetStore {
 
   static logout(): void {
     if (typeof window !== 'undefined') {
-      localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
+      try {
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key && key.startsWith('fleet_')) {
+            keysToRemove.push(key);
+          }
+        }
+        Object.values(STORAGE_KEYS).forEach((k) => {
+          if (!keysToRemove.includes(k)) keysToRemove.push(k);
+        });
+        keysToRemove.forEach((k) => localStorage.removeItem(k));
+      } catch {
+        Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
+        localStorage.removeItem(SCHEMA_VERSION_KEY);
+      }
       const pastDate = 'Thu, 01 Jan 1970 00:00:00 GMT';
       const cookieNames = ['fleet_demo_role', 'sb-access-token', 'sb-refresh-token'];
       cookieNames.forEach((name) => {
@@ -2404,9 +2419,23 @@ export class FleetStore {
     return this.getTrips();
   }
 
+  /**
+   * Resolves the YYYY-MM-DD shift START date in Asia/Kolkata from a duty_session_id
+   * or an active shift for driverId, falling back to today's IST date.
+   */
+  private static resolveShiftDateIST(driverId?: string | null, dutySessionId?: string | null): string {
+    const sessions = this.getDutySessions();
+    const matched = dutySessionId
+      ? sessions.find((s) => s.id === dutySessionId)
+      : driverId
+        ? sessions.find((s) => s.driver_id === driverId && s.status === 'ACTIVE')
+        : undefined;
+    return matched?.start_time ? getDateISTFromTimestamp(matched.start_time) : getTodayDateIST();
+  }
+
   static async addTripAsync(trip: Omit<Trip, 'id' | 'created_at'> & { created_at?: string }): Promise<Trip> {
     const newId = generateUUID();
-    const today = trip.trip_date || getTodayDateIST();
+    const today = trip.trip_date || this.resolveShiftDateIST(trip.driver_id, trip.duty_session_id);
     const currentTime24 = trip.trip_time || getCurrentTime24IST();
     const nowIso = new Date().toISOString();
     const isDailyKmEntry = isDailyTotalKmNote(trip.notes);
@@ -3005,7 +3034,7 @@ export class FleetStore {
     notes?: string;
     rejectDuplicate?: boolean;
   }): Promise<{ log: VehicleOdometerLog; dailyKm: number; previousOdometer: number | null }> {
-    const logDate = params.log_date || getTodayDateIST();
+    const logDate = params.log_date || this.resolveShiftDateIST(params.driver_id, params.duty_session_id);
     const closingOdo = parseFloat(Number(params.closing_odometer).toFixed(1));
     if (isNaN(closingOdo) || closingOdo <= 0) {
       throw new Error('Please enter a valid odometer reading greater than 0');
@@ -3550,7 +3579,7 @@ export class FleetStore {
 
   static async addUberEarningAsync(earning: Omit<UberEarning, 'id' | 'created_at'>): Promise<UberEarning> {
     const newId = generateUUID();
-    const today = earning.earnings_date || getTodayDateIST();
+    const today = earning.earnings_date || this.resolveShiftDateIST(earning.driver_id, earning.duty_session_id);
     const category: UberEntryType = earning.category || 'UBER_EARNINGS';
     const newUber: UberEarning = {
       ...earning,

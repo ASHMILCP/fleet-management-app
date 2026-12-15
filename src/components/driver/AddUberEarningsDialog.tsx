@@ -6,6 +6,7 @@ import { UberEarning, UberEntryType } from '@/types';
 import {
   getTodayDateIST,
   getYesterdayDateIST,
+  getDateISTFromTimestamp,
   isTodayOrYesterdayIST,
   formatCurrencyINR,
 } from '@/lib/timezone';
@@ -71,7 +72,10 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
       setAmount('');
       setRidesCount('');
       setNotes('');
-      const targetDate = initialDate || todayIST;
+      const effectiveDrv = driverId || selectedDriverId;
+      const activeDuty = effectiveDrv ? FleetStore.getActiveDutySession(effectiveDrv) : undefined;
+      const shiftStartDate = activeDuty?.start_time ? getDateISTFromTimestamp(activeDuty.start_time) : todayIST;
+      const targetDate = initialDate || shiftStartDate;
       setDate(isDriverMode && !isTodayOrYesterdayIST(targetDate) ? todayIST : targetDate);
     }
   }, [driverId, editingUber, initialDate, isOpen]);
