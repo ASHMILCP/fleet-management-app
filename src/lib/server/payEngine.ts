@@ -613,10 +613,19 @@ export function calculateMonthlyPayFromRows(params: {
   const earnedSoFar = round2(salaryEarned + totalIncentives + (payrollApproved ? bonusAmount : 0));
   const remainingWorkingDays = Math.max(0, workingDaysTarget - daysWorked);
   const dailyAverage = daysWorked > 0 ? round2(earnedSoFar / daysWorked) : 0;
-  const projectedMonthTotal =
-    daysWorked > 0
-      ? round2(earnedSoFar + (earnedSoFar / daysWorked) * remainingWorkingDays)
-      : round2(monthlySalary);
+  // Month-end estimate, by the pay rules: full salary minus the LOP already cut, plus incentives so far,
+  // plus the average incentive per worked day for each day still left this month (if he works them all),
+  // plus the bonus only if it is still possible (no LOP yet).
+  // (The old formula spread salary over worked days only, which over-counted pay after LOP days.)
+  const daysLeftInMonth = isCurrentMonth ? Math.max(0, daysInMonth - evaluatedDays) : 0;
+  const avgIncentivePerWorkedDay = daysWorked > 0 ? totalIncentives / daysWorked : 0;
+  const projectedMonthTotal = round2(
+    Math.max(0, monthlySalary - lopDeduction) +
+      totalIncentives +
+      avgIncentivePerWorkedDay * daysLeftInMonth +
+      (lopDays === 0 ? monthlyBonus : 0)
+  );
+  void remainingWorkingDays;
 
   // Today live insight
   const todayHasClosedNavy = navyDates.has(todayIST);

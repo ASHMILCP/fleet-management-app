@@ -382,7 +382,9 @@ export default function DriverMyEarningsPage() {
 
         {/* Tip Panel (#fff7ed bg, #7c2d12 text) */}
         <div className="bg-[#fff7ed] text-[#7c2d12] rounded-[12px] px-3.5 py-2.5 text-xs font-semibold leading-snug">
-          {today.next_pct !== null
+          {!(today.is_on_shift || Number(today.uber_earnings || 0) > 0)
+            ? L('Start an Uber shift to earn incentive today', 'ഇന്ന് ഇൻസെന്റീവ് നേടാൻ Uber ഷിഫ്റ്റ് തുടങ്ങുക')
+            : today.next_pct !== null
             ? L(
                 `${formatINRWhole(today.amount_to_next)} more and every extra rupee pays you ${today.next_pct}%`,
                 `${formatINRWhole(today.amount_to_next)} കൂടി ആയാൽ അധിക തുകയ്ക്ക് ${today.next_pct}% ലഭിക്കും`
@@ -419,7 +421,14 @@ export default function DriverMyEarningsPage() {
           ) : (
             <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           )}
-          <span>{L('No LOP days this month', 'ഈ മാസം LOP ദിവസം ഇല്ല')}</span>
+          <span>
+            {totals.lop_days === 0
+              ? L('No LOP days so far this month', 'ഈ മാസം ഇതുവരെ LOP ദിവസം ഇല്ല')
+              : L(
+                  `${totals.lop_days} LOP day${totals.lop_days === 1 ? '' : 's'} this month, so the bonus is missed`,
+                  `ഈ മാസം ${totals.lop_days} LOP ദിവസം, അതിനാൽ ബോണസ് ഇല്ല`
+                )}
+          </span>
         </div>
       </div>
 
