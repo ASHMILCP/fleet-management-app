@@ -100,3 +100,10 @@ body {
 .animate-slideUp {
   animation: slideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+/* Laptops and desktops: show everything about 10% smaller (phones keep full size) */
+@media (min-width: 1024px) {
+  html {
+    font-size: 90%;
+  }
+}
