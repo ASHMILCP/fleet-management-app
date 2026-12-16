@@ -6,6 +6,7 @@ import {
   Company,
   DutySession,
   DutyType,
+  EntrySource,
   Trip,
   TripType,
   FuelLog,
@@ -981,6 +982,7 @@ export class FleetStore {
             odometer_end: row.odometer_end !== null && row.odometer_end !== undefined ? Number(row.odometer_end) : null,
             total_working_minutes: row.total_working_minutes ? Number(row.total_working_minutes) : undefined,
             notes: row.notes,
+            entry_source: (row.entry_source as EntrySource) || 'manual',
             edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
             created_at: row.created_at || row.start_time || new Date().toISOString(),
           }));
@@ -1014,6 +1016,7 @@ export class FleetStore {
             trip_date: row.trip_date || (row.created_at ? row.created_at.split('T')[0] : getTodayDateIST()),
             trip_time: row.trip_time || undefined,
             notes: row.notes,
+            entry_source: (row.entry_source as EntrySource) || 'manual',
             created_at: row.created_at || new Date().toISOString(),
           });
         }
@@ -1058,6 +1061,7 @@ export class FleetStore {
             bill_number: row.bill_number || null,
             log_date: fDate,
             notes: cleanNotes,
+            entry_source: (row.entry_source as EntrySource) || 'manual',
             edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
             created_at: row.created_at || new Date().toISOString(),
           });
@@ -1113,6 +1117,7 @@ export class FleetStore {
               category: cat,
               earnings_date: eDate,
               notes: row.notes,
+              entry_source: (row.entry_source as EntrySource) || 'manual',
               edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
               created_at: row.created_at || new Date().toISOString(),
             });
@@ -1141,6 +1146,7 @@ export class FleetStore {
             closing_odometer: Number(row.closing_odometer || 0),
             daily_km: Number(row.daily_km || 0),
             source: (row.source as OdometerLogSource) || 'LOGOUT',
+            entry_source: (row.entry_source as EntrySource) || 'manual',
             notes: row.notes || undefined,
             edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
             created_at: row.created_at || new Date().toISOString(),
@@ -1172,6 +1178,7 @@ export class FleetStore {
             reset_service_cycle: row.reset_service_cycle !== false,
             workshop_name: row.workshop_name || undefined,
             notes: row.notes || undefined,
+            entry_source: (row.entry_source as EntrySource) || 'manual',
             edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
             created_at: row.created_at || new Date().toISOString(),
             updated_at: row.updated_at || undefined,
@@ -1197,6 +1204,7 @@ export class FleetStore {
             reviewed_by: row.reviewed_by || null,
             reviewed_at: row.reviewed_at || null,
             rejection_reason: row.rejection_reason || null,
+            entry_source: (row.entry_source as EntrySource) || 'manual',
             edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
             created_at: row.created_at || new Date().toISOString(),
             updated_at: row.updated_at || undefined,
@@ -1222,6 +1230,7 @@ export class FleetStore {
             linked_service_log_id: row.linked_service_log_id || null,
             resolved_by: row.resolved_by || null,
             resolved_at: row.resolved_at || null,
+            entry_source: (row.entry_source as EntrySource) || 'manual',
             edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
             created_at: row.created_at || new Date().toISOString(),
             updated_at: row.updated_at || undefined,
@@ -1931,6 +1940,8 @@ export class FleetStore {
     opts?: {
       odometerStart?: number;
       navyEndOdometer?: number;
+      entrySource?: EntrySource;
+      navyEndEntrySource?: EntrySource;
     }
   ): Promise<DutySession> {
     const nowIso = new Date().toISOString();
@@ -1985,6 +1996,7 @@ export class FleetStore {
       total_km: 0,
       odometer_start: effectiveStartOdo ?? null,
       notes: notes || undefined,
+      entry_source: opts?.entrySource || 'manual',
       created_at: nowIso,
     };
 
@@ -2015,6 +2027,7 @@ export class FleetStore {
             log_date: navyStartDate,
             closing_odometer: navyEndVal,
             source: 'NAVY_END',
+            entry_source: opts?.navyEndEntrySource || opts?.entrySource || 'manual',
             notes: `Navy End Odometer (Switched to Uber at ${formatTimeIST(nowIso)})`,
           });
         }
@@ -2130,6 +2143,7 @@ export class FleetStore {
           };
           const fullInsert: Record<string, any> = {
             ...coreInsert,
+            entry_source: newSession.entry_source || 'manual',
             ...(effectiveStartOdo !== undefined ? { odometer_start: effectiveStartOdo } : {}),
           };
 
@@ -2208,6 +2222,7 @@ export class FleetStore {
                 log_date: getDateISTFromTimestamp(s.start_time),
                 closing_odometer: parsedNavyEndOdo,
                 source: 'NAVY_END',
+                entry_source: opts?.navyEndEntrySource || opts?.entrySource || 'manual',
                 notes: `Navy End Odometer (Switched to Uber at ${formatTimeIST(nowIso)})`,
               });
             }
@@ -2275,7 +2290,8 @@ export class FleetStore {
     driverId: string,
     totalKm?: number,
     notes?: string,
-    odometerReading?: number
+    odometerReading?: number,
+    entrySource?: EntrySource
   ): Promise<DutySession | null> {
     const sessions = this.getDutySessions();
     const active = sessions.find((s) => s.driver_id === driverId && s.status === 'ACTIVE');
@@ -2400,6 +2416,7 @@ export class FleetStore {
         log_date: shiftDate,
         closing_odometer: parsedOdo,
         source: 'LOGOUT',
+        entry_source: entrySource || 'manual',
         notes: notes || `${(active?.duty_type || 'NAVY') === 'UBER' ? 'Uber' : 'Navy'} Final Logout Odometer`,
       });
       if (parsedKm === undefined) {
@@ -2435,6 +2452,7 @@ export class FleetStore {
 
           const fullPayload: Record<string, any> = { ...corePayload };
           if (parsedOdo !== undefined) fullPayload.odometer_end = parsedOdo;
+          if (entrySource) fullPayload.entry_source = entrySource;
           if (navyRev) {
             fullPayload.base_revenue = navyRev.baseRevenue;
             fullPayload.extra_minutes = navyRev.extraMinutes;
@@ -2475,6 +2493,7 @@ export class FleetStore {
       }
       if (parsedKm !== undefined) active.total_km = parsedKm;
       if (parsedOdo !== undefined) active.odometer_end = parsedOdo;
+      if (entrySource === 'ai_scan') active.entry_source = 'ai_scan';
       if (notes) active.notes = active.notes ? `${active.notes} | ${notes}` : notes;
       setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
 
@@ -2514,6 +2533,7 @@ export class FleetStore {
             multiplier: 1,
             total_km: parsedKm,
             trip_date: shiftDate,
+            entry_source: entrySource || 'manual',
             notes: `Daily Total KM Run (Uber Shift: ${formatTimeIST(active.start_time)} - ${formatTimeIST(nowIso)})` + (parsedOdo !== undefined ? ` | Odo: ${parsedOdo}` : '') + (notes ? ` | ${notes}` : ''),
           });
         } catch (err) {
@@ -2764,6 +2784,7 @@ export class FleetStore {
             trip_date: row.trip_date || (row.created_at ? row.created_at.split('T')[0] : getTodayDateIST()),
             trip_time: row.trip_time || undefined,
             notes: row.notes,
+            entry_source: (row.entry_source as EntrySource) || 'manual',
             created_at: row.created_at || new Date().toISOString(),
           });
         }
@@ -2849,6 +2870,7 @@ export class FleetStore {
     const newTrip: Trip = {
       ...trip,
       id: newId,
+      entry_source: trip.entry_source || 'manual',
       trip_date: today,
       trip_time: currentTime24,
       created_at: trip.created_at || nowIso,
@@ -2871,7 +2893,7 @@ export class FleetStore {
         }
       }
 
-      const { data, error } = await supabase.from('trips').insert({
+      const coreTripInsert = {
         id: newTrip.id,
         driver_id: newTrip.driver_id,
         company_id: newTrip.company_id,
@@ -2884,7 +2906,17 @@ export class FleetStore {
         trip_time: currentTime24,
         created_at: nowIso,
         notes: newTrip.notes || null,
-      }).select().single();
+      };
+      let { data, error } = await supabase
+        .from('trips')
+        .insert({ ...coreTripInsert, entry_source: newTrip.entry_source || 'manual' })
+        .select()
+        .single();
+      if (error) {
+        const retryTrip = await supabase.from('trips').insert(coreTripInsert).select().single();
+        data = retryTrip.data;
+        error = retryTrip.error;
+      }
 
       if (error) {
         console.error('Supabase direct trip insert error:', error);
@@ -2931,6 +2963,7 @@ export class FleetStore {
       total_km?: number;
       trip_date?: string;
       trip_time?: string;
+      entry_source?: EntrySource;
       notes?: string;
     }
   ): Promise<Trip | null> {
@@ -3019,12 +3052,14 @@ export class FleetStore {
         if (totalKm !== undefined) payload.total_km = totalKm;
         if (updates.trip_date) payload.trip_date = updates.trip_date;
         if (updates.trip_time) payload.trip_time = updates.trip_time;
+        if (updates.entry_source) payload.entry_source = updates.entry_source;
         if (updates.notes !== undefined) payload.notes = cleanNotes;
 
         let { error } = await supabase.from('trips').update(payload).eq('id', cleanId);
-        if (error && (error.message?.includes('entered_km') || error.message?.includes('km_multiplier'))) {
-          // Graceful fallback for alternative schemas with one_side_km / multiplier
+        if (error && (error.message?.includes('entered_km') || error.message?.includes('km_multiplier') || error.message?.includes('entry_source'))) {
+          // Graceful fallback for alternative schemas with one_side_km / multiplier / no entry_source
           const fallbackPayload: Record<string, any> = { ...payload };
+          delete fallbackPayload.entry_source;
           if ('entered_km' in fallbackPayload) {
             fallbackPayload.one_side_km = fallbackPayload.entered_km;
             delete fallbackPayload.entered_km;
@@ -3158,6 +3193,7 @@ export class FleetStore {
               bill_number: row.bill_number || null,
               log_date: row.expense_date || (row.created_at ? row.created_at.split('T')[0] : getTodayDateIST()),
               notes: cleanNotes,
+              entry_source: (row.entry_source as EntrySource) || 'manual',
               edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
               created_at: row.created_at || new Date().toISOString(),
             };
@@ -3197,6 +3233,7 @@ export class FleetStore {
       odometer_reading: parsedOdo,
       fuel_station_name: fuel.fuel_station_name?.trim() || null,
       bill_number: fuel.bill_number?.trim() || null,
+      entry_source: fuel.entry_source || 'manual',
       edit_history: fuel.edit_history || [],
       log_date: today,
       created_at: fuel.created_at || new Date().toISOString(),
@@ -3247,6 +3284,7 @@ export class FleetStore {
           };
           const fullInsert: Record<string, any> = {
             ...coreInsert,
+            entry_source: newFuel.entry_source || 'manual',
             ...(parsedOdo !== null ? { odometer_reading: parsedOdo } : {}),
             ...(newFuel.fuel_station_name ? { fuel_station_name: newFuel.fuel_station_name } : {}),
             ...(newFuel.bill_number ? { bill_number: newFuel.bill_number } : {}),
@@ -3343,6 +3381,7 @@ export class FleetStore {
           odometer_reading: updated.odometer_reading ?? null,
           fuel_station_name: updated.fuel_station_name ?? null,
           bill_number: updated.bill_number ?? null,
+          entry_source: updated.entry_source || 'manual',
           edit_history: nextHistory,
         };
         const { error } = await supabase.from('fuel_expenses').update(fullPayload).eq('id', cleanId);
@@ -3441,6 +3480,7 @@ export class FleetStore {
             closing_odometer: Number(row.closing_odometer || 0),
             daily_km: Number(row.daily_km || 0),
             source: (row.source as OdometerLogSource) || 'LOGOUT',
+            entry_source: (row.entry_source as EntrySource) || 'manual',
             notes: row.notes || undefined,
             created_at: row.created_at || new Date().toISOString(),
             updated_at: row.updated_at || undefined,
@@ -3520,6 +3560,7 @@ export class FleetStore {
     log_date?: string;
     closing_odometer: number;
     source?: OdometerLogSource;
+    entry_source?: EntrySource;
     notes?: string;
     rejectDuplicate?: boolean;
     editorRole?: 'ADMIN' | 'DRIVER';
@@ -3584,6 +3625,7 @@ export class FleetStore {
       closing_odometer: closingOdo,
       daily_km: dailyKm,
       source: params.source || existingForDate?.source || 'MANUAL',
+      entry_source: params.entry_source || existingForDate?.entry_source || 'manual',
       notes: params.notes !== undefined ? params.notes : existingForDate?.notes,
       edit_history: nextEditHistory,
       created_at: existingForDate?.created_at || nowIso,
@@ -3640,6 +3682,7 @@ export class FleetStore {
           }));
           const fullUpsertRows = Array.from(logsToSyncMap.values()).map((l, idx) => ({
             ...coreUpsertRows[idx],
+            entry_source: l.entry_source || 'manual',
             edit_history: l.edit_history || [],
           }));
 
@@ -3824,6 +3867,7 @@ export class FleetStore {
             reset_service_cycle: row.reset_service_cycle !== false,
             workshop_name: row.workshop_name || undefined,
             notes: row.notes || undefined,
+            entry_source: (row.entry_source as EntrySource) || 'manual',
             created_at: row.created_at || new Date().toISOString(),
             updated_at: row.updated_at || undefined,
           }));
@@ -3851,6 +3895,7 @@ export class FleetStore {
     reset_service_cycle?: boolean;
     workshop_name?: string;
     notes?: string;
+    entry_source?: EntrySource;
   }): Promise<VehicleServiceLog> {
     const vehicles = this.getVehicles();
     const vehicle = vehicles.find((v) => v.id === params.vehicle_id);
@@ -3899,6 +3944,7 @@ export class FleetStore {
       reset_service_cycle: resetCycle,
       workshop_name: params.workshop_name !== undefined ? params.workshop_name : existing?.workshop_name,
       notes: params.notes !== undefined ? params.notes : existing?.notes,
+      entry_source: params.entry_source || existing?.entry_source || 'manual',
       created_at: existing?.created_at || nowIso,
       updated_at: nowIso,
     };
@@ -3909,7 +3955,7 @@ export class FleetStore {
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
       try {
         const supabase = createClient();
-        const { error } = await supabase.from('vehicle_service_logs').upsert({
+        const coreSvcRow = {
           id: record.id,
           vehicle_id: record.vehicle_id,
           driver_id: record.driver_id || null,
@@ -3926,7 +3972,14 @@ export class FleetStore {
           notes: record.notes || null,
           created_at: record.created_at,
           updated_at: record.updated_at || nowIso,
-        });
+        };
+        let { error } = await supabase
+          .from('vehicle_service_logs')
+          .upsert({ ...coreSvcRow, entry_source: record.entry_source || 'manual' });
+        if (error) {
+          const retrySvc = await supabase.from('vehicle_service_logs').upsert(coreSvcRow);
+          error = retrySvc.error;
+        }
         if (error) console.warn('Supabase vehicle_service_logs upsert skipped/error:', error.message);
       } catch (err) {
         console.warn('Supabase recordVehicleServiceAsync warning:', err);
@@ -4098,6 +4151,7 @@ export class FleetStore {
               category: cat,
               earnings_date: eDate,
               notes: row.notes,
+              entry_source: (row.entry_source as EntrySource) || 'manual',
               created_at: row.created_at || new Date().toISOString(),
             });
           }
@@ -4126,6 +4180,7 @@ export class FleetStore {
       id: newId,
       cash_collected: cashCollected,
       no_trips_today: noTripsToday,
+      entry_source: earning.entry_source || 'manual',
       edit_history: earning.edit_history || [],
       category,
       earnings_date: today,
@@ -4219,6 +4274,7 @@ export class FleetStore {
             ...coreUberPayload,
             cash_collected: cashCollected,
             no_trips_today: noTripsToday,
+            entry_source: newUber.entry_source || 'manual',
           };
 
           let { error: uberErr } = await supabase.from('uber_earnings').upsert(fullUberPayload, { onConflict: 'id' });
@@ -4254,6 +4310,7 @@ export class FleetStore {
       multiplier: 1,
       total_km: newUber.amount,
       trip_date: today,
+      entry_source: newUber.entry_source || 'manual',
       notes: encodedNotes,
       created_at: newUber.created_at,
     };
@@ -4298,6 +4355,7 @@ export class FleetStore {
       no_trips_today?: boolean;
       rides_count?: number | null;
       category?: UberEntryType;
+      entry_source?: EntrySource;
       notes?: string | null;
     },
     editor?: { id: string; name?: string; role: 'ADMIN' | 'DRIVER' }
@@ -4358,6 +4416,7 @@ export class FleetStore {
         vehicle_id: updates.vehicle_id !== undefined ? (updates.vehicle_id || undefined) : trips[tIdx].vehicle_id,
         trip_date: updates.earnings_date || trips[tIdx].trip_date,
         total_km: updates.amount !== undefined ? updates.amount : trips[tIdx].total_km,
+        entry_source: updates.entry_source || trips[tIdx].entry_source,
         notes: encodedNotes,
       };
       setItem(STORAGE_KEYS.TRIPS, trips);
@@ -4373,6 +4432,7 @@ export class FleetStore {
         if (updates.amount !== undefined) payload.amount = updates.amount;
         if (updates.rides_count !== undefined) payload.rides_count = updates.rides_count;
         if (updates.category) payload.category = updates.category;
+        if (updates.entry_source) payload.entry_source = updates.entry_source;
         if (updates.notes !== undefined || updates.category) payload.notes = encodedNotes;
         payload.updated_at = new Date().toISOString();
 
@@ -4383,6 +4443,7 @@ export class FleetStore {
         if (updates.vehicle_id !== undefined) tripPayload.vehicle_id = updates.vehicle_id || null;
         if (updates.earnings_date) tripPayload.trip_date = updates.earnings_date;
         if (updates.amount !== undefined) tripPayload.total_km = updates.amount;
+        if (updates.entry_source) tripPayload.entry_source = updates.entry_source;
 
         const [uUpd, tUpd] = await Promise.all([
           supabase.from('uber_earnings').update(payload).eq('id', cleanId),
@@ -5472,6 +5533,7 @@ export class FleetStore {
                 ? 'Uber Vehicle Rent'
                 : 'Uber Platform Earnings'),
             uber_category: cat,
+            entry_source: t.entry_source || 'manual',
           });
         } else {
           // Uber Daily Total KM entry logged on Uber logout
@@ -5512,6 +5574,7 @@ export class FleetStore {
             net_profit: parseFloat((-fuelOnDate).toFixed(2)),
             created_at: t.created_at || new Date().toISOString(),
             notes: t.notes || 'Uber Daily Total KM Run',
+            entry_source: t.entry_source || 'manual',
           });
         }
       } else {
@@ -5568,6 +5631,7 @@ export class FleetStore {
           net_profit: netProfit,
           created_at: t.created_at || new Date().toISOString(),
           notes: t.notes,
+          entry_source: t.entry_source || 'manual',
         });
       }
     }
@@ -5628,6 +5692,7 @@ export class FleetStore {
           created_at: u.created_at || new Date().toISOString(),
           notes: u.notes || (u.rides_count ? `${u.rides_count} rides logged` : isRent ? 'Uber Vehicle Rent' : 'Uber Platform Earnings'),
           uber_category: cat,
+          entry_source: u.entry_source || 'manual',
         });
       }
     }
@@ -5782,6 +5847,7 @@ export class FleetStore {
             closing_odometer: Number(row.closing_odometer || 0),
             daily_km: Number(row.daily_km || 0),
             source: (row.source as OdometerLogSource) || 'LOGOUT',
+            entry_source: (row.entry_source as EntrySource) || 'manual',
             notes: row.notes || undefined,
             created_at: row.created_at || new Date().toISOString(),
           }));
@@ -6209,6 +6275,7 @@ export class FleetStore {
             reviewed_by: r.reviewed_by || null,
             reviewed_at: r.reviewed_at || null,
             rejection_reason: r.rejection_reason || null,
+            entry_source: (r.entry_source as EntrySource) || 'manual',
             edit_history: Array.isArray(r.edit_history) ? r.edit_history : undefined,
             created_at: r.created_at || new Date().toISOString(),
             updated_at: r.updated_at || undefined,
@@ -6231,6 +6298,7 @@ export class FleetStore {
     amount: number;
     bill_number?: string | null;
     note?: string | null;
+    entry_source?: EntrySource;
   }): Promise<DriverExpense> {
     const parsedAmt = parseFloat(Number(params.amount).toFixed(2));
     if (isNaN(parsedAmt) || parsedAmt <= 0) {
@@ -6253,6 +6321,7 @@ export class FleetStore {
       bill_number: params.bill_number?.trim() || null,
       note: params.note?.trim() || null,
       status: 'PENDING',
+      entry_source: params.entry_source || 'manual',
       edit_history: [],
       created_at: nowIso,
       updated_at: nowIso,
@@ -6265,24 +6334,30 @@ export class FleetStore {
       } else {
         try {
           const supabase = createClient();
-          const { data, error } = await supabase
+          const coreExpInsert = {
+            id: record.id,
+            driver_id: record.driver_id,
+            vehicle_id: record.vehicle_id,
+            duty_session_id: record.duty_session_id,
+            expense_date: record.expense_date,
+            expense_type: record.expense_type,
+            amount: record.amount,
+            bill_number: record.bill_number,
+            note: record.note,
+            status: 'PENDING',
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+          };
+          let { data, error } = await supabase
             .from('driver_expenses')
-            .insert({
-              id: record.id,
-              driver_id: record.driver_id,
-              vehicle_id: record.vehicle_id,
-              duty_session_id: record.duty_session_id,
-              expense_date: record.expense_date,
-              expense_type: record.expense_type,
-              amount: record.amount,
-              bill_number: record.bill_number,
-              note: record.note,
-              status: 'PENDING',
-              created_at: record.created_at,
-              updated_at: record.updated_at,
-            })
+            .insert({ ...coreExpInsert, entry_source: record.entry_source || 'manual' })
             .select()
             .single();
+          if (error) {
+            const retryExp = await supabase.from('driver_expenses').insert(coreExpInsert).select().single();
+            data = retryExp.data;
+            error = retryExp.error;
+          }
           if (error) {
             console.warn('Supabase driver_expenses insert fallback/error:', error.message);
             queuedOffline = true;
@@ -6524,6 +6599,7 @@ export class FleetStore {
             linked_service_log_id: r.linked_service_log_id || null,
             resolved_by: r.resolved_by || null,
             resolved_at: r.resolved_at || null,
+            entry_source: (r.entry_source as EntrySource) || 'manual',
             edit_history: Array.isArray(r.edit_history) ? r.edit_history : undefined,
             created_at: r.created_at || new Date().toISOString(),
             updated_at: r.updated_at || undefined,
@@ -6545,6 +6621,7 @@ export class FleetStore {
     issue_type: ServiceIssueType;
     odometer: number;
     note?: string | null;
+    entry_source?: EntrySource;
   }): Promise<ServiceIssueReport> {
     const parsedOdo = parseFloat(Number(params.odometer).toFixed(1));
     if (isNaN(parsedOdo) || parsedOdo <= 0) {
@@ -6575,6 +6652,7 @@ export class FleetStore {
       odometer: parsedOdo,
       note: params.note?.trim() || null,
       status: 'REPORTED',
+      entry_source: params.entry_source || 'manual',
       edit_history: [],
       created_at: nowIso,
       updated_at: nowIso,
@@ -6587,23 +6665,29 @@ export class FleetStore {
       } else {
         try {
           const supabase = createClient();
-          const { data, error } = await supabase
+          const coreIssInsert = {
+            id: record.id,
+            vehicle_id: record.vehicle_id,
+            driver_id: record.driver_id,
+            duty_session_id: record.duty_session_id,
+            report_date: record.report_date,
+            issue_type: record.issue_type,
+            odometer: record.odometer,
+            note: record.note,
+            status: 'REPORTED',
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+          };
+          let { data, error } = await supabase
             .from('service_issues')
-            .insert({
-              id: record.id,
-              vehicle_id: record.vehicle_id,
-              driver_id: record.driver_id,
-              duty_session_id: record.duty_session_id,
-              report_date: record.report_date,
-              issue_type: record.issue_type,
-              odometer: record.odometer,
-              note: record.note,
-              status: 'REPORTED',
-              created_at: record.created_at,
-              updated_at: record.updated_at,
-            })
+            .insert({ ...coreIssInsert, entry_source: record.entry_source || 'manual' })
             .select()
             .single();
+          if (error) {
+            const retryIss = await supabase.from('service_issues').insert(coreIssInsert).select().single();
+            data = retryIss.data;
+            error = retryIss.error;
+          }
           if (error) {
             console.warn('Supabase service_issues insert fallback/error:', error.message);
             queuedOffline = true;
@@ -6641,6 +6725,7 @@ export class FleetStore {
     notes?: string;
     adminId: string;
     adminName?: string;
+    entry_source?: EntrySource;
   }): Promise<{ issue: ServiceIssueReport; serviceLog: VehicleServiceLog } | null> {
     const list = this.getServiceIssues();
     const idx = list.findIndex((i) => i.id === params.issueId);
@@ -6678,6 +6763,7 @@ export class FleetStore {
       reset_service_cycle: issue.issue_type === 'SERVICE_DONE',
       workshop_name: params.workshopName?.trim() || `Driver Report (${issue.issue_type.replace('_', ' ')})`,
       notes: params.notes?.trim() || issue.note || undefined,
+      entry_source: params.entry_source || issue.entry_source || 'manual',
     });
 
     const nowIso = new Date().toISOString();

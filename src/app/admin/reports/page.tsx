@@ -51,6 +51,8 @@ import { Modal } from '@/components/ui/Modal';
 import { AddUberEarningsDialog } from '@/components/driver/AddUberEarningsDialog';
 import { AddOdometerDialog } from '@/components/driver/AddOdometerDialog';
 import { AddServiceDialog, SERVICE_TYPE_LABELS } from '@/components/shared/AddServiceDialog';
+import { ScanButton } from '@/components/shared/ScanButton';
+import { AI_HIGHLIGHT_INPUT_CLASS, ServiceScanData } from '@/lib/scan';
 import { EditTripModal } from '@/components/admin/EditTripModal';
 import { EditDutySessionModal } from '@/components/admin/EditDutySessionModal';
 import { ResetPasswordModal } from '@/components/admin/ResetPasswordModal';
@@ -102,6 +104,8 @@ export default function AdminReportsPage() {
   const [resolveCostInput, setResolveCostInput] = useState<string>(String(DEFAULT_20K_SERVICE_COST));
   const [resolveWorkshopInput, setResolveWorkshopInput] = useState<string>('');
   const [resolveNotesInput, setResolveNotesInput] = useState<string>('');
+  const [resolveAiFields, setResolveAiFields] = useState<Set<string>>(new Set());
+  const [resolveEntrySource, setResolveEntrySource] = useState<'ai_scan' | 'manual'>('manual');
   const [isResolvingIssue, setIsResolvingIssue] = useState<boolean>(false);
 
   // Filter state
@@ -527,6 +531,7 @@ export default function AdminReportsPage() {
           fuel_amount: parseFloat(activeFuelAmt.toFixed(2)),
           fuel_cost_per_km: costPerKm,
           source: o.source,
+          entry_source: o.entry_source || 'manual',
           notes: o.notes,
           raw: o,
         };
@@ -613,6 +618,7 @@ export default function AdminReportsPage() {
           logged_by_role: s.logged_by_role || 'ADMIN',
           workshop_name: s.workshop_name,
           notes: s.notes,
+          entry_source: s.entry_source || 'manual',
           raw: s,
         };
       });
@@ -750,6 +756,8 @@ export default function AdminReportsPage() {
     );
     setResolveWorkshopInput('');
     setResolveNotesInput(issue.note || '');
+    setResolveAiFields(new Set());
+    setResolveEntrySource(issue.entry_source || 'manual');
   };
 
   const handleConfirmResolveIssue = async (e: React.FormEvent) => {
@@ -770,6 +778,7 @@ export default function AdminReportsPage() {
         notes: resolveNotesInput.trim() || undefined,
         adminId: admin.id,
         adminName: admin.full_name,
+        entry_source: resolveEntrySource,
       });
       setResolvingIssue(null);
       await refreshReportData();
@@ -1694,6 +1703,11 @@ export default function AdminReportsPage() {
                           ) : (
                             item.company_name
                           )}
+                          {item.entry_source === 'ai_scan' && (
+                            <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold">
+                              AI Scan
+                            </span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4">
                           {item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
@@ -2583,6 +2597,11 @@ export default function AdminReportsPage() {
                           >
                             {row.source || 'LOGOUT'}
                           </Badge>
+                          {row.entry_source === 'ai_scan' && (
+                            <span className="ml-1 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold">
+                              AI Scan
+                            </span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-right">
                           <div className="flex items-center justify-end gap-1.5">
@@ -2692,6 +2711,11 @@ export default function AdminReportsPage() {
                             <Badge variant={isPetrol ? 'warning' : 'success'} size="sm">
                               {slip.fuel_type}
                             </Badge>
+                            {slip.entry_source === 'ai_scan' && (
+                              <span className="ml-1 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold">
+                                AI Scan
+                              </span>
+                            )}
                           </td>
                           <td className="py-3 px-4 font-semibold text-slate-800 whitespace-nowrap">
                             {drv?.full_name || 'Driver'}
@@ -2785,6 +2809,11 @@ export default function AdminReportsPage() {
                             <Badge variant={iss.status === 'RESOLVED' ? 'success' : 'warning'} size="sm">
                               {iss.status}
                             </Badge>
+                            {iss.entry_source === 'ai_scan' && (
+                              <span className="ml-1 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold">
+                                AI Scan
+                              </span>
+                            )}
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
                             {iss.status === 'RESOLVED' && iss.cost_amount != null ? (
@@ -2950,6 +2979,11 @@ export default function AdminReportsPage() {
                           <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
                             {row.logged_by_role}
                           </span>
+                          {row.entry_source === 'ai_scan' && (
+                            <span className="ml-1 inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold">
+                              AI Scan
+                            </span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-right">
                           <div className="flex items-center justify-end gap-1.5">
@@ -3146,6 +3180,11 @@ export default function AdminReportsPage() {
                             {exp.status === 'APPROVED' && (
                               <span className="block text-[10px] font-bold text-emerald-700 mt-0.5">
                                 Reimbursement
+                              </span>
+                            )}
+                            {exp.entry_source === 'ai_scan' && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold mt-0.5">
+                                AI Scan
                               </span>
                             )}
                           </td>
@@ -3406,7 +3445,11 @@ export default function AdminReportsPage() {
       {/* RESOLVE DRIVER REPORTED SERVICE / ISSUE MODAL */}
       <Modal
         isOpen={Boolean(resolvingIssue)}
-        onClose={() => setResolvingIssue(null)}
+        onClose={() => {
+          setResolvingIssue(null);
+          setResolveAiFields(new Set());
+          setResolveEntrySource('manual');
+        }}
         title="Add Cost & Update Vehicle Service Log"
         subtitle={
           resolvingIssue
@@ -3415,6 +3458,33 @@ export default function AdminReportsPage() {
         }
       >
         <form onSubmit={handleConfirmResolveIssue} className="space-y-4">
+          <ScanButton
+            formType="service"
+            onScanned={(data: ServiceScanData) => {
+              const filled = new Set<string>();
+              if (data.amount !== null) {
+                setResolveCostInput(String(data.amount));
+                filled.add('amount');
+              }
+              if (data.workshop !== null) {
+                setResolveWorkshopInput(data.workshop);
+                filled.add('workshop');
+              }
+              const extraNotes = [data.bill_no ? `Bill#: ${data.bill_no}` : '', data.notes || '']
+                .filter(Boolean)
+                .join(' | ');
+              if (extraNotes) {
+                setResolveNotesInput(extraNotes);
+                filled.add('notes');
+              }
+              if (filled.size > 0) {
+                setResolveAiFields(filled);
+                setResolveEntrySource('ai_scan');
+              }
+            }}
+            hasScannedValues={resolveAiFields.size > 0}
+            resetKey={resolvingIssue?.id || 'closed'}
+          />
           {resolvingIssue?.issue_type === 'SERVICE_DONE' && (
             <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-semibold">
               20,000 km periodic service standard cost is pre-filled at ₹{DEFAULT_20K_SERVICE_COST.toLocaleString()}.
@@ -3432,7 +3502,7 @@ export default function AdminReportsPage() {
               value={resolveCostInput}
               onChange={(e) => setResolveCostInput(e.target.value)}
               placeholder="e.g. 5500"
-              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-lg focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              className={`w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-lg focus:ring-2 focus:ring-emerald-500 focus:outline-none ${resolveAiFields.has('amount') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required
               autoFocus
             />
@@ -3446,7 +3516,7 @@ export default function AdminReportsPage() {
               value={resolveWorkshopInput}
               onChange={(e) => setResolveWorkshopInput(e.target.value)}
               placeholder="e.g. Authorized Maruti Service"
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none ${resolveAiFields.has('workshop') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
             />
           </div>
           <div>
@@ -3457,7 +3527,7 @@ export default function AdminReportsPage() {
               rows={2}
               value={resolveNotesInput}
               onChange={(e) => setResolveNotesInput(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none ${resolveAiFields.has('notes') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
             />
           </div>
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">

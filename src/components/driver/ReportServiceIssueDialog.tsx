@@ -1,13 +1,15 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { ServiceIssueType, Vehicle } from '@/types';
+import { EntrySource, ServiceIssueType, Vehicle } from '@/types';
 import { FleetStore } from '@/lib/store';
 import { PreviousOdometerResult } from '@/lib/odometer';
+import { AI_HIGHLIGHT_INPUT_CLASS, mapScannedToServiceIssueType, ServiceScanData } from '@/lib/scan';
 import { useDriverLang } from '@/lib/i18n/driver';
 import { getTodayDateIST, getDateISTFromTimestamp } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
+import { ScanButton } from '@/components/shared/ScanButton';
 import { Wrench, Disc, BatteryCharging, Volume2, ShieldAlert, Gauge, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
 interface ReportServiceIssueDialogProps {
@@ -42,6 +44,8 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
   const [reportDate, setReportDate] = useState<string>(getTodayDateIST());
   const [previousOdo, setPreviousOdo] = useState<PreviousOdometerResult | null>(null);
   const [confirmLargeJump, setConfirmLargeJump] = useState<boolean>(false);
+  const [aiScannedFields, setAiScannedFields] = useState<Set<string>>(new Set());
+  const [entrySource, setEntrySource] = useState<EntrySource>('manual');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
@@ -64,6 +68,8 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
     if (!isOpen) return;
     setErrorMsg('');
     setConfirmLargeJump(false);
+    setAiScannedFields(new Set());
+    setEntrySource('manual');
     const activeVehicles = FleetStore.getActiveVehicles();
     const list = activeVehicles.length > 0 ? activeVehicles : FleetStore.getVehicles();
     setVehicles(list);
@@ -97,6 +103,37 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
       ? parseFloat((parsedOdo - previousOdo.reading).toFixed(1))
       : 0;
   const hasLargeJump = jumpKm > 600;
+
+  const handleAiScanned = (data: ServiceScanData) => {
+    const filled = new Set<string>();
+    const mappedIssue = mapScannedToServiceIssueType(data.service_type);
+    if (mappedIssue) {
+      setIssueType(mappedIssue);
+      filled.add('service_type');
+    }
+    if (data.odometer !== null) {
+      setOdometer(String(data.odometer));
+      filled.add('odometer');
+    }
+    if (data.date !== null) {
+      setReportDate(data.date);
+      filled.add('date');
+    }
+    const extraParts = [
+      data.workshop ? `Workshop: ${data.workshop}` : '',
+      data.bill_no ? `Bill#: ${data.bill_no}` : '',
+      data.amount !== null ? `Est. Bill: ₹${data.amount}` : '',
+      data.notes || '',
+    ].filter(Boolean);
+    if (extraParts.length > 0) {
+      setNote(extraParts.join(' | '));
+      filled.add('notes');
+    }
+    if (filled.size > 0) {
+      setAiScannedFields(filled);
+      setEntrySource('ai_scan');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -132,6 +169,7 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
         issue_type: issueType,
         odometer: parsedOdo,
         note: note.trim() || null,
+        entry_source: entrySource,
       });
 
       onClose();
@@ -151,6 +189,13 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
       subtitle={t.issueDialogSubtitle}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        <ScanButton
+          formType="service"
+          onScanned={handleAiScanned}
+          hasScannedValues={aiScannedFields.size > 0}
+          resetKey={isOpen}
+        />
+
         {/* VEHICLE */}
         <div>
           <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
@@ -170,7 +215,7 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
         </div>
 
         {/* ISSUE TYPE CHIPS */}
-        <div>
+        <div className={aiScannedFields.has('service_type') ? 'p-2 rounded-2xl bg-amber-50 border border-amber-400' : ''}>
           <label className="block text-xs font-black text-slate-800 uppercase tracking-wider mb-2">
             {t.issueTypeLabel}
           </label>
@@ -221,7 +266,7 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
                 setErrorMsg('');
               }}
               placeholder={previousOdo ? `>= ${previousOdo.reading}` : 'e.g. 20590'}
-              className="w-full min-h-[48px] px-4 py-2.5 bg-slate-50 border-2 border-slate-300 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none"
+              className={`w-full min-h-[48px] px-4 py-2.5 bg-slate-50 border-2 border-slate-300 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none ${aiScannedFields.has('odometer') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required
             />
             {previousOdo && (
@@ -238,7 +283,7 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
               type="date"
               value={reportDate}
               onChange={(e) => setReportDate(e.target.value)}
-              className="w-full min-h-[48px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full min-h-[48px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('date') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required
             />
           </div>
@@ -272,7 +317,7 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Describe what happened or service details..."
-            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            className={`w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('notes') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
           />
         </div>
 

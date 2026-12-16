@@ -48,13 +48,14 @@ CREATE INDEX IF NOT EXISTS idx_vehicle_service_logs_vehicle_date
 -- 1. EXTEND EXISTING TABLES
 -- ------------------------------------------------------------------------------
 
--- 1a. duty_sessions: separate Navy vs Uber odometer + edit history
+-- 1a. duty_sessions: separate Navy vs Uber odometer + entry source + edit history
 ALTER TABLE public.duty_sessions
   ADD COLUMN IF NOT EXISTS odometer_start NUMERIC(10, 1) DEFAULT NULL,
   ADD COLUMN IF NOT EXISTS odometer_end NUMERIC(10, 1) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS entry_source TEXT NOT NULL DEFAULT 'manual' CHECK (entry_source IN ('ai_scan', 'manual')),
   ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 
--- 1b. fuel_expenses (and fuel_logs if present): odometer at fill, station name, bill number, edit history
+-- 1b. fuel_expenses (and fuel_logs if present): odometer at fill, station name, bill number, entry source, edit history
 DO $$
 BEGIN
   IF to_regclass('public.fuel_expenses') IS NOT NULL THEN
@@ -62,6 +63,7 @@ BEGIN
       ADD COLUMN IF NOT EXISTS odometer_reading NUMERIC(10, 1) DEFAULT NULL,
       ADD COLUMN IF NOT EXISTS fuel_station_name TEXT DEFAULT NULL,
       ADD COLUMN IF NOT EXISTS bill_number TEXT DEFAULT NULL,
+      ADD COLUMN IF NOT EXISTS entry_source TEXT NOT NULL DEFAULT 'manual',
       ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
   END IF;
   IF to_regclass('public.fuel_logs') IS NOT NULL THEN
@@ -69,25 +71,30 @@ BEGIN
       ADD COLUMN IF NOT EXISTS odometer_reading NUMERIC(10, 1) DEFAULT NULL,
       ADD COLUMN IF NOT EXISTS fuel_station_name TEXT DEFAULT NULL,
       ADD COLUMN IF NOT EXISTS bill_number TEXT DEFAULT NULL,
+      ADD COLUMN IF NOT EXISTS entry_source TEXT NOT NULL DEFAULT 'manual',
       ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
   END IF;
   IF to_regclass('public.uber_earnings') IS NOT NULL THEN
     ALTER TABLE public.uber_earnings
       ADD COLUMN IF NOT EXISTS cash_collected NUMERIC(10, 2) NOT NULL DEFAULT 0,
       ADD COLUMN IF NOT EXISTS no_trips_today BOOLEAN NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS entry_source TEXT NOT NULL DEFAULT 'manual',
       ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
   END IF;
   IF to_regclass('public.vehicle_odometer_logs') IS NOT NULL THEN
     ALTER TABLE public.vehicle_odometer_logs
+      ADD COLUMN IF NOT EXISTS entry_source TEXT NOT NULL DEFAULT 'manual',
       ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
   END IF;
   IF to_regclass('public.trips') IS NOT NULL THEN
     ALTER TABLE public.trips
+      ADD COLUMN IF NOT EXISTS entry_source TEXT NOT NULL DEFAULT 'manual',
       ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
   END IF;
 END $$;
 
 ALTER TABLE public.vehicle_service_logs
+  ADD COLUMN IF NOT EXISTS entry_source TEXT NOT NULL DEFAULT 'manual',
   ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 -- ------------------------------------------------------------------------------
@@ -107,14 +114,16 @@ CREATE TABLE IF NOT EXISTS public.driver_expenses (
   reviewed_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   reviewed_at TIMESTAMPTZ,
   rejection_reason TEXT,
+  entry_source TEXT NOT NULL DEFAULT 'manual' CHECK (entry_source IN ('ai_scan', 'manual')),
   edit_history JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- If driver_expenses already existed from an earlier draft, ensure bill_number column exists
+-- If driver_expenses already existed from an earlier draft, ensure bill_number & entry_source columns exist
 ALTER TABLE public.driver_expenses
-  ADD COLUMN IF NOT EXISTS bill_number TEXT DEFAULT NULL;
+  ADD COLUMN IF NOT EXISTS bill_number TEXT DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS entry_source TEXT NOT NULL DEFAULT 'manual';
 
 CREATE INDEX IF NOT EXISTS idx_driver_expenses_driver_date
   ON public.driver_expenses (driver_id, expense_date DESC);
@@ -139,10 +148,14 @@ CREATE TABLE IF NOT EXISTS public.service_issues (
   linked_service_log_id UUID REFERENCES public.vehicle_service_logs(id) ON DELETE SET NULL,
   resolved_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   resolved_at TIMESTAMPTZ,
+  entry_source TEXT NOT NULL DEFAULT 'manual' CHECK (entry_source IN ('ai_scan', 'manual')),
   edit_history JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.service_issues
+  ADD COLUMN IF NOT EXISTS entry_source TEXT NOT NULL DEFAULT 'manual';
 
 CREATE INDEX IF NOT EXISTS idx_service_issues_vehicle_date
   ON public.service_issues (vehicle_id, report_date DESC);

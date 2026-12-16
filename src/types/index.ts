@@ -4,6 +4,7 @@ export type TripType = 'ONE_SIDE' | 'TWO_SIDE';
 export type DutyStatus = 'ACTIVE' | 'COMPLETED';
 export type DutyType = 'NAVY' | 'UBER';
 export type NavyOvertimeMode = 'PRO_RATA' | 'HALF_HOUR' | 'FULL_HOUR';
+export type EntrySource = 'ai_scan' | 'manual';
 
 export interface NavyContractSettings {
   baseHours: number; // default 10
@@ -73,6 +74,7 @@ export interface VehicleServiceLog {
   reset_service_cycle: boolean;
   workshop_name?: string;
   notes?: string;
+  entry_source?: EntrySource;
   edit_history?: EditHistoryEntry[];
   created_at: string;
   updated_at?: string;
@@ -104,6 +106,7 @@ export interface ServiceReportRow {
   logged_by_role: UserRole;
   workshop_name?: string;
   notes?: string;
+  entry_source?: EntrySource;
   raw: VehicleServiceLog;
 }
 
@@ -119,6 +122,7 @@ export interface VehicleOdometerLog {
   closing_odometer: number; // Today closing odometer
   daily_km: number; // closing_odometer - opening_odometer (0 if baseline/first reading)
   source?: OdometerLogSource;
+  entry_source?: EntrySource;
   notes?: string;
   edit_history?: EditHistoryEntry[];
   created_at: string;
@@ -143,6 +147,7 @@ export interface OdometerReportRow {
   fuel_amount: number;
   fuel_cost_per_km: number;
   source?: OdometerLogSource;
+  entry_source?: EntrySource;
   notes?: string;
   raw: VehicleOdometerLog;
 }
@@ -177,6 +182,7 @@ export interface DutySession {
   extra_revenue?: number;
   total_revenue?: number;
   notes?: string;
+  entry_source?: EntrySource;
   edit_history?: EditHistoryEntry[];
   created_at: string;
   // joined fields
@@ -197,6 +203,7 @@ export interface Trip {
   trip_date: string; // YYYY-MM-DD
   trip_time?: string; // HH:MM:SS or HH:MM AM/PM
   notes?: string;
+  entry_source?: EntrySource;
   edit_history?: EditHistoryEntry[];
   created_at: string;
   // joined fields
@@ -219,6 +226,7 @@ export interface FuelLog {
   log_date: string; // YYYY-MM-DD
   log_time?: string; // HH:MM:SS or HH:MM
   notes?: string;
+  entry_source?: EntrySource;
   edit_history?: EditHistoryEntry[];
   created_at: string;
   // joined fields
@@ -240,6 +248,7 @@ export interface UberEarning {
   earnings_date: string; // YYYY-MM-DD
   category?: UberEntryType;
   notes?: string;
+  entry_source?: EntrySource;
   edit_history?: EditHistoryEntry[];
   created_at: string;
   // joined fields
@@ -264,6 +273,7 @@ export interface DriverExpense {
   reviewed_by?: string | null;
   reviewed_at?: string | null;
   rejection_reason?: string | null;
+  entry_source?: EntrySource;
   edit_history?: EditHistoryEntry[];
   created_at: string;
   updated_at?: string;
@@ -288,6 +298,7 @@ export interface ServiceIssueReport {
   linked_service_log_id?: string | null;
   resolved_by?: string | null;
   resolved_at?: string | null;
+  entry_source?: EntrySource;
   edit_history?: EditHistoryEntry[];
   created_at: string;
   updated_at?: string;
@@ -375,6 +386,7 @@ export interface DetailedReportItem {
   net_profit?: number;
   created_at: string;
   notes?: string;
+  entry_source?: EntrySource;
   uber_category?: UberEntryType;
   working_minutes?: number;
   working_hours_text?: string;

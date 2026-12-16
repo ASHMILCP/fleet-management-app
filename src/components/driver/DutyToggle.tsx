@@ -1,14 +1,16 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { DutySession, Vehicle } from '@/types';
+import { DutySession, EntrySource, Vehicle } from '@/types';
 import { FleetStore, isDailyTotalKmNote } from '@/lib/store';
 import { useDriverLang } from '@/lib/i18n/driver';
 import { getTodayDateIST, getDateISTFromTimestamp, formatTimeIST } from '@/lib/timezone';
 import { PreviousOdometerResult, computeDailyKmFromOdometer } from '@/lib/odometer';
+import { AI_HIGHLIGHT_INPUT_CLASS, OdometerScanData, UberSummaryScanData } from '@/lib/scan';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { ScanButton } from '@/components/shared/ScanButton';
 import {
   Play,
   Square,
@@ -60,6 +62,13 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
 
   const [elapsedTime, setElapsedTime] = useState<string>('00:00:00');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+
+  // AI scan highlights & sources
+  const [startAiFields, setStartAiFields] = useState<Set<string>>(new Set());
+  const [startEntrySource, setStartEntrySource] = useState<EntrySource>('manual');
+  const [endAiFields, setEndAiFields] = useState<Set<string>>(new Set());
+  const [endOdoEntrySource, setEndOdoEntrySource] = useState<EntrySource>('manual');
+  const [endUberEntrySource, setEndUberEntrySource] = useState<EntrySource>('manual');
 
   const loadDutyState = async () => {
     await FleetStore.syncWithSupabase();
@@ -149,6 +158,8 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
     setStartError('');
     setConfirmStartJump600(false);
     setStartNotes('');
+    setStartAiFields(new Set());
+    setStartEntrySource('manual');
     if (target === 'NAVY') {
       setIsStartNavyModalOpen(true);
     } else {
@@ -195,6 +206,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         'NAVY',
         {
           odometerStart: parsedOdo,
+          entrySource: startEntrySource,
         }
       );
       setIsStartNavyModalOpen(false);
@@ -261,9 +273,12 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
           ? {
               navyEndOdometer: parsedOdo,
               odometerStart: parsedOdo,
+              entrySource: startEntrySource,
+              navyEndEntrySource: startEntrySource,
             }
           : {
               odometerStart: parsedOdo,
+              entrySource: startEntrySource,
             }
       );
       setIsStartUberModalOpen(false);
@@ -306,6 +321,9 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
     setNavyLogoutNotes('');
     setUberLogoutNotes('');
     setPreviousOdo(null);
+    setEndAiFields(new Set());
+    setEndOdoEntrySource('manual');
+    setEndUberEntrySource('manual');
 
     if (target === 'NAVY') {
       setIsEndNavyModalOpen(true);
@@ -366,7 +384,8 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         driverId,
         undefined,
         navyLogoutNotes.trim() || undefined,
-        parsedOdo
+        parsedOdo,
+        endOdoEntrySource
       );
       setIsEndNavyModalOpen(false);
 
@@ -476,7 +495,8 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         driverId,
         undefined,
         uberLogoutNotes.trim() || undefined,
-        parsedOdo
+        parsedOdo,
+        endOdoEntrySource
       );
 
       const parsedTrips = uberTripsCount.trim() ? parseInt(uberTripsCount.trim(), 10) : null;
@@ -492,6 +512,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
           : parsedTrips !== null && !isNaN(parsedTrips) && parsedTrips >= 0
             ? parsedTrips
             : null,
+        entry_source: endUberEntrySource,
         category: 'UBER_EARNINGS',
         earnings_date: shiftDateStr,
         notes:
@@ -553,6 +574,52 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
   const shiftStartAnchor = activeSession?.odometer_start
     ? Number(activeSession.odometer_start)
     : previousOdo?.reading ?? null;
+
+  const handleStartOdoScanned = (data: OdometerScanData) => {
+    if (data.reading !== null) {
+      setStartOdometer(String(data.reading));
+      setConfirmStartJump600(false);
+      setStartError('');
+      setStartAiFields(new Set(['reading']));
+      setStartEntrySource('ai_scan');
+    }
+  };
+
+  const handleEndOdoScanned = (data: OdometerScanData) => {
+    if (data.reading !== null) {
+      setClosingOdometer(String(data.reading));
+      setConfirmEndJump600(false);
+      setKmError('');
+      setEndAiFields((prev) => new Set(prev).add('reading'));
+      setEndOdoEntrySource('ai_scan');
+    }
+  };
+
+  const handleEndUberSummaryScanned = (data: UberSummaryScanData) => {
+    const filled = new Set<string>(endAiFields);
+    let anyFilled = false;
+    if (data.earnings !== null) {
+      setNoUberEarningsToday(data.earnings === 0);
+      setUberEarningsInput(String(data.earnings));
+      filled.add('earnings');
+      anyFilled = true;
+    }
+    if (data.cash_collected !== null) {
+      setCashCollectedInput(String(data.cash_collected));
+      filled.add('cash_collected');
+      anyFilled = true;
+    }
+    if (data.trips !== null) {
+      setUberTripsCount(String(data.trips));
+      filled.add('trips');
+      anyFilled = true;
+    }
+    if (anyFilled) {
+      setKmError('');
+      setEndAiFields(filled);
+      setEndUberEntrySource('ai_scan');
+    }
+  };
 
   return (
     <div className="w-full space-y-4">
@@ -750,6 +817,13 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         subtitle="Enter starting odometer reading to begin Navy duty"
       >
         <div className="space-y-4">
+          <ScanButton
+            formType="odometer"
+            onScanned={handleStartOdoScanned}
+            hasScannedValues={startAiFields.size > 0}
+            resetKey={isStartNavyModalOpen}
+          />
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
               Select Fleet Vehicle
@@ -803,7 +877,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                   setStartError('');
                 }}
                 placeholder={previousOdo ? `>= ${previousOdo.reading}` : 'e.g. 20590'}
-                className="w-full min-h-[50px] px-4 py-3 bg-slate-50 border-2 border-blue-500/40 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none"
+                className={`w-full min-h-[50px] px-4 py-3 bg-slate-50 border-2 border-blue-500/40 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none ${startAiFields.has('reading') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                 required
                 autoFocus
               />
@@ -885,6 +959,13 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         }
       >
         <div className="space-y-4">
+          <ScanButton
+            formType="odometer"
+            onScanned={handleStartOdoScanned}
+            hasScannedValues={startAiFields.size > 0}
+            resetKey={isStartUberModalOpen}
+          />
+
           {isNavyActive && (
             <div className="p-4 rounded-2xl bg-amber-500/10 border-2 border-amber-500/30 text-amber-900 text-xs space-y-1.5">
               <div className="flex items-center gap-2 font-black text-amber-800 uppercase tracking-wide">
@@ -951,7 +1032,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                   setStartError('');
                 }}
                 placeholder={previousOdo ? `>= ${previousOdo.reading}` : 'e.g. 20675'}
-                className="w-full min-h-[50px] px-4 py-3 bg-slate-50 border-2 border-emerald-500/40 focus:border-emerald-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none"
+                className={`w-full min-h-[50px] px-4 py-3 bg-slate-50 border-2 border-emerald-500/40 focus:border-emerald-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none ${startAiFields.has('reading') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                 required
                 autoFocus
               />
@@ -1033,6 +1114,13 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         subtitle="Confirm completion & submit Navy end odometer reading"
       >
         <div className="space-y-4">
+          <ScanButton
+            formType="odometer"
+            onScanned={handleEndOdoScanned}
+            hasScannedValues={endAiFields.size > 0}
+            resetKey={isEndNavyModalOpen}
+          />
+
           <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-2xl flex items-center justify-between text-xs text-blue-900">
             <div>
               <span className="font-semibold block">{t.navyShiftElapsed}:</span>
@@ -1079,7 +1167,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                   setKmError('');
                 }}
                 placeholder={shiftStartAnchor ? `>= ${shiftStartAnchor}` : 'e.g. 48520'}
-                className="w-full min-h-[50px] px-4 py-3 bg-slate-50 border-2 border-blue-500/40 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none"
+                className={`w-full min-h-[50px] px-4 py-3 bg-slate-50 border-2 border-blue-500/40 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none ${endAiFields.has('reading') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                 required
                 autoFocus
               />
@@ -1160,6 +1248,20 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         subtitle="Enter closing odometer, Uber earnings & cash collected"
       >
         <div className="space-y-4">
+          <ScanButton
+            formType="uber_summary"
+            allowGallery
+            primaryScanLabel="Scan Uber Summary"
+            onScanned={handleEndUberSummaryScanned}
+            secondaryScan={{
+              formType: 'odometer',
+              buttonLabel: 'Scan Odometer Meter',
+              onScanned: handleEndOdoScanned,
+            }}
+            hasScannedValues={endAiFields.size > 0}
+            resetKey={isEndUberModalOpen}
+          />
+
           <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between text-xs text-emerald-900">
             <div>
               <span className="font-semibold block">{t.uberShiftDuration}:</span>
@@ -1207,7 +1309,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                   setKmError('');
                 }}
                 placeholder={shiftStartAnchor ? `>= ${shiftStartAnchor}` : 'e.g. 48520'}
-                className="w-full min-h-[50px] px-4 py-3 bg-slate-50 border-2 border-emerald-500/40 focus:border-emerald-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none"
+                className={`w-full min-h-[50px] px-4 py-3 bg-slate-50 border-2 border-emerald-500/40 focus:border-emerald-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none ${endAiFields.has('reading') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                 required
                 autoFocus
               />
@@ -1262,7 +1364,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                   setKmError('');
                 }}
                 placeholder="e.g. 1850"
-                className="w-full min-h-[48px] pl-8 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-base focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                className={`w-full min-h-[48px] pl-8 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-base focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 ${endAiFields.has('earnings') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                 required={!noUberEarningsToday}
               />
             </div>
@@ -1300,7 +1402,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                   setKmError('');
                 }}
                 placeholder="0"
-                className="w-full min-h-[48px] pl-8 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-base focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                className={`w-full min-h-[48px] pl-8 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-base focus:ring-2 focus:ring-emerald-500 focus:outline-none ${endAiFields.has('cash_collected') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                 required
               />
             </div>
@@ -1321,7 +1423,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
               value={noUberEarningsToday ? '0' : uberTripsCount}
               onChange={(e) => setUberTripsCount(e.target.value)}
               placeholder="e.g. 12"
-              className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-base focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+              className={`w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-base focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 ${endAiFields.has('trips') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
             />
           </div>
 

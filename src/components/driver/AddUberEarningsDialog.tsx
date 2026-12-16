@@ -2,7 +2,12 @@
 
 import React, { useState } from 'react';
 import { FleetStore } from '@/lib/store';
-import { UberEarning, UberEntryType } from '@/types';
+import { EntrySource, UberEarning, UberEntryType } from '@/types';
+import {
+  AI_HIGHLIGHT_INPUT_CLASS,
+  ExpenseScanData,
+  UberSummaryScanData,
+} from '@/lib/scan';
 import {
   getTodayDateIST,
   getYesterdayDateIST,
@@ -12,6 +17,7 @@ import {
 } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
+import { ScanButton } from '@/components/shared/ScanButton';
 import { Car, CheckCircle, TrendingUp, ChevronDown, AlertCircle } from 'lucide-react';
 
 interface AddUberEarningsDialogProps {
@@ -47,12 +53,16 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
   const [ridesCount, setRidesCount] = useState<string>('');
   const [date, setDate] = useState<string>(initialDate || todayIST);
   const [notes, setNotes] = useState<string>('');
+  const [aiScannedFields, setAiScannedFields] = useState<Set<string>>(new Set());
+  const [entrySource, setEntrySource] = useState<EntrySource>('manual');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   React.useEffect(() => {
     if (!isOpen) return;
     setErrorMessage(null);
+    setAiScannedFields(new Set());
+    setEntrySource(editingUber?.entry_source || 'manual');
 
     if (driverId) {
       setSelectedDriverId(driverId);
@@ -90,6 +100,46 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
 
   const handleSetAmount = (val: number) => {
     setAmount(String(val));
+  };
+
+  const handleAiScannedUber = (data: UberSummaryScanData | ExpenseScanData) => {
+    const filled = new Set<string>();
+    if ('earnings' in data) {
+      if (data.earnings !== null) {
+        setNoTripsToday(data.earnings === 0);
+        setAmount(String(data.earnings));
+        filled.add('amount');
+      }
+      if (data.cash_collected !== null) {
+        setCashCollected(String(data.cash_collected));
+        filled.add('cash_collected');
+      }
+      if (data.trips !== null) {
+        setRidesCount(String(data.trips));
+        filled.add('trips');
+      }
+      if (data.date !== null && (!isDriverMode || isTodayOrYesterdayIST(data.date))) {
+        setDate(data.date);
+        filled.add('date');
+      }
+    } else {
+      if (data.amount !== null) {
+        setAmount(String(data.amount));
+        filled.add('amount');
+      }
+      if (data.bill_no !== null) {
+        setNotes((prev) => (prev ? `${prev} | Bill#: ${data.bill_no}` : `Bill#: ${data.bill_no}`));
+        filled.add('notes');
+      }
+      if (data.date !== null && (!isDriverMode || isTodayOrYesterdayIST(data.date))) {
+        setDate(data.date);
+        filled.add('date');
+      }
+    }
+    if (filled.size > 0) {
+      setAiScannedFields(filled);
+      setEntrySource('ai_scan');
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -146,6 +196,7 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
             no_trips_today: entryType === 'UBER_EARNINGS' ? noTripsToday : false,
             category: entryType,
             rides_count: parsedRides && !isNaN(parsedRides) ? parsedRides : null,
+            entry_source: entrySource,
             notes: notes.trim() || null,
           },
           {
@@ -164,6 +215,7 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
           no_trips_today: entryType === 'UBER_EARNINGS' ? noTripsToday : false,
           category: entryType,
           rides_count: parsedRides && !isNaN(parsedRides) ? parsedRides : null,
+          entry_source: entrySource,
           earnings_date: effectiveDate,
           notes: notes.trim() || undefined,
         });
@@ -211,6 +263,14 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
       }
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        <ScanButton
+          formType={isRent ? 'expense' : 'uber_summary'}
+          allowGallery
+          onScanned={handleAiScannedUber}
+          hasScannedValues={aiScannedFields.size > 0}
+          resetKey={`${isOpen}-${editingUber?.id || 'new'}`}
+        />
+
         {errorMessage && (
           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
@@ -314,7 +374,7 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
               value={noTripsToday && !isRent ? '0' : amount}
               onChange={(e) => setAmount(e.target.value)}
               placeholder={isRent ? 'e.g. 800' : 'e.g. 1450'}
-              className="w-full min-h-[48px] pl-8 pr-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-lg font-bold font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+              className={`w-full min-h-[48px] pl-8 pr-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-lg font-bold font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 ${aiScannedFields.has('amount') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required={!noTripsToday || isRent}
               autoFocus
             />
@@ -399,7 +459,7 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
                   type="date"
                   value={date}
                   onChange={(e) => setDate(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  className={`w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none ${aiScannedFields.has('date') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                   required
                 />
               </div>
@@ -419,7 +479,7 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
                 value={ridesCount}
                 onChange={(e) => setRidesCount(e.target.value)}
                 placeholder="e.g. 8"
-                className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                className={`w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none ${aiScannedFields.has('trips') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               />
             </div>
           </div>
@@ -441,7 +501,7 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
                 value={cashCollected}
                 onChange={(e) => setCashCollected(e.target.value)}
                 placeholder="0"
-                className="w-full min-h-[46px] pl-8 pr-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-base font-bold font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                className={`w-full min-h-[46px] pl-8 pr-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-base font-bold font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none ${aiScannedFields.has('cash_collected') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                 required
               />
             </div>

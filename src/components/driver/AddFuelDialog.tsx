@@ -1,13 +1,15 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { FuelLog, FuelType } from '@/types';
+import { FuelLog, FuelType, EntrySource } from '@/types';
 import { FleetStore } from '@/lib/store';
 import { PreviousOdometerResult } from '@/lib/odometer';
+import { AI_HIGHLIGHT_INPUT_CLASS, FuelScanData } from '@/lib/scan';
 import { useDriverLang } from '@/lib/i18n/driver';
 import { getTodayDateIST, getCurrentTime24IST, getDateISTFromTimestamp } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
+import { ScanButton } from '@/components/shared/ScanButton';
 import { Fuel, Calendar, Clock, CheckCircle, Gauge, AlertTriangle } from 'lucide-react';
 
 interface AddFuelDialogProps {
@@ -37,6 +39,8 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
   const [notes, setNotes] = useState<string>('');
   const [previousOdo, setPreviousOdo] = useState<PreviousOdometerResult | null>(null);
   const [confirmLargeJump, setConfirmLargeJump] = useState<boolean>(false);
+  const [aiScannedFields, setAiScannedFields] = useState<Set<string>>(new Set());
+  const [entrySource, setEntrySource] = useState<EntrySource>('manual');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
@@ -44,6 +48,8 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
     if (!isOpen) return;
     setErrorMsg('');
     setConfirmLargeJump(false);
+    setAiScannedFields(new Set());
+    setEntrySource(editingFuel?.entry_source || 'manual');
 
     const activeDuty = FleetStore.getActiveDutySession(driverId);
     const driver = FleetStore.getCurrentUser();
@@ -85,6 +91,38 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
       ? parseFloat((parsedOdo - previousOdo.reading).toFixed(1))
       : 0;
   const hasLargeJump = jumpKm > 600;
+
+  const handleAiScanned = (data: FuelScanData) => {
+    const filled = new Set<string>();
+    if (data.fuel_type === 'CNG' || data.fuel_type === 'PETROL') {
+      setFuelType(data.fuel_type);
+      filled.add('fuel_type');
+    }
+    if (data.amount !== null) {
+      setAmount(String(data.amount));
+      filled.add('amount');
+    }
+    if (data.quantity !== null) {
+      setLitersOrKg(String(data.quantity));
+      filled.add('quantity');
+    }
+    if (data.station !== null) {
+      setFuelStationName(data.station);
+      filled.add('station');
+    }
+    if (data.bill_no !== null) {
+      setBillNumber(data.bill_no);
+      filled.add('bill_no');
+    }
+    if (data.date !== null) {
+      setDate(data.date);
+      filled.add('date');
+    }
+    if (filled.size > 0) {
+      setAiScannedFields(filled);
+      setEntrySource('ai_scan');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -133,6 +171,7 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
             bill_number: billNumber.trim() || null,
             log_date: safeDate,
             log_time: safeTime,
+            entry_source: entrySource,
             notes: notes.trim() || undefined,
           },
           {
@@ -152,6 +191,7 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
           odometer_reading: parsedOdo,
           fuel_station_name: fuelStationName.trim() || null,
           bill_number: billNumber.trim() || null,
+          entry_source: entrySource,
           log_date: safeDate,
           log_time: safeTime,
           created_at: customCreatedAt,
@@ -176,8 +216,15 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
       subtitle={t.fuelDialogSubtitle}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        <ScanButton
+          formType="fuel"
+          onScanned={handleAiScanned}
+          hasScannedValues={aiScannedFields.size > 0}
+          resetKey={`${isOpen}-${editingFuel?.id || 'new'}`}
+        />
+
         {/* FUEL TYPE TOGGLE BUTTONS */}
-        <div>
+        <div className={aiScannedFields.has('fuel_type') ? 'p-2 rounded-2xl bg-amber-50 border border-amber-400' : ''}>
           <label className="block text-xs font-black text-slate-800 mb-1.5 uppercase tracking-wider">
             {t.fuelTypeLabel}
           </label>
@@ -230,7 +277,7 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
                   setErrorMsg('');
                 }}
                 placeholder="e.g. 750"
-                className="w-full min-h-[48px] pl-8 pr-3 py-2.5 bg-slate-50 border-2 border-slate-300 focus:border-blue-600 rounded-xl text-slate-900 text-lg font-extrabold font-mono focus:outline-none"
+                className={`w-full min-h-[48px] pl-8 pr-3 py-2.5 bg-slate-50 border-2 border-slate-300 focus:border-blue-600 rounded-xl text-slate-900 text-lg font-extrabold font-mono focus:outline-none ${aiScannedFields.has('amount') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                 required
               />
             </div>
@@ -247,7 +294,7 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
               value={litersOrKg}
               onChange={(e) => setLitersOrKg(e.target.value)}
               placeholder={fuelType === 'CNG' ? 'e.g. 8.5' : 'e.g. 7.2'}
-              className="w-full min-h-[48px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-base font-bold font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full min-h-[48px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-base font-bold font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('quantity') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
             />
           </div>
         </div>
@@ -309,7 +356,7 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
               value={fuelStationName}
               onChange={(e) => setFuelStationName(e.target.value)}
               placeholder="e.g. IndianOil / Pump Name"
-              className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('station') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
             />
           </div>
           <div>
@@ -321,7 +368,7 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
               value={billNumber}
               onChange={(e) => setBillNumber(e.target.value)}
               placeholder="e.g. INV-4821"
-              className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('bill_no') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
             />
           </div>
         </div>
@@ -337,7 +384,7 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
               type="date"
               value={date}
               onChange={(e) => setDate(e.target.value)}
-              className="w-full min-h-[44px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full min-h-[44px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('date') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required
             />
           </div>

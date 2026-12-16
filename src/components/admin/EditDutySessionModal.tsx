@@ -3,10 +3,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { DutySessionReportItem, DutyType } from '@/types';
 import { FleetStore, calculateNavyContractRevenue } from '@/lib/store';
+import { AI_HIGHLIGHT_INPUT_CLASS, OdometerScanData } from '@/lib/scan';
 import { formatCurrencyINR, formatDurationMinutes, DEFAULT_TIMEZONE } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { ScanButton } from '@/components/shared/ScanButton';
 import { Clock, Save, Trash2, AlertCircle, ShieldCheck, Car, Gauge } from 'lucide-react';
 
 interface EditDutySessionModalProps {
@@ -55,9 +57,11 @@ export const EditDutySessionModal: React.FC<EditDutySessionModalProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
+  const [aiScannedFields, setAiScannedFields] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (isOpen && session) {
+      setAiScannedFields(new Set());
       setDutyType(session.duty_type || 'NAVY');
       setStartLocal(toISTDateTimeLocal(session.start_time));
       setEndLocal(session.end_time ? toISTDateTimeLocal(session.end_time) : '');
@@ -158,6 +162,18 @@ export const EditDutySessionModal: React.FC<EditDutySessionModalProps> = ({
       subtitle={`Adjust shift times, mode, or close unclosed shifts for ${session.driver_name}`}
     >
       <form onSubmit={handleSave} className="space-y-4">
+        <ScanButton
+          formType="odometer"
+          onScanned={(data: OdometerScanData) => {
+            if (data.reading !== null) {
+              setTotalKm(String(data.reading));
+              setAiScannedFields(new Set(['totalKm']));
+            }
+          }}
+          hasScannedValues={aiScannedFields.size > 0}
+          resetKey={`${isOpen}-${session?.id || 'edit'}`}
+        />
+
         {errorMessage && (
           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -253,11 +269,12 @@ export const EditDutySessionModal: React.FC<EditDutySessionModalProps> = ({
             </label>
             <input
               type="number"
+              inputMode="decimal"
               step="0.1"
               min="0"
               value={totalKm}
               onChange={(e) => setTotalKm(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('totalKm') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
             />
           </div>
           <div className="sm:col-span-2">

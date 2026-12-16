@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { Trip, Company, TripType } from '@/types';
+import { Trip, Company, TripType, EntrySource } from '@/types';
 import { FleetStore } from '@/lib/store';
+import { AI_HIGHLIGHT_INPUT_CLASS, OdometerScanData } from '@/lib/scan';
 import { updateTripAction, deleteTripAction } from '@/actions/trips';
 import { getTodayDateIST, getCurrentTime24IST, formatTimeIST } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
+import { ScanButton } from '@/components/shared/ScanButton';
 import { Navigation, Building2, Layers, Trash2, Save, AlertCircle, Calendar, Clock } from 'lucide-react';
 
 interface EditTripDialogProps {
@@ -32,6 +34,8 @@ export const EditTripDialog: React.FC<EditTripDialogProps> = ({
 
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
+  const [aiScannedFields, setAiScannedFields] = useState<Set<string>>(new Set());
+  const [entrySource, setEntrySource] = useState<EntrySource>('manual');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Load companies
@@ -46,6 +50,8 @@ export const EditTripDialog: React.FC<EditTripDialogProps> = ({
   // Pre-fill fields whenever trip changes
   useEffect(() => {
     if (isOpen && trip) {
+      setAiScannedFields(new Set());
+      setEntrySource(trip.entry_source || 'manual');
       setSelectedCompanyId(trip.company_id || '');
       setOneSideKm(trip.one_side_km ? String(trip.one_side_km) : '');
       setTripType(trip.trip_type || 'ONE_SIDE');
@@ -93,6 +99,7 @@ export const EditTripDialog: React.FC<EditTripDialogProps> = ({
         total_km: calculatedTotalKm,
         trip_date: tripDate || trip.trip_date || getTodayDateIST(),
         trip_time: formattedTime,
+        entry_source: entrySource,
         notes: notes.trim() || undefined,
       });
 
@@ -161,6 +168,19 @@ export const EditTripDialog: React.FC<EditTripDialogProps> = ({
       subtitle="Modify distance, client company, or trip type"
     >
       <form onSubmit={handleSave} className="space-y-4">
+        <ScanButton
+          formType="odometer"
+          onScanned={(data: OdometerScanData) => {
+            if (data.reading !== null) {
+              setOneSideKm(String(data.reading));
+              setAiScannedFields(new Set(['oneSideKm']));
+              setEntrySource('ai_scan');
+            }
+          }}
+          hasScannedValues={aiScannedFields.size > 0}
+          resetKey={`${isOpen}-${trip?.id || 'edit'}`}
+        />
+
         {errorMessage && (
           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -231,12 +251,13 @@ export const EditTripDialog: React.FC<EditTripDialogProps> = ({
           <div className="relative">
             <input
               type="number"
+              inputMode="decimal"
               step="0.1"
               min="0.1"
               value={oneSideKm}
               onChange={(e) => setOneSideKm(e.target.value)}
               placeholder="e.g. 24.5"
-              className="w-full pl-3.5 pr-12 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full pl-3.5 pr-12 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('oneSideKm') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required
             />
             <span className="absolute right-3.5 top-2.5 text-xs font-bold text-slate-400">

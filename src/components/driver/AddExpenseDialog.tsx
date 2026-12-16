@@ -1,12 +1,14 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { DriverExpense, ExpenseType } from '@/types';
+import { DriverExpense, EntrySource, ExpenseType } from '@/types';
 import { FleetStore } from '@/lib/store';
+import { AI_HIGHLIGHT_INPUT_CLASS, ExpenseScanData } from '@/lib/scan';
 import { useDriverLang } from '@/lib/i18n/driver';
 import { getTodayDateIST, getDateISTFromTimestamp } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
+import { ScanButton } from '@/components/shared/ScanButton';
 import { Receipt, AlertTriangle, Car, ParkingCircle, Sparkles, Wrench, MoreHorizontal } from 'lucide-react';
 
 interface AddExpenseDialogProps {
@@ -38,6 +40,8 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
   const [billNumber, setBillNumber] = useState<string>('');
   const [note, setNote] = useState<string>('');
   const [expenseDate, setExpenseDate] = useState<string>(getTodayDateIST());
+  const [aiScannedFields, setAiScannedFields] = useState<Set<string>>(new Set());
+  const [entrySource, setEntrySource] = useState<EntrySource>('manual');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
@@ -59,6 +63,8 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg('');
+    setAiScannedFields(new Set());
+    setEntrySource(editingExpense?.entry_source || 'manual');
     if (editingExpense) {
       setExpenseType(editingExpense.expense_type);
       setAmount(String(editingExpense.amount));
@@ -74,6 +80,30 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
       setExpenseDate(activeDuty?.start_time ? getDateISTFromTimestamp(activeDuty.start_time) : getTodayDateIST());
     }
   }, [isOpen, editingExpense, driverId]);
+
+  const handleAiScanned = (data: ExpenseScanData) => {
+    const filled = new Set<string>();
+    if (data.type) {
+      setExpenseType(data.type);
+      filled.add('type');
+    }
+    if (data.amount !== null) {
+      setAmount(String(data.amount));
+      filled.add('amount');
+    }
+    if (data.bill_no !== null) {
+      setBillNumber(data.bill_no);
+      filled.add('bill_no');
+    }
+    if (data.date !== null) {
+      setExpenseDate(data.date);
+      filled.add('date');
+    }
+    if (filled.size > 0) {
+      setAiScannedFields(filled);
+      setEntrySource('ai_scan');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -118,6 +148,7 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
           amount: parsedAmt,
           bill_number: billNumber.trim() || null,
           note: note.trim() || null,
+          entry_source: entrySource,
         });
       }
 
@@ -138,8 +169,15 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
       subtitle={t.expenseDialogSubtitle}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        <ScanButton
+          formType="expense"
+          onScanned={handleAiScanned}
+          hasScannedValues={aiScannedFields.size > 0}
+          resetKey={`${isOpen}-${editingExpense?.id || 'new'}`}
+        />
+
         {/* EXPENSE CATEGORY CHIPS */}
-        <div>
+        <div className={aiScannedFields.has('type') ? 'p-2 rounded-2xl bg-amber-50 border border-amber-400' : ''}>
           <label className="block text-xs font-black text-slate-800 uppercase tracking-wider mb-2">
             {t.expenseTypeLabel}
           </label>
@@ -181,7 +219,7 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
                   setErrorMsg('');
                 }}
                 placeholder="e.g. 120"
-                className="w-full min-h-[48px] pl-8 pr-4 py-2.5 bg-slate-50 border-2 border-slate-300 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none"
+                className={`w-full min-h-[48px] pl-8 pr-4 py-2.5 bg-slate-50 border-2 border-slate-300 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none ${aiScannedFields.has('amount') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                 required
               />
             </div>
@@ -194,7 +232,7 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
               type="date"
               value={expenseDate}
               onChange={(e) => setExpenseDate(e.target.value)}
-              className="w-full min-h-[48px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full min-h-[48px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('date') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required
             />
           </div>
@@ -210,7 +248,7 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
             value={billNumber}
             onChange={(e) => setBillNumber(e.target.value)}
             placeholder="e.g. RCPT-9021"
-            className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            className={`w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('bill_no') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
           />
         </div>
 

@@ -1,11 +1,13 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Company, TripType } from '@/types';
+import { Company, EntrySource, TripType } from '@/types';
 import { FleetStore } from '@/lib/store';
+import { AI_HIGHLIGHT_INPUT_CLASS, IncomeScanData, OdometerScanData } from '@/lib/scan';
 import { getTodayDateIST, getDateISTFromTimestamp, getCurrentTime24IST, formatTimeIST } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
+import { ScanButton } from '@/components/shared/ScanButton';
 import { Navigation, Plus, Calculator, CheckCircle, ArrowRight, Calendar, Clock } from 'lucide-react';
 
 interface AddTripDialogProps {
@@ -31,10 +33,14 @@ export const AddTripDialog: React.FC<AddTripDialogProps> = ({
 
   // Confirmation modal step
   const [isConfirmOpen, setIsConfirmOpen] = useState<boolean>(false);
+  const [aiScannedFields, setAiScannedFields] = useState<Set<string>>(new Set());
+  const [entrySource, setEntrySource] = useState<EntrySource>('manual');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   useEffect(() => {
     if (isOpen) {
+      setAiScannedFields(new Set());
+      setEntrySource('manual');
       const activeDuty = FleetStore.getActiveDutySession(driverId);
       setTripDate(activeDuty?.start_time ? getDateISTFromTimestamp(activeDuty.start_time) : getTodayDateIST());
       setTripTime(getCurrentTime24IST());
@@ -70,6 +76,33 @@ export const AddTripDialog: React.FC<AddTripDialogProps> = ({
     setIsConfirmOpen(true);
   };
 
+  const handleAiScannedOdo = (data: OdometerScanData) => {
+    if (data.reading !== null) {
+      setOneSideKm(String(data.reading));
+      setAiScannedFields(new Set(['oneSideKm']));
+      setEntrySource('ai_scan');
+    }
+  };
+
+  const handleAiScannedIncome = (data: IncomeScanData) => {
+    const filled = new Set<string>();
+    if (data.date !== null) {
+      setTripDate(data.date);
+      filled.add('tripDate');
+    }
+    const extra = [data.source, data.reference_no ? `Ref: ${data.reference_no}` : '', data.amount !== null ? `₹${data.amount}` : '']
+      .filter(Boolean)
+      .join(' | ');
+    if (extra) {
+      setNotes(extra);
+      filled.add('notes');
+    }
+    if (filled.size > 0) {
+      setAiScannedFields(filled);
+      setEntrySource('ai_scan');
+    }
+  };
+
   const handleFinalSubmit = async () => {
     setIsSubmitting(true);
     try {
@@ -90,6 +123,7 @@ export const AddTripDialog: React.FC<AddTripDialogProps> = ({
         total_km: calculatedTotalKm,
         trip_date: tripDate || getTodayDateIST(),
         trip_time: formattedTime,
+        entry_source: entrySource,
         notes: notes.trim() || undefined,
       });
 
@@ -120,6 +154,19 @@ export const AddTripDialog: React.FC<AddTripDialogProps> = ({
         subtitle="Log mileage and associate client company"
       >
         <form onSubmit={handleOpenConfirmation} className="space-y-4">
+          <ScanButton
+            formType="odometer"
+            primaryScanLabel="Scan Meter KM"
+            onScanned={handleAiScannedOdo}
+            secondaryScan={{
+              formType: 'income',
+              buttonLabel: 'Scan Trip / Income Slip',
+              onScanned: handleAiScannedIncome,
+            }}
+            hasScannedValues={aiScannedFields.size > 0}
+            resetKey={isOpen}
+          />
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
               Client Company
@@ -153,7 +200,7 @@ export const AddTripDialog: React.FC<AddTripDialogProps> = ({
                 type="date"
                 value={tripDate}
                 onChange={(e) => setTripDate(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                className={`w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('tripDate') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                 required
               />
             </div>
@@ -179,12 +226,13 @@ export const AddTripDialog: React.FC<AddTripDialogProps> = ({
             <div className="relative">
               <input
                 type="number"
+                inputMode="decimal"
                 step="0.1"
                 min="0.1"
                 value={oneSideKm}
                 onChange={(e) => setOneSideKm(e.target.value)}
                 placeholder="e.g. 24.5"
-                className="w-full pl-3.5 pr-12 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                className={`w-full pl-3.5 pr-12 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('oneSideKm') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                 required
               />
               <span className="absolute right-3.5 top-2.5 text-xs font-bold text-slate-400">
@@ -234,7 +282,7 @@ export const AddTripDialog: React.FC<AddTripDialogProps> = ({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="e.g. Morning pick up for Shift A"
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('notes') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
             />
           </div>
 

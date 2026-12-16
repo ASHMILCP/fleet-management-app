@@ -1,12 +1,14 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Vehicle, VehicleOdometerLog } from '@/types';
+import { EntrySource, Vehicle, VehicleOdometerLog } from '@/types';
 import { FleetStore } from '@/lib/store';
 import { PreviousOdometerResult } from '@/lib/odometer';
+import { AI_HIGHLIGHT_INPUT_CLASS, OdometerScanData } from '@/lib/scan';
 import { getTodayDateIST, getYesterdayDateIST, getDateISTFromTimestamp } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
+import { ScanButton } from '@/components/shared/ScanButton';
 import { Gauge, Calendar, Car, CheckCircle2, AlertTriangle, ArrowRight } from 'lucide-react';
 
 interface AddOdometerDialogProps {
@@ -40,6 +42,8 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
   const [previousOdo, setPreviousOdo] = useState<PreviousOdometerResult | null>(null);
   const [existingSameDayLog, setExistingSameDayLog] = useState<VehicleOdometerLog | null>(null);
   const [isLoadingPrev, setIsLoadingPrev] = useState<boolean>(false);
+  const [aiScannedFields, setAiScannedFields] = useState<Set<string>>(new Set());
+  const [entrySource, setEntrySource] = useState<EntrySource>('manual');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
@@ -47,6 +51,8 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg('');
+    setAiScannedFields(new Set());
+    setEntrySource(editingLog?.entry_source || 'manual');
 
     const allVehicles = FleetStore.getVehicles();
     const activeVehicles = allVehicles.filter((v) => v.is_active);
@@ -122,6 +128,16 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
       : null;
   const hasLargeJump = calculatedDailyKm !== null && calculatedDailyKm > 600;
 
+  const handleAiScanned = (data: OdometerScanData) => {
+    if (data.reading !== null) {
+      setClosingOdometer(String(data.reading));
+      setConfirmLargeJump(false);
+      setErrorMsg('');
+      setAiScannedFields(new Set(['reading']));
+      setEntrySource('ai_scan');
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
@@ -155,6 +171,7 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
         log_date: logDate,
         closing_odometer: parsedClosing,
         source: mode === 'ADMIN' ? 'ADMIN' : 'MANUAL',
+        entry_source: entrySource,
         editorRole: mode,
         editorId: curUser?.id,
         editorName: curUser?.full_name,
@@ -178,6 +195,13 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
       subtitle="Enter closing odometer reading to automatically calculate Daily Vehicle KM (Today - Yesterday)"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        <ScanButton
+          formType="odometer"
+          onScanned={handleAiScanned}
+          hasScannedValues={aiScannedFields.size > 0}
+          resetKey={`${isOpen}-${editingLog?.id || 'new'}`}
+        />
+
         {/* VEHICLE SELECTOR */}
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider flex items-center gap-1.5">
@@ -308,7 +332,7 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
                 setErrorMsg('');
               }}
               placeholder={previousOdo ? `Greater than ${previousOdo.reading}` : 'e.g. 48520'}
-              className="w-full min-h-[48px] px-4 py-3 bg-slate-50 border-2 border-blue-500/30 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+              className={`w-full min-h-[48px] px-4 py-3 bg-slate-50 border-2 border-blue-500/30 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:ring-2 focus:ring-blue-500/20 focus:outline-none ${aiScannedFields.has('reading') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required
               autoFocus
             />

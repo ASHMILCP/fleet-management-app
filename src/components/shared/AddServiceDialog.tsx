@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { ServiceLogType, Vehicle, VehicleServiceLog } from '@/types';
+import { EntrySource, ServiceLogType, Vehicle, VehicleServiceLog } from '@/types';
 import { FleetStore } from '@/lib/store';
 import {
   computeNextServiceMilestone,
@@ -9,9 +9,11 @@ import {
   DEFAULT_SERVICE_INTERVAL_KM,
   DEFAULT_20K_SERVICE_COST,
 } from '@/lib/service';
+import { AI_HIGHLIGHT_INPUT_CLASS, mapScannedToServiceLogType, ServiceScanData } from '@/lib/scan';
 import { getTodayDateIST } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
+import { ScanButton } from '@/components/shared/ScanButton';
 import {
   Wrench,
   Calendar,
@@ -61,12 +63,16 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
   const [resetCycle, setResetCycle] = useState<boolean>(true);
   const [workshopName, setWorkshopName] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
+  const [aiScannedFields, setAiScannedFields] = useState<Set<string>>(new Set());
+  const [entrySource, setEntrySource] = useState<EntrySource>('manual');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg('');
+    setAiScannedFields(new Set());
+    setEntrySource(editingLog?.entry_source || 'manual');
 
     const allVehicles = FleetStore.getVehicles();
     const activeVehicles = allVehicles.filter((v) => v.is_active);
@@ -155,6 +161,42 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
     }
   };
 
+  const handleAiScanned = (data: ServiceScanData) => {
+    const filled = new Set<string>();
+    const mappedType = mapScannedToServiceLogType(data.service_type);
+    if (mappedType) {
+      handleServiceTypeChange(mappedType);
+      filled.add('service_type');
+    }
+    if (data.odometer !== null) {
+      handleOdometerChange(String(data.odometer));
+      filled.add('odometer');
+    }
+    if (data.amount !== null) {
+      setBillAmount(String(data.amount));
+      filled.add('amount');
+    }
+    if (data.workshop !== null) {
+      setWorkshopName(data.workshop);
+      filled.add('workshop');
+    }
+    if (data.date !== null) {
+      setServiceDate(data.date);
+      filled.add('date');
+    }
+    const noteText = [data.bill_no ? `Bill#: ${data.bill_no}` : '', data.notes || '']
+      .filter(Boolean)
+      .join(' | ');
+    if (noteText) {
+      setNotes(noteText);
+      filled.add('notes');
+    }
+    if (filled.size > 0) {
+      setAiScannedFields(filled);
+      setEntrySource('ai_scan');
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
@@ -198,6 +240,7 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
         reset_service_cycle: resetCycle,
         workshop_name: workshopName.trim() || undefined,
         notes: notes.trim() || undefined,
+        entry_source: entrySource,
       });
 
       onClose();
@@ -217,6 +260,13 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
       subtitle="Record completed maintenance bill & update next 20,000 KM service milestone"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        <ScanButton
+          formType="service"
+          onScanned={handleAiScanned}
+          hasScannedValues={aiScannedFields.size > 0}
+          resetKey={`${isOpen}-${editingLog?.id || 'new'}`}
+        />
+
         {/* VEHICLE */}
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider flex items-center gap-1.5">
@@ -261,7 +311,7 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
         </div>
 
         {/* SERVICE TYPE */}
-        <div>
+        <div className={aiScannedFields.has('service_type') ? 'p-2 rounded-2xl bg-amber-50 border border-amber-400' : ''}>
           <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider flex items-center gap-1.5">
             <Wrench className="w-3.5 h-3.5 text-slate-500" />
             <span>Service Type *</span>
@@ -296,7 +346,7 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
               value={serviceDate}
               onChange={(e) => setServiceDate(e.target.value)}
               max={todayStr}
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('date') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required
             />
           </div>
@@ -308,6 +358,7 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
             </label>
             <input
               type="number"
+              inputMode="decimal"
               step="0.01"
               min="1"
               value={billAmount}
@@ -316,7 +367,7 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
                 setErrorMsg('');
               }}
               placeholder="e.g. 6500"
-              className="w-full px-3.5 py-2.5 bg-slate-50 border-2 border-emerald-500/30 focus:border-emerald-600 rounded-xl text-slate-900 font-mono font-extrabold text-base focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
+              className={`w-full px-3.5 py-2.5 bg-slate-50 border-2 border-emerald-500/30 focus:border-emerald-600 rounded-xl text-slate-900 font-mono font-extrabold text-base focus:ring-2 focus:ring-emerald-500/20 focus:outline-none ${aiScannedFields.has('amount') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required
               autoFocus
             />
@@ -337,7 +388,7 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
               value={serviceOdometer}
               onChange={(e) => handleOdometerChange(e.target.value)}
               placeholder="e.g. 20590"
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('odometer') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required
             />
           </div>
@@ -397,7 +448,7 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
               value={workshopName}
               onChange={(e) => setWorkshopName(e.target.value)}
               placeholder="e.g. Indus Motors / Local Garage"
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('workshop') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
             />
           </div>
           <div>
@@ -409,7 +460,7 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="e.g. Oil filter, air filter, wheel alignment"
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className={`w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('notes') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
             />
           </div>
         </div>

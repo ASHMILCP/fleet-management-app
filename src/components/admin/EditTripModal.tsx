@@ -1,13 +1,15 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { DetailedReportItem, Profile, Company, Vehicle, TripType } from '@/types';
+import { DetailedReportItem, EntrySource, Profile, Company, Vehicle, TripType } from '@/types';
 import { FleetStore } from '@/lib/store';
+import { AI_HIGHLIGHT_INPUT_CLASS, IncomeScanData, OdometerScanData, UberSummaryScanData } from '@/lib/scan';
 import { updateTripAction, deleteTripAction } from '@/actions/trips';
 import { createClient, isLiveSupabaseConfigured } from '@/lib/supabase/client';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { ScanButton } from '@/components/shared/ScanButton';
 import { formatCurrencyINR, getTodayDateIST, getCurrentTime24IST, formatTimeIST } from '@/lib/timezone';
 import {
   Navigation,
@@ -62,6 +64,8 @@ export const EditTripModal: React.FC<EditTripModalProps> = ({
 
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
+  const [aiScannedFields, setAiScannedFields] = useState<Set<string>>(new Set());
+  const [entrySource, setEntrySource] = useState<EntrySource>('manual');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const isUber = Boolean(
@@ -142,6 +146,8 @@ export const EditTripModal: React.FC<EditTripModalProps> = ({
   // Pre-fill form when item changes
   useEffect(() => {
     if (isOpen && item) {
+      setAiScannedFields(new Set());
+      setEntrySource(item.entry_source || 'manual');
       const allDrivers = FleetStore.getDrivers();
       const allCompanies = FleetStore.getCompanies();
       const allVehicles = FleetStore.getVehicles();
@@ -290,6 +296,7 @@ export const EditTripModal: React.FC<EditTripModalProps> = ({
             multiplier: 1,
             total_km: parsedAmount,
             trip_date: tripDate,
+            entry_source: entrySource,
             notes: encodedNotes,
           }),
           FleetStore.updateUberEarningAsync(cleanTripId, {
@@ -299,6 +306,7 @@ export const EditTripModal: React.FC<EditTripModalProps> = ({
             amount: parsedAmount,
             rides_count: parsedRides,
             category: uberCategory,
+            entry_source: entrySource,
             notes: cleanNotes,
           }),
         ]);
@@ -445,6 +453,61 @@ export const EditTripModal: React.FC<EditTripModalProps> = ({
       subtitle="Modify details and re-sync across the cloud database"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        <ScanButton
+          formType={isUber ? 'uber_summary' : 'income'}
+          allowGallery={isUber}
+          onScanned={(data: UberSummaryScanData | IncomeScanData) => {
+            const filled = new Set<string>();
+            if ('earnings' in data) {
+              if (data.earnings !== null) {
+                setUberAmount(String(data.earnings));
+                filled.add('uberAmount');
+              }
+              if (data.trips !== null) {
+                setUberRides(String(data.trips));
+                filled.add('uberRides');
+              }
+              if (data.date !== null) {
+                setTripDate(data.date);
+                filled.add('tripDate');
+              }
+            } else {
+              if (data.date !== null) {
+                setTripDate(data.date);
+                filled.add('tripDate');
+              }
+              const extra = [data.source, data.reference_no ? `Ref: ${data.reference_no}` : '', data.amount !== null ? `₹${data.amount}` : '']
+                .filter(Boolean)
+                .join(' | ');
+              if (extra) {
+                setNotes(extra);
+                filled.add('notes');
+              }
+            }
+            if (filled.size > 0) {
+              setAiScannedFields(filled);
+              setEntrySource('ai_scan');
+            }
+          }}
+          secondaryScan={
+            !isUber
+              ? {
+                  formType: 'odometer',
+                  buttonLabel: 'Scan Meter KM',
+                  onScanned: (d: OdometerScanData) => {
+                    if (d.reading !== null) {
+                      setOneSideKm(String(d.reading));
+                      setAiScannedFields((prev) => new Set(prev).add('oneSideKm'));
+                      setEntrySource('ai_scan');
+                    }
+                  },
+                }
+              : undefined
+          }
+          hasScannedValues={aiScannedFields.size > 0}
+          resetKey={`${isOpen}-${item?.id || 'edit'}`}
+        />
+
         {errorMessage && (
           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -587,7 +650,7 @@ export const EditTripModal: React.FC<EditTripModalProps> = ({
               type="date"
               value={tripDate}
               onChange={(e) => setTripDate(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none font-mono"
+              className={`w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none font-mono ${aiScannedFields.has('tripDate') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required
             />
           </div>
@@ -643,7 +706,7 @@ export const EditTripModal: React.FC<EditTripModalProps> = ({
                     value={uberAmount}
                     onChange={(e) => setUberAmount(e.target.value)}
                     placeholder="e.g. 1450"
-                    className="w-full pl-7 pr-3.5 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 text-base font-mono font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                    className={`w-full pl-7 pr-3.5 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 text-base font-mono font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none ${aiScannedFields.has('uberAmount') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                     required
                   />
                 </div>
@@ -660,7 +723,7 @@ export const EditTripModal: React.FC<EditTripModalProps> = ({
                   value={uberRides}
                   onChange={(e) => setUberRides(e.target.value)}
                   placeholder="e.g. 6"
-                  className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 text-base font-mono font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  className={`w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-slate-900 text-base font-mono font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none ${aiScannedFields.has('uberRides') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                 />
               </div>
             </div>
@@ -726,7 +789,7 @@ export const EditTripModal: React.FC<EditTripModalProps> = ({
                     value={oneSideKm}
                     onChange={(e) => setOneSideKm(e.target.value)}
                     placeholder="e.g. 25.5"
-                    className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 text-sm font-mono font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    className={`w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 text-sm font-mono font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('oneSideKm') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
                     required
                   />
                 </div>
@@ -789,7 +852,7 @@ export const EditTripModal: React.FC<EditTripModalProps> = ({
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             placeholder="e.g. Airport Transfer, Toll paid, Verified by Admin"
-            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            className={`w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('notes') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
           />
         </div>
 

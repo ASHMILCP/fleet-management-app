@@ -1,12 +1,14 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Trip } from '@/types';
+import { EntrySource, Trip } from '@/types';
 import { FleetStore } from '@/lib/store';
+import { AI_HIGHLIGHT_INPUT_CLASS, OdometerScanData } from '@/lib/scan';
 import { updateTripAction, deleteTripAction } from '@/actions/trips';
 import { getTodayDateIST, getYesterdayDateIST, isTodayOrYesterdayIST } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
+import { ScanButton } from '@/components/shared/ScanButton';
 import { Gauge, Save, Trash2, AlertCircle } from 'lucide-react';
 
 interface EditUberDailyKmDialogProps {
@@ -33,9 +35,13 @@ export const EditUberDailyKmDialog: React.FC<EditUberDailyKmDialogProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
+  const [aiScannedFields, setAiScannedFields] = useState<Set<string>>(new Set());
+  const [entrySource, setEntrySource] = useState<EntrySource>('manual');
 
   useEffect(() => {
     if (isOpen && trip) {
+      setAiScannedFields(new Set());
+      setEntrySource(trip.entry_source || 'manual');
       setTotalKm(trip.total_km ? String(trip.total_km) : '');
       const d = trip.trip_date || todayIST;
       setTripDate(isTodayOrYesterdayIST(d) ? d : todayIST);
@@ -72,6 +78,7 @@ export const EditUberDailyKmDialog: React.FC<EditUberDailyKmDialogProps> = ({
         multiplier: 1,
         total_km: parsedKm,
         trip_date: tripDate,
+        entry_source: entrySource,
         notes: notes.trim() || undefined,
       });
 
@@ -132,6 +139,19 @@ export const EditUberDailyKmDialog: React.FC<EditUberDailyKmDialogProps> = ({
       subtitle="Update odometer / trip meter KM for Today or Yesterday"
     >
       <form onSubmit={handleSave} className="space-y-4">
+        <ScanButton
+          formType="odometer"
+          onScanned={(data: OdometerScanData) => {
+            if (data.reading !== null) {
+              setTotalKm(String(data.reading));
+              setAiScannedFields(new Set(['totalKm']));
+              setEntrySource('ai_scan');
+            }
+          }}
+          hasScannedValues={aiScannedFields.size > 0}
+          resetKey={`${isOpen}-${trip?.id || 'edit'}`}
+        />
+
         {errorMessage && (
           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -176,11 +196,12 @@ export const EditUberDailyKmDialog: React.FC<EditUberDailyKmDialogProps> = ({
           </label>
           <input
             type="number"
+            inputMode="decimal"
             step="0.1"
             min="0.1"
             value={totalKm}
             onChange={(e) => setTotalKm(e.target.value)}
-            className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono text-lg font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+            className={`w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono text-lg font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none ${aiScannedFields.has('totalKm') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
             required
           />
         </div>
