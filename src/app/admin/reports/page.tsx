@@ -893,11 +893,11 @@ export default function AdminReportsPage() {
   return (
     <div className="space-y-6">
       {/* 1. TOP HEADER & EXPORT ACTIONS */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-4 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2 mb-1">
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-              <FileSpreadsheet className="w-6 h-6 text-purple-600" />
+            <h1 className="text-2xl sm:text-[26px] font-extrabold text-fp-text tracking-tight flex items-center gap-2">
+              <FileSpreadsheet className="w-6 h-6 text-blue-500" />
               <span>Fleet &amp; Driver Operations Reports</span>
             </h1>
             {activeSelectedDriver && (
@@ -978,7 +978,7 @@ export default function AdminReportsPage() {
             variant="primary"
             size="sm"
             onClick={handleExportPDF}
-            className="bg-purple-600 hover:bg-purple-700"
+            className="bg-blue-500 hover:bg-blue-600"
             leftIcon={<FileText className="w-4 h-4 text-white" />}
           >
             PDF
@@ -993,7 +993,7 @@ export default function AdminReportsPage() {
             onClick={() => setActiveTab('trips')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
               activeTab === 'trips'
-                ? 'bg-purple-600 text-white shadow-sm'
+                ? 'bg-blue-500 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
@@ -1001,7 +1001,7 @@ export default function AdminReportsPage() {
             <span>Trip &amp; Financial Ledger</span>
             <span
               className={`text-xs px-2 py-0.5 rounded-full ${
-                activeTab === 'trips' ? 'bg-purple-800 text-purple-200' : 'bg-slate-200/70 text-slate-600'
+                activeTab === 'trips' ? 'bg-blue-700 text-blue-100' : 'bg-slate-200/70 text-slate-600'
               }`}
             >
               {reportItems.length}
@@ -1012,7 +1012,7 @@ export default function AdminReportsPage() {
             onClick={() => setActiveTab('hours')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
               activeTab === 'hours'
-                ? 'bg-blue-600 text-white shadow-sm'
+                ? 'bg-blue-500 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
@@ -1031,7 +1031,7 @@ export default function AdminReportsPage() {
             onClick={() => setActiveTab('odometer')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
               activeTab === 'odometer'
-                ? 'bg-emerald-600 text-white shadow-sm'
+                ? 'bg-blue-500 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
@@ -1039,7 +1039,7 @@ export default function AdminReportsPage() {
             <span>Odometer &amp; Daily KM</span>
             <span
               className={`text-xs px-2 py-0.5 rounded-full ${
-                activeTab === 'odometer' ? 'bg-emerald-800 text-emerald-100' : 'bg-slate-200/70 text-slate-600'
+                activeTab === 'odometer' ? 'bg-blue-700 text-blue-100' : 'bg-slate-200/70 text-slate-600'
               }`}
             >
               {odometerRows.length}
@@ -1050,7 +1050,7 @@ export default function AdminReportsPage() {
             onClick={() => setActiveTab('service')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
               activeTab === 'service'
-                ? 'bg-teal-600 text-white shadow-sm'
+                ? 'bg-blue-500 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
@@ -1058,7 +1058,7 @@ export default function AdminReportsPage() {
             <span>Service History</span>
             <span
               className={`text-xs px-2 py-0.5 rounded-full ${
-                activeTab === 'service' ? 'bg-teal-800 text-teal-100' : 'bg-slate-200/70 text-slate-600'
+                activeTab === 'service' ? 'bg-blue-700 text-blue-100' : 'bg-slate-200/70 text-slate-600'
               }`}
             >
               {serviceRows.length}
@@ -1069,7 +1069,7 @@ export default function AdminReportsPage() {
             onClick={() => setActiveTab('expenses')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
               activeTab === 'expenses'
-                ? 'bg-purple-700 text-white shadow-sm'
+                ? 'bg-blue-500 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
@@ -1078,7 +1078,7 @@ export default function AdminReportsPage() {
             <span
               className={`text-xs px-2 py-0.5 rounded-full ${
                 activeTab === 'expenses'
-                  ? 'bg-purple-900 text-purple-100'
+                  ? 'bg-blue-700 text-blue-100'
                   : expenseKpis.pendingCount > 0
                   ? 'bg-amber-200 text-amber-900'
                   : 'bg-slate-200/70 text-slate-600'
@@ -1092,7 +1092,7 @@ export default function AdminReportsPage() {
             onClick={() => setActiveTab('calendar')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
               activeTab === 'calendar'
-                ? 'bg-sky-600 text-white shadow-sm'
+                ? 'bg-blue-500 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
@@ -1104,7 +1104,7 @@ export default function AdminReportsPage() {
             onClick={() => setActiveTab('logins')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
               activeTab === 'logins'
-                ? 'bg-indigo-600 text-white shadow-sm'
+                ? 'bg-blue-500 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
@@ -1112,7 +1112,7 @@ export default function AdminReportsPage() {
             <span>Login Details &amp; Audit</span>
             <span
               className={`text-xs px-2 py-0.5 rounded-full ${
-                activeTab === 'logins' ? 'bg-indigo-800 text-indigo-200' : 'bg-slate-200/70 text-slate-600'
+                activeTab === 'logins' ? 'bg-blue-700 text-blue-100' : 'bg-slate-200/70 text-slate-600'
               }`}
             >
               {loginAuditItems.length}
@@ -1386,7 +1386,7 @@ export default function AdminReportsPage() {
 
       {/* 5. DYNAMIC METRICS STRIP BASED ON ACTIVE TAB */}
       {activeTab === 'trips' && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-2.5 sm:gap-4">
           <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs">
             <div className="text-[11px] sm:text-xs font-bold text-slate-500 uppercase">Filtered Trips</div>
             <div className="text-xl sm:text-2xl font-black text-slate-900 font-mono mt-1">
@@ -1397,7 +1397,7 @@ export default function AdminReportsPage() {
 
           <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs">
             <div className="text-[11px] sm:text-xs font-bold text-blue-600 uppercase">Total Distance</div>
-            <div className="text-xl sm:text-2xl font-black text-blue-950 font-mono mt-1 truncate">
+            <div className="text-xl sm:text-2xl font-black text-blue-950 font-mono mt-1 break-words">
               {displayTotalKm.toFixed(1)} <span className="text-xs sm:text-sm font-semibold">KM</span>
             </div>
             <div className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 sm:mt-1 truncate">
@@ -1410,7 +1410,7 @@ export default function AdminReportsPage() {
               <TrendingUp className="w-3.5 h-3.5" />
               <span>Gross Earnings</span>
             </div>
-            <div className="text-xl sm:text-2xl font-black text-emerald-950 font-mono mt-1 truncate">
+            <div className="text-xl sm:text-2xl font-black text-emerald-950 font-mono mt-1 break-words">
               {formatCurrencyINR(totalEarnings)}
             </div>
             <div className="text-[10px] sm:text-[11px] text-emerald-600 mt-0.5 sm:mt-1 truncate">
@@ -1422,7 +1422,7 @@ export default function AdminReportsPage() {
 
           <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-amber-200 shadow-xs">
             <div className="text-[11px] sm:text-xs font-bold text-amber-600 uppercase">Fuel Logged</div>
-            <div className="text-xl sm:text-2xl font-black text-amber-950 font-mono mt-1 truncate">
+            <div className="text-xl sm:text-2xl font-black text-amber-950 font-mono mt-1 break-words">
               {formatCurrencyINR(totalFuel)}
             </div>
             <div className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 sm:mt-1 truncate">
@@ -1435,7 +1435,7 @@ export default function AdminReportsPage() {
               <Fuel className="w-3.5 h-3.5 text-amber-600" />
               <span>Fuel Cost / KM</span>
             </div>
-            <div className="text-xl sm:text-2xl font-black text-amber-950 font-mono mt-1 truncate">
+            <div className="text-xl sm:text-2xl font-black text-amber-950 font-mono mt-1 break-words">
               ₹{avgCostPerKm.toFixed(2)} <span className="text-xs sm:text-sm font-semibold text-slate-500">/KM</span>
             </div>
             <div className="text-[10px] sm:text-[11px] text-amber-700 mt-0.5 sm:mt-1 truncate">
@@ -1456,7 +1456,7 @@ export default function AdminReportsPage() {
               Net Margin
             </div>
             <div
-              className={`text-xl sm:text-2xl font-black font-mono mt-1 truncate ${
+              className={`text-xl sm:text-2xl font-black font-mono mt-1 break-words ${
                 netProfit >= 0 ? 'text-indigo-950' : 'text-rose-950'
               }`}
             >
@@ -1476,7 +1476,7 @@ export default function AdminReportsPage() {
               <Clock className="w-3.5 h-3.5 text-blue-600" />
               <span>Total Hours Worked</span>
             </div>
-            <div className="text-xl sm:text-2xl font-black text-blue-950 font-mono mt-1 truncate">
+            <div className="text-xl sm:text-2xl font-black text-blue-950 font-mono mt-1 break-words">
               {totalHoursWorkedText}
             </div>
             <div className="text-[10px] sm:text-[11px] text-blue-600/80 mt-0.5 sm:mt-1 truncate">
@@ -1489,7 +1489,7 @@ export default function AdminReportsPage() {
               <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
               <span>Navy Contract Revenue</span>
             </div>
-            <div className="text-xl sm:text-2xl font-black text-emerald-950 font-mono mt-1 truncate">
+            <div className="text-xl sm:text-2xl font-black text-emerald-950 font-mono mt-1 break-words">
               {formatCurrencyINR(totalWorkingNavyRevenue)}
             </div>
             <div className="text-[10px] sm:text-[11px] text-emerald-700/80 mt-0.5 sm:mt-1 truncate">

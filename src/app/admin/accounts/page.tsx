@@ -7,7 +7,7 @@ import { DriverSalaryTab } from '@/components/admin/DriverSalaryTab';
 import { AccountsDashboardTab } from '@/components/admin/AccountsDashboardTab';
 import { AccountsReportsTab } from '@/components/admin/AccountsReportsTab';
 import { AccountsAutomationTab } from '@/components/admin/AccountsAutomationTab';
-import { ArrowDownLeft, ArrowUpRight, BookOpen, CalendarClock, FileBarChart, LayoutDashboard, Users, Wallet } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, BookOpen, CalendarClock, FileBarChart, LayoutDashboard, Users } from 'lucide-react';
 
 type AccountsTabKey = 'dashboard' | 'income' | 'expense' | 'cashbook' | 'salary' | 'reports' | 'automation';
 
@@ -27,36 +27,26 @@ export default function AdminAccountsPage() {
   return (
     <div className="space-y-6">
       {/* HEADER */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-blue-700 mb-1">
-            <Wallet className="w-4 h-4" />
-            <span>FleetPro Accounts</span>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
-            Accounts
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Income, expenses, cash, driver pay, reports and bills · Asia/Kolkata
-          </p>
-        </div>
+      <div className="flex flex-col gap-0.5">
+        <h1 className="text-2xl sm:text-[26px] font-extrabold text-fp-text tracking-tight">Accounts</h1>
+        <p className="text-sm text-fp-muted">Income, expenses, cash, driver pay, reports and bills · Asia/Kolkata</p>
+      </div>
 
-        {/* TABS */}
-        <div className="flex flex-wrap items-center gap-1.5 bg-white p-1.5 rounded-2xl border border-slate-200 w-fit">
-          {TABS.map(({ key, label, Icon }) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setActiveTab(key)}
-              className={`h-11 px-4 rounded-xl text-sm font-semibold flex items-center gap-1.5 transition-all ${
-                activeTab === key ? 'bg-blue-500 text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
+      {/* TABS (own row so they never squeeze the title) */}
+      <div className="flex flex-wrap items-center gap-1.5 bg-white p-1.5 rounded-2xl border border-fp-border w-full">
+        {TABS.map(({ key, label, Icon }) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setActiveTab(key)}
+            className={`h-11 px-4 rounded-xl text-sm font-semibold flex items-center gap-1.5 transition-all ${
+              activeTab === key ? 'bg-blue-500 text-white' : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Icon className="w-4 h-4" />
+            <span>{label}</span>
+          </button>
+        ))}
       </div>
 
       {activeTab === 'dashboard' && <AccountsDashboardTab />}

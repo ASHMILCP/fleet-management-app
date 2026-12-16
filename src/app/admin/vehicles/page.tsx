@@ -77,10 +77,10 @@ export default function AdminVehiclesPage() {
   return (
     <div className="space-y-6">
       {/* HEADER */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-            <Truck className="w-6 h-6 text-emerald-600" />
+          <h1 className="text-2xl sm:text-[26px] font-extrabold text-fp-text tracking-tight flex items-center gap-2">
+            <Truck className="w-6 h-6 text-blue-500" />
             <span>Fleet Vehicle Management</span>
           </h1>
           <p className="text-xs text-slate-500 mt-1">

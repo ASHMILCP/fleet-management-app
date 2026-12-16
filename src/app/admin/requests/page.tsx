@@ -125,7 +125,7 @@ export default function AdminRequestsPage() {
             <ClipboardCheck className="w-4 h-4" />
             <span>Approvals Queue</span>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+          <h1 className="text-2xl sm:text-[26px] font-extrabold text-fp-text tracking-tight flex items-center gap-2">
             Leave &amp; Regularisation Requests
           </h1>
           <p className="text-sm text-slate-500 mt-1">
