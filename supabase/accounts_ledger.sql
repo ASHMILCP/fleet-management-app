@@ -229,7 +229,7 @@ BEGIN
   END IF;
 
   v_cat_id := public.fn_ledger_category_id(
-    CASE WHEN UPPER(COALESCE(NEW.fuel_type, 'CNG')) = 'PETROL' THEN 'Petrol' ELSE 'CNG' END,
+    CASE WHEN UPPER(COALESCE(NEW.fuel_type::text, 'CNG')) = 'PETROL' THEN 'Petrol' ELSE 'CNG' END,
     'expense'
   );
   v_txn_date := COALESCE(NEW.expense_date, (NEW.created_at AT TIME ZONE 'Asia/Kolkata')::date);
@@ -288,7 +288,7 @@ BEGIN
     RETURN OLD;
   END IF;
 
-  v_cat := UPPER(COALESCE(NEW.category, 'UBER_EARNINGS'));
+  v_cat := UPPER(COALESCE(NEW.category::text, 'UBER_EARNINGS'));
   IF v_cat = 'CASH_COLLECTED' THEN
     -- Cash collected is already part of UBER_EARNINGS gross revenue
     RETURN NEW;
@@ -363,7 +363,7 @@ BEGIN
   INTO v_sess_count, v_total_mins, v_vehicle_id
   FROM public.duty_sessions
   WHERE driver_id = p_driver_id
-    AND COALESCE(duty_type, 'NAVY') = 'NAVY'
+    AND COALESCE(duty_type::text, 'NAVY') = 'NAVY'
     AND (start_time AT TIME ZONE 'Asia/Kolkata')::date = p_day_ist;
 
   IF COALESCE(v_sess_count, 0) = 0 THEN
@@ -413,22 +413,22 @@ DECLARE
   v_new_date DATE;
 BEGIN
   IF TG_OP = 'DELETE' THEN
-    IF COALESCE(OLD.duty_type, 'NAVY') = 'NAVY' AND OLD.start_time IS NOT NULL THEN
+    IF COALESCE(OLD.duty_type::text, 'NAVY') = 'NAVY' AND OLD.start_time IS NOT NULL THEN
       v_old_date := (OLD.start_time AT TIME ZONE 'Asia/Kolkata')::date;
       PERFORM public.fn_recompute_navy_day_to_ledger(OLD.driver_id, v_old_date);
     END IF;
     RETURN OLD;
   END IF;
 
-  IF TG_OP = 'UPDATE' AND COALESCE(OLD.duty_type, 'NAVY') = 'NAVY' AND OLD.start_time IS NOT NULL THEN
+  IF TG_OP = 'UPDATE' AND COALESCE(OLD.duty_type::text, 'NAVY') = 'NAVY' AND OLD.start_time IS NOT NULL THEN
     v_old_date := (OLD.start_time AT TIME ZONE 'Asia/Kolkata')::date;
-    IF COALESCE(NEW.duty_type, 'NAVY') <> 'NAVY' OR NEW.driver_id <> OLD.driver_id OR
+    IF COALESCE(NEW.duty_type::text, 'NAVY') <> 'NAVY' OR NEW.driver_id <> OLD.driver_id OR
        (NEW.start_time AT TIME ZONE 'Asia/Kolkata')::date <> v_old_date THEN
       PERFORM public.fn_recompute_navy_day_to_ledger(OLD.driver_id, v_old_date);
     END IF;
   END IF;
 
-  IF COALESCE(NEW.duty_type, 'NAVY') = 'NAVY' AND NEW.start_time IS NOT NULL THEN
+  IF COALESCE(NEW.duty_type::text, 'NAVY') = 'NAVY' AND NEW.start_time IS NOT NULL THEN
     v_new_date := (NEW.start_time AT TIME ZONE 'Asia/Kolkata')::date;
     PERFORM public.fn_recompute_navy_day_to_ledger(NEW.driver_id, v_new_date);
   END IF;
@@ -463,9 +463,9 @@ BEGIN
 
   v_cat_id := public.fn_ledger_category_id(
     CASE
-      WHEN UPPER(COALESCE(NEW.service_type, '')) LIKE '%TYRE%' THEN 'Tyres'
-      WHEN UPPER(COALESCE(NEW.service_type, '')) LIKE '%BATTERY%' THEN 'Battery'
-      WHEN UPPER(COALESCE(NEW.service_type, '')) LIKE '%REPAIR%' THEN 'Repairs'
+      WHEN UPPER(COALESCE(NEW.service_type::text, '')) LIKE '%TYRE%' THEN 'Tyres'
+      WHEN UPPER(COALESCE(NEW.service_type::text, '')) LIKE '%BATTERY%' THEN 'Battery'
+      WHEN UPPER(COALESCE(NEW.service_type::text, '')) LIKE '%REPAIR%' THEN 'Repairs'
       ELSE 'Service'
     END,
     'expense'
@@ -530,17 +530,17 @@ BEGIN
     RETURN OLD;
   END IF;
 
-  IF UPPER(COALESCE(NEW.status, 'PENDING')) <> 'APPROVED' THEN
+  IF UPPER(COALESCE(NEW.status::text, 'PENDING')) <> 'APPROVED' THEN
     UPDATE public.account_transactions
     SET status = 'void',
-        void_reason = 'Driver expense not approved (' || COALESCE(NEW.status, 'PENDING') || ')',
+        void_reason = 'Driver expense not approved (' || COALESCE(NEW.status::text, 'PENDING') || ')',
         updated_at = NOW()
     WHERE source_table = 'driver_expenses' AND source_id = NEW.id::text AND status <> 'void';
     RETURN NEW;
   END IF;
 
   v_cat_id := public.fn_ledger_category_id(
-    CASE UPPER(COALESCE(NEW.expense_type, 'OTHER'))
+    CASE UPPER(COALESCE(NEW.expense_type::text, 'OTHER'))
       WHEN 'TOLL' THEN 'Toll/FASTag'
       WHEN 'PARKING' THEN 'Parking'
       WHEN 'CAR_WASH' THEN 'Car Wash'

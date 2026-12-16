@@ -17,7 +17,7 @@ WITH dec_navy_days AS (
     COUNT(*) AS shift_count,
     COALESCE(SUM(COALESCE(ds.total_working_minutes, 0)), 0) AS total_mins
   FROM public.duty_sessions ds
-  WHERE COALESCE(ds.duty_type, 'NAVY') = 'NAVY'
+  WHERE COALESCE(ds.duty_type::text, 'NAVY') = 'NAVY'
     AND (ds.start_time AT TIME ZONE 'Asia/Kolkata')::date BETWEEN DATE '2026-12-01' AND DATE '2026-12-31'
   GROUP BY ds.driver_id, (ds.start_time AT TIME ZONE 'Asia/Kolkata')::date
 )
@@ -57,23 +57,23 @@ INSERT INTO public.account_transactions (
 )
 SELECT
   COALESCE(u.earnings_date, (u.created_at AT TIME ZONE 'Asia/Kolkata')::date),
-  CASE WHEN UPPER(COALESCE(u.category, 'UBER_EARNINGS')) = 'UBER_RENT' THEN 'expense' ELSE 'income' END,
+  CASE WHEN UPPER(COALESCE(u.category::text, 'UBER_EARNINGS')) = 'UBER_RENT' THEN 'expense' ELSE 'income' END,
   CASE
-    WHEN UPPER(COALESCE(u.category, 'UBER_EARNINGS')) = 'UBER_RENT'
+    WHEN UPPER(COALESCE(u.category::text, 'UBER_EARNINGS')) = 'UBER_RENT'
       THEN (SELECT id FROM public.account_categories WHERE name = 'Uber Rent/Fee' AND kind = 'expense' LIMIT 1)
     ELSE (SELECT id FROM public.account_categories WHERE name = 'Uber Earnings' AND kind = 'income' LIMIT 1)
   END,
   ROUND(COALESCE(u.amount, 0)::numeric, 2),
   u.vehicle_id,
   u.driver_id,
-  CASE WHEN UPPER(COALESCE(u.category, 'UBER_EARNINGS')) = 'UBER_RENT' THEN 'Online' ELSE 'Uber Wallet' END,
+  CASE WHEN UPPER(COALESCE(u.category::text, 'UBER_EARNINGS')) = 'UBER_RENT' THEN 'Online' ELSE 'Uber Wallet' END,
   'posted',
   'uber_earnings',
   u.id::text,
   COALESCE(u.notes, 'Auto-posted Uber entry'),
   u.driver_id
 FROM public.uber_earnings u
-WHERE UPPER(COALESCE(u.category, 'UBER_EARNINGS')) IN ('UBER_EARNINGS', 'UBER_RENT')
+WHERE UPPER(COALESCE(u.category::text, 'UBER_EARNINGS')) IN ('UBER_EARNINGS', 'UBER_RENT')
   AND COALESCE(u.earnings_date, (u.created_at AT TIME ZONE 'Asia/Kolkata')::date)
       BETWEEN DATE '2026-12-01' AND DATE '2026-12-31'
 ON CONFLICT (source_table, source_id) WHERE source_id IS NOT NULL
@@ -99,7 +99,7 @@ SELECT
   'expense',
   (
     SELECT id FROM public.account_categories
-    WHERE name = CASE WHEN UPPER(COALESCE(f.fuel_type, 'CNG')) = 'PETROL' THEN 'Petrol' ELSE 'CNG' END
+    WHERE name = CASE WHEN UPPER(COALESCE(f.fuel_type::text, 'CNG')) = 'PETROL' THEN 'Petrol' ELSE 'CNG' END
       AND kind = 'expense'
     LIMIT 1
   ),
@@ -140,9 +140,9 @@ SELECT
   (
     SELECT id FROM public.account_categories
     WHERE kind = 'expense' AND name = CASE
-      WHEN UPPER(COALESCE(s.service_type, '')) LIKE '%TYRE%' THEN 'Tyres'
-      WHEN UPPER(COALESCE(s.service_type, '')) LIKE '%BATTERY%' THEN 'Battery'
-      WHEN UPPER(COALESCE(s.service_type, '')) LIKE '%REPAIR%' THEN 'Repairs'
+      WHEN UPPER(COALESCE(s.service_type::text, '')) LIKE '%TYRE%' THEN 'Tyres'
+      WHEN UPPER(COALESCE(s.service_type::text, '')) LIKE '%BATTERY%' THEN 'Battery'
+      WHEN UPPER(COALESCE(s.service_type::text, '')) LIKE '%REPAIR%' THEN 'Repairs'
       ELSE 'Service'
     END
     LIMIT 1
@@ -178,7 +178,7 @@ SELECT
   'expense',
   (
     SELECT id FROM public.account_categories
-    WHERE kind = 'expense' AND name = CASE UPPER(COALESCE(e.expense_type, 'OTHER'))
+    WHERE kind = 'expense' AND name = CASE UPPER(COALESCE(e.expense_type::text, 'OTHER'))
       WHEN 'TOLL' THEN 'Toll/FASTag'
       WHEN 'PARKING' THEN 'Parking'
       WHEN 'CAR_WASH' THEN 'Car Wash'
@@ -198,7 +198,7 @@ SELECT
   COALESCE(e.note, 'Approved driver expense'),
   e.driver_id
 FROM public.driver_expenses e
-WHERE UPPER(COALESCE(e.status, 'PENDING')) = 'APPROVED'
+WHERE UPPER(COALESCE(e.status::text, 'PENDING')) = 'APPROVED'
   AND COALESCE(e.expense_date, (e.created_at AT TIME ZONE 'Asia/Kolkata')::date)
       BETWEEN DATE '2026-12-01' AND DATE '2026-12-31'
 ON CONFLICT (source_table, source_id) WHERE source_id IS NOT NULL
