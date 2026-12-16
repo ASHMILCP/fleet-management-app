@@ -1097,7 +1097,7 @@ export default function AdminReportsPage() {
             }`}
           >
             <CalendarDays className="w-4 h-4" />
-            <span>Navy Calendar</span>
+            <span>Calendar</span>
           </button>
 
           <button
