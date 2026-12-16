@@ -481,13 +481,6 @@ export default function DriverDashboard() {
                 {L('Hi', 'ഹായ്')} {firstName}
               </h1>
             </div>
-            <button
-              type="button"
-              onClick={toggleLang}
-              className="h-11 px-4 rounded-full border border-slate-300 bg-white text-[13px] font-semibold text-slate-700"
-            >
-              {lang === 'en' ? 'മലയാളം' : 'English'}
-            </button>
           </div>
 
           {currentUser && (
@@ -522,7 +515,7 @@ export default function DriverDashboard() {
             </span>
           </button>
 
-          {todayInsight && todayInsight.day_type === 'UBER' && todayInsight.next_pct && todayInsight.amount_to_next > 0 && (
+          {todayInsight && todayInsight.day_type === 'UBER' && (todayInsight.is_on_shift || Number(todayInsight.uber_earnings || 0) > 0) && todayInsight.next_pct && todayInsight.amount_to_next > 0 && (
             <div className="rounded-2xl bg-fp-tipBg text-fp-tipText px-4 py-3 text-sm font-semibold">
               {L(
                 `₹${Math.ceil(todayInsight.amount_to_next).toLocaleString('en-IN')} more to reach ${todayInsight.next_pct}%`,
