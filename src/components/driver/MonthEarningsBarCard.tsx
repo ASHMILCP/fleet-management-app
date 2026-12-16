@@ -64,7 +64,7 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
           </div>
           <div className="text-right">
             <span className="text-xs font-medium text-[#475569] block">
-              {L(`On track for ${formatINRWhole(totals.projected_month_total)}`, `പ്രതീക്ഷിക്കുന്ന മാസ വരുമാനം ${formatINRWhole(totals.projected_month_total)}`)}
+              {L(`Expected salary this month ${formatINRWhole(totals.projected_month_total)}`, `ഈ മാസം പ്രതീക്ഷിക്കുന്ന ശമ്പളം ${formatINRWhole(totals.projected_month_total)}`)}
             </span>
             <span className="inline-flex items-center gap-0.5 text-xs font-bold text-[#1d4ed8] mt-0.5">
               <span>{t.myEarningsTitle}</span>
@@ -120,7 +120,7 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
             {formatINRWhole(totals.earned_so_far)}
           </p>
           <p className="text-xs font-medium text-[#475569] mt-1">
-            {L(`On track for ${formatINRWhole(totals.projected_month_total)}`, `പ്രതീക്ഷിക്കുന്ന മാസ വരുമാനം ${formatINRWhole(totals.projected_month_total)}`)}
+            {L(`Expected salary this month ${formatINRWhole(totals.projected_month_total)}`, `ഈ മാസം പ്രതീക്ഷിക്കുന്ന ശമ്പളം ${formatINRWhole(totals.projected_month_total)}`)}
           </p>
         </div>
 
@@ -201,7 +201,7 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
         <div className="flex items-center justify-between gap-2 text-xs text-[#cbd5e1]">
           <span>{L(`Earned ${formatINRWhole(totals.earned_so_far)}`, `ലഭിച്ചത് ${formatINRWhole(totals.earned_so_far)}`)}</span>
           <span>
-            {L('On track for', 'പ്രതീക്ഷിക്കുന്നത്')}{' '}
+            {L('Expected salary this month', 'ഈ മാസം പ്രതീക്ഷിക്കുന്ന ശമ്പളം')}{' '}
             <strong className="font-bold text-white">
               {formatINRWhole(totals.projected_month_total)}
             </strong>
