@@ -4,6 +4,7 @@ import { getDateISTFromTimestamp } from '@/lib/timezone';
 export type LedgerSourceTable =
   | 'fuel_expenses'
   | 'uber_earnings'
+  | 'uber_earnings_cash'
   | 'navy_duty_day'
   | 'vehicle_service_logs'
   | 'driver_expenses';
@@ -18,6 +19,55 @@ async function getCategoryId(name: string, kind: 'income' | 'expense'): Promise<
     .limit(1)
     .maybeSingle();
   return data?.id || null;
+}
+
+export async function resolveMoneyAccountId(
+  type: 'cash' | 'bank' | 'upi' | 'uber_wallet' | 'navy_receivable' | 'driver_cash',
+  driverId?: string | null
+): Promise<string | null> {
+  const admin = createAdminClient();
+  try {
+    if (type === 'driver_cash' && driverId) {
+      const { data: existing } = await admin
+        .from('money_accounts')
+        .select('id')
+        .eq('type', 'driver_cash')
+        .eq('driver_id', driverId)
+        .limit(1)
+        .maybeSingle();
+      if (existing?.id) return existing.id;
+
+      const { data: prof } = await admin
+        .from('profiles')
+        .select('full_name, username')
+        .eq('id', driverId)
+        .maybeSingle();
+      const label = `Driver cash – ${prof?.full_name?.trim() || prof?.username || driverId.slice(0, 6)}`;
+      const { data: created } = await admin
+        .from('money_accounts')
+        .insert({
+          name: label,
+          type: 'driver_cash',
+          driver_id: driverId,
+          opening_balance: 0,
+          is_active: true,
+        })
+        .select('id')
+        .single();
+      return created?.id || null;
+    }
+
+    const { data: sysAcc } = await admin
+      .from('money_accounts')
+      .select('id')
+      .eq('type', type)
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    return sysAcc?.id || null;
+  } catch {
+    return null;
+  }
 }
 
 export async function voidLedgerBySource(params: {
@@ -61,7 +111,10 @@ export async function syncFuelLogToLedger(fuelId: string) {
   }
 
   const catName = String(fuel.fuel_type || 'CNG').toUpperCase() === 'PETROL' ? 'Petrol' : 'CNG';
-  const catId = await getCategoryId(catName, 'expense');
+  const [catId, cashAccId] = await Promise.all([
+    getCategoryId(catName, 'expense'),
+    resolveMoneyAccountId('cash'),
+  ]);
   if (!catId) return;
 
   const txnDate = fuel.expense_date || getDateISTFromTimestamp(fuel.created_at);
@@ -71,6 +124,7 @@ export async function syncFuelLogToLedger(fuelId: string) {
       kind: 'expense',
       category_id: catId,
       amount: Number(Number(fuel.amount || 0).toFixed(2)),
+      from_account_id: cashAccId,
       vehicle_id: fuel.vehicle_id || null,
       driver_id: fuel.driver_id || null,
       payment_method: 'Cash',
@@ -97,42 +151,122 @@ export async function syncUberEarningToLedger(uberId: string) {
 
   if (error) return;
   if (!u) {
-    await voidLedgerBySource({
-      sourceTable: 'uber_earnings',
-      sourceId: uberId,
-      reason: 'Source Uber entry deleted',
-    });
+    await Promise.all([
+      voidLedgerBySource({
+        sourceTable: 'uber_earnings',
+        sourceId: uberId,
+        reason: 'Source Uber entry deleted',
+      }),
+      voidLedgerBySource({
+        sourceTable: 'uber_earnings_cash',
+        sourceId: uberId,
+        reason: 'Source Uber entry deleted',
+      }),
+    ]);
     return;
   }
 
   const cat = String(u.category || 'UBER_EARNINGS').toUpperCase();
   if (cat === 'CASH_COLLECTED') return;
 
-  const isRent = cat === 'UBER_RENT';
-  const kind: 'income' | 'expense' = isRent ? 'expense' : 'income';
-  const catId = await getCategoryId(isRent ? 'Uber Rent/Fee' : 'Uber Earnings', kind);
+  const [uberWalletId, driverCashId] = await Promise.all([
+    resolveMoneyAccountId('uber_wallet'),
+    resolveMoneyAccountId('driver_cash', u.driver_id),
+  ]);
+  const txnDate = u.earnings_date || getDateISTFromTimestamp(u.created_at);
+
+  if (cat === 'UBER_RENT') {
+    const catId = await getCategoryId('Uber Rent/Fee', 'expense');
+    if (!catId) return;
+    await admin.from('account_transactions').upsert(
+      {
+        txn_date: txnDate,
+        kind: 'expense',
+        category_id: catId,
+        amount: Number(Number(u.amount || 0).toFixed(2)),
+        from_account_id: uberWalletId,
+        vehicle_id: u.vehicle_id || null,
+        driver_id: u.driver_id || null,
+        payment_method: 'Uber Wallet',
+        status: 'posted',
+        void_reason: null,
+        source_table: 'uber_earnings',
+        source_id: u.id,
+        notes: u.notes || 'Auto-posted Uber rent/fee',
+        created_by: u.driver_id || null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'source_table,source_id' }
+    );
+    return;
+  }
+
+  const catId = await getCategoryId('Uber Earnings', 'income');
   if (!catId) return;
 
-  const txnDate = u.earnings_date || getDateISTFromTimestamp(u.created_at);
-  await admin.from('account_transactions').upsert(
-    {
-      txn_date: txnDate,
-      kind,
-      category_id: catId,
-      amount: Number(Number(u.amount || 0).toFixed(2)),
-      vehicle_id: u.vehicle_id || null,
-      driver_id: u.driver_id || null,
-      payment_method: isRent ? 'Online' : 'Uber Wallet',
-      status: 'posted',
-      void_reason: null,
-      source_table: 'uber_earnings',
-      source_id: u.id,
-      notes: u.notes || 'Auto-posted Uber entry',
-      created_by: u.driver_id || null,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'source_table,source_id' }
-  );
+  const totalAmt = Number(Math.max(0, Number(u.amount || 0)).toFixed(2));
+  const cashAmt = Number(Math.max(0, Number(u.cash_collected || 0)).toFixed(2));
+  const walletAmt = Number(Math.max(0, totalAmt - cashAmt).toFixed(2));
+
+  // 1. Cash collected from riders -> driver's cash account
+  if (cashAmt > 0) {
+    await admin.from('account_transactions').upsert(
+      {
+        txn_date: txnDate,
+        kind: 'income',
+        category_id: catId,
+        amount: cashAmt,
+        to_account_id: driverCashId,
+        vehicle_id: u.vehicle_id || null,
+        driver_id: u.driver_id || null,
+        payment_method: 'Cash from Riders',
+        status: 'posted',
+        void_reason: null,
+        source_table: 'uber_earnings_cash',
+        source_id: u.id,
+        notes: `Uber rider cash collected (${u.notes || 'Shift Logout'})`,
+        created_by: u.driver_id || null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'source_table,source_id' }
+    );
+  } else {
+    await voidLedgerBySource({
+      sourceTable: 'uber_earnings_cash',
+      sourceId: u.id,
+      reason: 'Cash collected reduced to zero',
+    });
+  }
+
+  // 2. Remainder -> Uber wallet
+  if (walletAmt > 0 || cashAmt === 0) {
+    await admin.from('account_transactions').upsert(
+      {
+        txn_date: txnDate,
+        kind: 'income',
+        category_id: catId,
+        amount: walletAmt,
+        to_account_id: uberWalletId,
+        vehicle_id: u.vehicle_id || null,
+        driver_id: u.driver_id || null,
+        payment_method: 'Uber Wallet',
+        status: 'posted',
+        void_reason: null,
+        source_table: 'uber_earnings',
+        source_id: u.id,
+        notes: u.notes || 'Auto-posted Uber wallet share',
+        created_by: u.driver_id || null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'source_table,source_id' }
+    );
+  } else {
+    await voidLedgerBySource({
+      sourceTable: 'uber_earnings',
+      sourceId: u.id,
+      reason: 'Full earnings collected in rider cash',
+    });
+  }
 }
 
 export async function syncNavyDayToLedger(driverId: string, dayIST: string) {
@@ -163,7 +297,10 @@ export async function syncNavyDayToLedger(driverId: string, dayIST: string) {
   const totalMins = matching.reduce((sum: number, s: any) => sum + Number(s.total_working_minutes || 0), 0);
   const rev = Number((1800 + (Math.max(0, totalMins - 600) / 60) * 200).toFixed(2));
   const vehicleId = matching.find((s: any) => s.vehicle_id)?.vehicle_id || null;
-  const catId = await getCategoryId('Navy Duty', 'income');
+  const [catId, navyAccId] = await Promise.all([
+    getCategoryId('Navy Duty', 'income'),
+    resolveMoneyAccountId('navy_receivable'),
+  ]);
   if (!catId) return;
 
   await admin.from('account_transactions').upsert(
@@ -172,6 +309,7 @@ export async function syncNavyDayToLedger(driverId: string, dayIST: string) {
       kind: 'income',
       category_id: catId,
       amount: rev,
+      to_account_id: navyAccId,
       vehicle_id: vehicleId,
       driver_id: driverId,
       payment_method: 'Navy Contract',
@@ -213,7 +351,10 @@ export async function syncServiceLogToLedger(serviceId: string) {
     : st.includes('REPAIR')
     ? 'Repairs'
     : 'Service';
-  const catId = await getCategoryId(catName, 'expense');
+  const [catId, cashAccId] = await Promise.all([
+    getCategoryId(catName, 'expense'),
+    resolveMoneyAccountId('cash'),
+  ]);
   if (!catId) return;
 
   const txnDate = s.service_date || getDateISTFromTimestamp(s.created_at);
@@ -223,6 +364,7 @@ export async function syncServiceLogToLedger(serviceId: string) {
       kind: 'expense',
       category_id: catId,
       amount: Number(Number(s.bill_amount || 0).toFixed(2)),
+      from_account_id: cashAccId,
       vehicle_id: s.vehicle_id || null,
       driver_id: s.driver_id || null,
       payment_method: 'Cash',
@@ -273,7 +415,10 @@ export async function syncDriverExpenseToLedger(expenseId: string) {
     SMALL_REPAIR: 'Repairs',
   };
   const catName = typeMap[String(exp.expense_type || '').toUpperCase()] || 'Driver Reimbursement';
-  const catId = await getCategoryId(catName, 'expense');
+  const [catId, cashAccId] = await Promise.all([
+    getCategoryId(catName, 'expense'),
+    resolveMoneyAccountId('cash'),
+  ]);
   if (!catId) return;
 
   const txnDate = exp.expense_date || getDateISTFromTimestamp(exp.created_at);
@@ -283,6 +428,7 @@ export async function syncDriverExpenseToLedger(expenseId: string) {
       kind: 'expense',
       category_id: catId,
       amount: Number(Number(exp.amount || 0).toFixed(2)),
+      from_account_id: cashAccId,
       vehicle_id: exp.vehicle_id || null,
       driver_id: exp.driver_id || null,
       payment_method: 'Reimbursement',

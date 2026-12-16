@@ -10,6 +10,61 @@ function round2(n: number): number {
   return parseFloat(Number(n || 0).toFixed(2));
 }
 
+async function computeUnsettledDriverCash(
+  admin: ReturnType<typeof createAdminClient>,
+  driverId: string,
+  month?: string
+): Promise<number> {
+  if (!driverId) return 0;
+  let suggestedMonthCash = 0;
+  if (month && /^\d{4}-\d{2}$/.test(month)) {
+    const [yStr, mStr] = month.split('-');
+    const daysInMonth = new Date(Date.UTC(Number(yStr), Number(mStr), 0)).getUTCDate();
+    const { data: cashRes } = await admin
+      .from('uber_earnings')
+      .select('cash_collected, category')
+      .eq('driver_id', driverId)
+      .gte('earnings_date', `${month}-01`)
+      .lte('earnings_date', `${month}-${String(daysInMonth).padStart(2, '0')}`);
+
+    suggestedMonthCash = round2(
+      (cashRes || [])
+        .filter((r: any) => (r.category || 'UBER_EARNINGS') === 'UBER_EARNINGS')
+        .reduce((s: number, r: any) => s + Number(r.cash_collected || 0), 0)
+    );
+  }
+
+  const { data: driverCashAcc } = await admin
+    .from('money_accounts')
+    .select('id, opening_balance')
+    .eq('type', 'driver_cash')
+    .eq('driver_id', driverId)
+    .limit(1)
+    .maybeSingle();
+
+  if (!driverCashAcc?.id) return suggestedMonthCash;
+
+  const { data: cashTxns } = await admin
+    .from('account_transactions')
+    .select('amount, status, source_table, from_account_id, to_account_id')
+    .eq('status', 'posted')
+    .or(`from_account_id.eq.${driverCashAcc.id},to_account_id.eq.${driverCashAcc.id}`);
+
+  if (!cashTxns || cashTxns.length === 0) return suggestedMonthCash;
+
+  let ledgerCashBal = round2(Number(driverCashAcc.opening_balance || 0));
+  for (const ct of cashTxns) {
+    if (ct.source_table === 'driver_advances') continue;
+    if (ct.to_account_id === driverCashAcc.id) {
+      ledgerCashBal = round2(ledgerCashBal + Number(ct.amount || 0));
+    }
+    if (ct.from_account_id === driverCashAcc.id) {
+      ledgerCashBal = round2(ledgerCashBal - Number(ct.amount || 0));
+    }
+  }
+  return Math.max(0, ledgerCashBal);
+}
+
 async function recomputeRunTotals(
   admin: ReturnType<typeof createAdminClient>,
   runId: string
@@ -143,7 +198,15 @@ export async function GET(req: NextRequest) {
       lines: linesByRun.get(r.id) || [],
     }));
 
-    return NextResponse.json({ tableMissing: false, runs: enriched });
+    const unsettledDriverCash = targetDriverId
+      ? await computeUnsettledDriverCash(admin, targetDriverId, /^\d{4}-\d{2}$/.test(month) ? month : undefined)
+      : 0;
+
+    return NextResponse.json({
+      tableMissing: false,
+      runs: enriched,
+      unsettled_driver_cash: unsettledDriverCash,
+    });
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || 'Failed to load payroll runs' },
@@ -200,18 +263,13 @@ export async function POST(req: NextRequest) {
     const monthStart = `${month}-01`;
     const monthEnd = `${month}-${String(daysInMonth).padStart(2, '0')}`;
 
-    const [openAdvRes, cashRes] = await Promise.all([
+    const [openAdvRes, unsettledDriverCash] = await Promise.all([
       admin
         .from('driver_advances')
         .select('id, amount, recovered_amount, status')
         .eq('driver_id', driverId)
         .in('status', ['open', 'partial']),
-      admin
-        .from('uber_earnings')
-        .select('amount, cash_collected, category, earnings_date')
-        .eq('driver_id', driverId)
-        .gte('earnings_date', monthStart)
-        .lte('earnings_date', monthEnd),
+      computeUnsettledDriverCash(admin, driverId, month),
     ]);
 
     const openAdvanceBalance = round2(
@@ -222,16 +280,13 @@ export async function POST(req: NextRequest) {
       )
     );
 
-    // Suggested unhanded Uber cash collected from riders (sum of UBER_EARNINGS cash_collected)
-    const suggestedCash = round2(
-      (cashRes.data || [])
-        .filter((r: any) => (r.category || 'UBER_EARNINGS') === 'UBER_EARNINGS')
-        .reduce((s: number, r: any) => s + Number(r.cash_collected || 0), 0)
-    );
+    const includeDriverCash = body.include_driver_cash !== false;
     const uberCashDeduction =
       body.uber_cash_unhanded !== undefined
         ? Math.max(0, round2(Number(body.uber_cash_unhanded || 0)))
-        : suggestedCash;
+        : includeDriverCash
+        ? unsettledDriverCash
+        : 0;
 
     const advanceRecovery = Math.min(openAdvanceBalance, round2(advanceRecoveryInput));
 
@@ -364,16 +419,16 @@ export async function POST(req: NextRequest) {
       sort_order: sort++,
     });
 
-    // 7. Deduction: Uber Cash Not Handed Over
+    // 7. Deduction (Optional): Unsettled Driver Cash from Cashbook
     linesToInsert.push({
       payroll_run_id: runId,
       type: 'deduction',
       category_key: 'uber_cash',
-      label: 'Uber Cash Not Handed Over',
+      label: 'Unsettled Driver Cash (Optional)',
       quantity: 1,
       rate: uberCashDeduction,
       amount: uberCashDeduction,
-      note: 'Rider cash logged on Uber shifts',
+      note: `Unsettled balance: ₹${unsettledDriverCash.toLocaleString('en-IN')} (optional — edit to ₹0 to waive/defer)`,
       sort_order: sort++,
     });
 
@@ -384,6 +439,7 @@ export async function POST(req: NextRequest) {
       run: result.run,
       lines: result.lines,
       open_advance_balance: openAdvanceBalance,
+      unsettled_driver_cash: unsettledDriverCash,
     });
   } catch (err: any) {
     return NextResponse.json(
@@ -702,6 +758,54 @@ export async function PATCH(req: NextRequest) {
           },
           { onConflict: 'source_table,source_id' }
         );
+      }
+
+      // If payroll included an Unsettled Driver Cash deduction, post settlement transfer from Driver cash -> Cash/Bank
+      const settledDriverCashAmt = round2(
+        (runLines || [])
+          .filter((l: any) => l.type === 'deduction' && l.category_key === 'uber_cash')
+          .reduce((s: number, l: any) => s + Number(l.amount || 0), 0)
+      );
+      if (isFullyPaid && settledDriverCashAmt > 0) {
+        const [{ data: drvCashAcc }, { data: fallbackCashAcc }] = await Promise.all([
+          admin
+            .from('money_accounts')
+            .select('id')
+            .eq('type', 'driver_cash')
+            .eq('driver_id', run.driver_id)
+            .limit(1)
+            .maybeSingle(),
+          admin
+            .from('money_accounts')
+            .select('id')
+            .eq('type', 'cash')
+            .limit(1)
+            .maybeSingle(),
+        ]);
+        const targetDestId = fromAccountId || fallbackCashAcc?.id || null;
+        if (drvCashAcc?.id && targetDestId) {
+          await admin.from('account_transactions').upsert(
+            {
+              txn_date: paidDate,
+              kind: 'transfer',
+              category_id: null,
+              amount: settledDriverCashAmt,
+              from_account_id: drvCashAcc.id,
+              to_account_id: targetDestId,
+              driver_id: run.driver_id,
+              payment_method: 'Payroll Settlement',
+              reference_no: referenceNo,
+              status: 'posted',
+              void_reason: null,
+              source_table: 'payroll_run_uber_cash',
+              source_id: run.id,
+              notes: `Payroll driver cash settlement (${run.month})`,
+              created_by: gate.admin.userId,
+              updated_at: nowIso,
+            },
+            { onConflict: 'source_table,source_id' }
+          );
+        }
       }
 
       return NextResponse.json({ run: paidRun, lines: runLines || [] });

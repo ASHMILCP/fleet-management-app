@@ -91,6 +91,8 @@ export const PayrollRunPanel: React.FC<PayrollRunPanelProps> = ({
 
   // Run Payroll pre-options
   const [advRecoveryInput, setAdvRecoveryInput] = useState<string>('0');
+  const [unsettledDriverCash, setUnsettledDriverCash] = useState<number>(0);
+  const [includeDriverCash, setIncludeDriverCash] = useState<boolean>(true);
 
   // Edit Line Modal
   const [editingLine, setEditingLine] = useState<PayrollLine | null>(null);
@@ -123,6 +125,9 @@ export const PayrollRunPanel: React.FC<PayrollRunPanelProps> = ({
       const json = await res.json();
       if (!res.ok) throw new Error(json?.error || 'Failed to load payroll run');
       setTableMissing(Boolean(json.tableMissing));
+      if (typeof json.unsettled_driver_cash === 'number') {
+        setUnsettledDriverCash(json.unsettled_driver_cash);
+      }
       const found = Array.isArray(json.runs) ? json.runs[0] || null : null;
       setRun(found);
     } catch (err: any) {
@@ -155,6 +160,7 @@ export const PayrollRunPanel: React.FC<PayrollRunPanelProps> = ({
           driver_id: driverId,
           month,
           advance_recovery: Number(advRecoveryInput || 0),
+          include_driver_cash: includeDriverCash,
         }),
       });
       const json = await res.json();
@@ -398,6 +404,20 @@ export const PayrollRunPanel: React.FC<PayrollRunPanelProps> = ({
                   className="w-44 px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900"
                 />
               </div>
+            )}
+
+            {(!run || run.status === 'draft') && unsettledDriverCash > 0 && (
+              <label className="flex items-center gap-2 px-3 py-2 bg-amber-50 border border-amber-200 rounded-xl text-xs font-semibold text-amber-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeDriverCash}
+                  onChange={(e) => setIncludeDriverCash(e.target.checked)}
+                  className="w-4 h-4 rounded border-amber-400 text-amber-600"
+                />
+                <span>
+                  Deduct unsettled driver cash ({formatCurrencyINR(unsettledDriverCash)})
+                </span>
+              </label>
             )}
 
             {(!run || run.status === 'draft') && (

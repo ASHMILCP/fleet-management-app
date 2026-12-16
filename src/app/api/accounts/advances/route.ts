@@ -24,7 +24,7 @@ async function ensureDriverWalletAccount(
       .select('full_name, username')
       .eq('id', driverId)
       .maybeSingle();
-    const label = `Driver Wallet — ${prof?.full_name || prof?.username || driverId.slice(0, 6)}`;
+    const label = `Driver cash – ${prof?.full_name?.trim() || prof?.username || driverId.slice(0, 6)}`;
 
     const { data: created } = await admin
       .from('money_accounts')
