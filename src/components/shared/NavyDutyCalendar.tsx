@@ -142,8 +142,11 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     leaveApproved: boolean;
     leavePending: boolean;
     regPending: boolean;
+    leaveIds: string[];
+    regIds: string[];
   };
   const [statusData, setStatusData] = useState<{ days: any[]; leaves: any[]; regs: any[] } | null>(null);
+  const [statusTick, setStatusTick] = useState(0);
   const statusDriverId = !isAdmin
     ? driverId || ''
     : selectedDriverFilter !== 'ALL'
@@ -173,7 +176,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     return () => {
       alive = false;
     };
-  }, [statusDriverId, viewMonth, isAdmin, sessions]);
+  }, [statusDriverId, viewMonth, isAdmin, sessions, statusTick]);
 
   const dayInfoByDate = useMemo(() => {
     const map = new Map<string, DayInfo>();
@@ -181,7 +184,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     const get = (d: string): DayInfo => {
       let v = map.get(d);
       if (!v) {
-        v = { type: null, uber: 0, incentive: 0, leaveApproved: false, leavePending: false, regPending: false };
+        v = { type: null, uber: 0, incentive: 0, leaveApproved: false, leavePending: false, regPending: false, leaveIds: [], regIds: [] };
         map.set(d, v);
       }
       return v;
@@ -200,12 +203,19 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
         const ds = new Date(t).toISOString().slice(0, 10);
         if (ds.slice(0, 7) !== viewMonth) continue;
         const v = get(ds);
-        if (lr.status === 'pending') v.leavePending = true;
+        if (lr.status === 'pending') {
+          v.leavePending = true;
+          if (lr.id && !v.leaveIds.includes(lr.id)) v.leaveIds.push(lr.id);
+        }
         else v.leaveApproved = true;
       }
     }
     for (const rg of statusData.regs) {
-      if (rg?.status === 'pending' && rg.work_date) get(rg.work_date).regPending = true;
+      if (rg?.status === 'pending' && rg.work_date) {
+        const v = get(rg.work_date);
+        v.regPending = true;
+        if (rg.id) v.regIds.push(rg.id);
+      }
     }
     return map;
   }, [statusData, viewMonth]);
@@ -335,6 +345,91 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     setFormError(null);
   };
 
+  // ---------- Admin: fix a whole day (leave / LOP / Uber earnings / approve requests) ----------
+  const [dayUberInput, setDayUberInput] = useState('');
+  const [dayReasonInput, setDayReasonInput] = useState('');
+  const [dayActionBusy, setDayActionBusy] = useState(false);
+  const [dayActionMsg, setDayActionMsg] = useState<string | null>(null);
+
+  const runDayAction = async (fn: () => Promise<Response | void>, okMsg: string) => {
+    setDayActionBusy(true);
+    setDayActionMsg(null);
+    setFormError(null);
+    try {
+      const res = await fn();
+      if (res && !res.ok) {
+        const j = await res.json().catch(() => null);
+        throw new Error(j?.error || 'Could not save');
+      }
+      setDayActionMsg(okMsg);
+      FleetStore.markDataChanged();
+      setStatusTick((n) => n + 1);
+      window.dispatchEvent(new Event('fleetpro-pending-updated'));
+      onUpdated?.();
+    } catch (err: any) {
+      setFormError(err?.message || 'Could not save');
+    } finally {
+      setDayActionBusy(false);
+    }
+  };
+
+  const setDayLeaveType = (leaveType: 'paid' | 'lop') => {
+    if (!activeDate || !statusDriverId) return;
+    if (isLockedDate(activeDate)) {
+      setFormError('This month is closed. Unlock it in Accounts → Bills & Automation to make changes.');
+      return;
+    }
+    const reason = dayReasonInput.trim() || (leaveType === 'paid' ? 'Marked as paid leave by admin' : 'Marked as LOP by admin');
+    return runDayAction(
+      () =>
+        fetch('/api/accounts/day-leave-override', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ driver_id: statusDriverId, leave_date: activeDate, leave_type: leaveType, reason }),
+        }),
+      leaveType === 'paid' ? 'Marked as paid leave.' : 'Marked as LOP.'
+    );
+  };
+
+  const reviewRequest = (kind: 'leave' | 'reg', id: string, action: 'approve' | 'reject') =>
+    runDayAction(
+      () =>
+        fetch(kind === 'leave' ? '/api/accounts/leave-requests' : '/api/accounts/regularisations', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, action }),
+        }),
+      action === 'approve' ? 'Request approved.' : 'Request rejected.'
+    );
+
+  const addDayUberEarnings = () => {
+    if (!activeDate || !statusDriverId) return;
+    const amount = Number(dayUberInput);
+    if (!Number.isFinite(amount) || amount < 0) {
+      setFormError('Enter the Uber earnings amount.');
+      return;
+    }
+    if (isLockedDate(activeDate)) {
+      setFormError('This month is closed. Unlock it in Accounts → Bills & Automation to make changes.');
+      return;
+    }
+    const drv = drivers.find((d) => d.id === statusDriverId) as any;
+    return runDayAction(async () => {
+      await FleetStore.addUberEarningAsync({
+        driver_id: statusDriverId,
+        vehicle_id: drv?.assigned_vehicle_id || undefined,
+        amount,
+        earnings_date: activeDate,
+        category: 'UBER_EARNINGS',
+        no_trips_today: amount === 0,
+        notes: 'Added by admin from Calendar',
+        entry_source: 'manual',
+      } as any);
+      await loadCalendarData();
+      setDayUberInput('');
+    }, 'Uber earnings added.');
+  };
+
   // Drivers can't mark or change Navy days themselves: a tapped day offers leave / regularise requests
   const [driverDayDate, setDriverDayDate] = useState<string | null>(null);
   const [leaveDate, setLeaveDate] = useState<string | null>(null);
@@ -366,6 +461,9 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     }
     setActiveDate(dateStr);
     resetFormForDate(dateStr);
+    setDayActionMsg(null);
+    setDayUberInput('');
+    setDayReasonInput('');
     setIsDayModalOpen(true);
   };
 
@@ -823,8 +921,8 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
       <Modal
         isOpen={isDayModalOpen && Boolean(activeDate)}
         onClose={() => setIsDayModalOpen(false)}
-        title={activeDate ? `Navy Duty — ${formatDateIST(activeDate)}` : 'Navy Duty'}
-        subtitle="Mark Navy contract duty with exact Start Time and End Time (IST)"
+        title={activeDate ? formatDateIST(activeDate) : 'Day'}
+        subtitle="Fix the whole day, or mark a Navy shift with start and end time (IST)"
       >
         <div className="space-y-4">
           {formError && (
@@ -833,6 +931,93 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
               <span>{formError}</span>
             </div>
           )}
+
+          {/* WHOLE-DAY STATUS + ADMIN FIXES */}
+          {isAdmin && activeDate && statusDriverId && (() => {
+            const info = dayInfoByDate.get(activeDate);
+            const canFix = activeDate <= todayIST;
+            const statusText =
+              info?.type === 'NAVY'
+                ? 'Navy day'
+                : info?.type === 'UBER'
+                ? `Uber day · ${formatCurrencyINR(info.uber)}${info.incentive > 0 ? ` · incentive ${formatCurrencyINR(info.incentive)}` : ''}`
+                : info?.type === 'PAID_LEAVE'
+                ? 'Paid leave'
+                : info?.type === 'LOP'
+                ? 'LOP (₹500 cut)'
+                : activeDate === todayIST
+                ? 'Today'
+                : 'Upcoming';
+            return (
+              <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-600 uppercase tracking-wider">Whole day</span>
+                  <span className="text-sm font-bold text-slate-900">{statusText}</span>
+                </div>
+                {dayActionMsg && (
+                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">{dayActionMsg}</div>
+                )}
+                {info?.leaveIds.map((id) => (
+                  <div key={id} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+                    <span className="text-xs font-bold text-amber-900">Leave request pending</span>
+                    <div className="flex gap-1.5">
+                      <Button type="button" size="sm" variant="primary" disabled={dayActionBusy} onClick={() => reviewRequest('leave', id, 'approve')}>Approve</Button>
+                      <Button type="button" size="sm" variant="outline" disabled={dayActionBusy} onClick={() => reviewRequest('leave', id, 'reject')}>Reject</Button>
+                    </div>
+                  </div>
+                ))}
+                {info?.regIds.map((id) => (
+                  <div key={id} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+                    <span className="text-xs font-bold text-amber-900">Regularisation pending</span>
+                    <div className="flex gap-1.5">
+                      <Button type="button" size="sm" variant="primary" disabled={dayActionBusy} onClick={() => reviewRequest('reg', id, 'approve')}>Approve</Button>
+                      <Button type="button" size="sm" variant="outline" disabled={dayActionBusy} onClick={() => reviewRequest('reg', id, 'reject')}>Reject</Button>
+                    </div>
+                  </div>
+                ))}
+                {canFix && info?.type !== 'NAVY' && (
+                  <div className="space-y-2">
+                    <div className="flex gap-2">
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        value={dayUberInput}
+                        onChange={(e) => setDayUberInput(e.target.value)}
+                        placeholder={info?.type === 'UBER' && info.uber === 0 ? 'Missing Uber earnings ₹' : 'Uber earnings ₹'}
+                        className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-mono"
+                      />
+                      <Button type="button" size="sm" variant="outline" disabled={dayActionBusy || !dayUberInput} onClick={addDayUberEarnings}>
+                        Add Uber earnings
+                      </Button>
+                    </div>
+                    {info?.type !== 'UBER' && (
+                      <>
+                        <input
+                          type="text"
+                          value={dayReasonInput}
+                          onChange={(e) => setDayReasonInput(e.target.value)}
+                          placeholder="Reason (optional), e.g. sick, family function"
+                          className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm"
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <Button type="button" size="sm" variant="outline" disabled={dayActionBusy || info?.type === 'PAID_LEAVE'} onClick={() => setDayLeaveType('paid')}>
+                            Mark paid leave
+                          </Button>
+                          <Button type="button" size="sm" variant="outline" disabled={dayActionBusy || info?.type === 'LOP'} onClick={() => setDayLeaveType('lop')}>
+                            Mark LOP
+                          </Button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+                {isLockedDate(activeDate) && (
+                  <p className="text-xs font-semibold text-rose-700">This month is closed. Unlock it in Accounts → Bills &amp; Automation to change it.</p>
+                )}
+              </div>
+            );
+          })()}
 
           {/* EXISTING NAVY SHIFTS ON THIS DATE */}
           {activeDateNavySessions.length > 0 && (
