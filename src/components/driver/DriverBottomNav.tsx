@@ -98,7 +98,7 @@ export const DriverBottomNav: React.FC = () => {
       label: t.navLog,
       href: '/driver/history',
       icon: FileText,
-      isActive: pathname.startsWith('/driver/history') || pathname.startsWith('/driver/fuel-history') || pathname.startsWith('/driver/navy-calendar'),
+      isActive: pathname.startsWith('/driver/history') || pathname.startsWith('/driver/fuel-history'),
     },
     {
       label: t.navEarnings,
@@ -110,7 +110,7 @@ export const DriverBottomNav: React.FC = () => {
       label: t.navProfile,
       href: '/driver/profile',
       icon: User,
-      isActive: pathname.startsWith('/driver/profile'),
+      isActive: pathname.startsWith('/driver/profile') || pathname.startsWith('/driver/navy-calendar'),
     },
   ];
 
@@ -164,7 +164,7 @@ export const DriverBottomNav: React.FC = () => {
       {/* White Rounded Bottom Navigation Bar (44px+ tap targets) */}
       <nav
         aria-label="Driver Navigation"
-        className="fixed bottom-3 left-4 right-4 z-40 max-w-lg mx-auto"
+        className="fixed bottom-3 left-4 right-4 z-40 max-w-lg mx-auto lg:hidden"
       >
         <div className="bg-white border border-[#e2e8f0] rounded-[20px] shadow-md px-2 py-1.5 grid grid-cols-4 gap-1">
           {navItems.map((item) => {

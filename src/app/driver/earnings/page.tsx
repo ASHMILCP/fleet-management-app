@@ -217,7 +217,9 @@ export default function DriverMyEarningsPage() {
               </span>
             </div>
             <p className="text-xs font-semibold text-[#b45309]">
-              {today.next_pct !== null
+              {!(today.is_on_shift || Number(today.uber_earnings || 0) > 0)
+                ? 'Start an Uber shift to earn incentive today'
+                : today.next_pct !== null
                 ? `${formatINRWhole(today.amount_to_next)} more to reach ${today.next_pct}%`
                 : `Top ${today.current_pct}% slab reached`}
             </p>

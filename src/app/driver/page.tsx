@@ -554,7 +554,7 @@ export default function DriverDashboard() {
             type="button"
             onClick={() => setIsAddSheetOpen(true)}
             aria-label={L('Add fuel, expense or car problem', 'ഇന്ധനം, ചെലവ്, വണ്ടി പ്രശ്നം ചേർക്കുക')}
-            className="fixed right-5 bottom-28 z-30 h-[60px] px-6 rounded-full bg-fp-basic text-white text-base font-extrabold flex items-center gap-2 shadow-lg active:scale-95"
+            className="fixed right-5 bottom-28 lg:bottom-8 z-30 h-[60px] px-6 rounded-full bg-fp-basic text-white text-base font-extrabold flex items-center gap-2 shadow-lg active:scale-95"
           >
             <span className="text-2xl leading-none">+</span> {L('Add', 'ചേർക്കുക')}
           </button>
