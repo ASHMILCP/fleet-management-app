@@ -46,6 +46,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
   const [isStartNavyModalOpen, setIsStartNavyModalOpen] = useState<boolean>(false);
   const [isStartUberModalOpen, setIsStartUberModalOpen] = useState<boolean>(false);
   const [showDutyChooser, setShowDutyChooser] = useState<boolean>(false);
+  const [showOnDutySheet, setShowOnDutySheet] = useState<boolean>(false);
   const [isEndNavyModalOpen, setIsEndNavyModalOpen] = useState<boolean>(false);
   const [isEndUberModalOpen, setIsEndUberModalOpen] = useState<boolean>(false);
 
@@ -736,24 +737,15 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
               </p>
             </div>
 
-            {/* ACTION BUTTONS: END NAVY OR SWITCH DIRECTLY TO UBER (WITH NAVY END ODOMETER) */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full md:w-auto">
+            {/* ONE BUTTON: then choose "Switch to Uber" or "End duty" */}
+            <div className="w-full md:w-auto">
               <button
                 type="button"
-                onClick={() => openStartModal('UBER')}
-                className="min-h-[54px] px-6 py-4 bg-slate-900 hover:bg-black text-white font-bold rounded-2xl shadow-lg transition-all flex items-center justify-center gap-2.5 text-sm border border-slate-700 active:scale-95 group"
+                onClick={() => setShowOnDutySheet(true)}
+                className="w-full md:w-auto min-h-[58px] px-8 rounded-2xl bg-white text-slate-900 font-black text-base shadow-xl flex items-center justify-center gap-2.5 active:scale-95"
               >
-                <Car className="w-5 h-5 text-emerald-400 group-hover:scale-110 transition-transform" />
-                <span>{t.switchToUberLogin}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => openLogoutModal('NAVY')}
-                className="min-h-[54px] px-6 py-4 bg-white text-rose-700 hover:bg-rose-50 font-bold rounded-2xl shadow-xl transition-all flex items-center justify-center gap-2.5 text-sm border-2 border-rose-200 active:scale-95"
-              >
-                <Square className="w-4 h-4 text-rose-600 fill-current" />
-                <span>{t.logoutNavyDuty}</span>
+                <Square className="w-4 h-4 fill-current text-rose-600" />
+                <span>{lang === 'en' ? 'Duty: switch or end' : 'ഡ്യൂട്ടി: മാറ്റുക / അവസാനിപ്പിക്കുക'}</span>
               </button>
             </div>
           </div>
@@ -808,7 +800,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
                 className="w-full sm:w-auto min-h-[56px] px-8 py-4 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-950 font-black rounded-2xl shadow-xl transition-all duration-200 flex items-center justify-center gap-3 text-base border border-emerald-300 active:scale-95 group"
               >
                 <Gauge className="w-5 h-5 group-hover:scale-110 transition-transform" />
-                <span>{t.logoutUberSubmitOdo}</span>
+                <span>{lang === 'en' ? 'End duty' : 'ഡ്യൂട്ടി അവസാനിപ്പിക്കുക'}</span>
               </button>
             </div>
           </div>
@@ -834,6 +826,56 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
             <Play className="w-5 h-5 fill-current" />
             <span>{lang === 'en' ? 'Start duty' : 'ഡ്യൂട്ടി തുടങ്ങുക'}</span>
           </button>
+        </div>
+      )}
+
+      {/* ON NAVY DUTY: SWITCH TO UBER OR END DUTY */}
+      {showOnDutySheet && isNavyActive && (
+        <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center sm:items-center">
+          <button
+            type="button"
+            aria-label={lang === 'en' ? 'Close' : 'അടയ്ക്കുക'}
+            className="absolute inset-0 bg-slate-900/50"
+            onClick={() => setShowOnDutySheet(false)}
+          />
+          <div className="relative w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl px-4 pt-5 pb-8 sm:pb-5 flex flex-col gap-3">
+            <div className="w-10 h-1 rounded bg-slate-300 self-center sm:hidden" />
+            <h2 className="text-lg font-extrabold text-slate-900">
+              {lang === 'en' ? 'You are on Navy duty. What next?' : 'നേവി ഡ്യൂട്ടിയിലാണ്. അടുത്തത്?'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                setShowOnDutySheet(false);
+                openStartModal('UBER');
+              }}
+              className="h-16 rounded-2xl bg-emerald-500 text-slate-950 text-base font-extrabold flex items-center justify-center gap-2 active:scale-95"
+            >
+              <Car className="w-5 h-5" /> {lang === 'en' ? 'Switch to Uber' : 'Uber-ലേക്ക് മാറുക'}
+            </button>
+            <p className="text-xs text-slate-500 -mt-1 px-1">
+              {lang === 'en'
+                ? 'Navy duty ends now and your Uber shift starts.'
+                : 'നേവി ഡ്യൂട്ടി ഇപ്പോൾ അവസാനിക്കും, Uber തുടങ്ങും.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setShowOnDutySheet(false);
+                openLogoutModal('NAVY');
+              }}
+              className="h-16 rounded-2xl border-2 border-rose-300 bg-white text-rose-700 text-base font-extrabold flex items-center justify-center gap-2 active:scale-95"
+            >
+              <Square className="w-4 h-4 fill-current" /> {lang === 'en' ? 'End duty' : 'ഡ്യൂട്ടി അവസാനിപ്പിക്കുക'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowOnDutySheet(false)}
+              className="h-11 text-sm font-semibold text-slate-500"
+            >
+              {lang === 'en' ? 'Cancel' : 'റദ്ദാക്കുക'}
+            </button>
+          </div>
         </div>
       )}
 
