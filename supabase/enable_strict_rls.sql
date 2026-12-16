@@ -26,8 +26,8 @@ BEGIN
     FROM public.profiles p
     WHERE p.id = auth.uid()
       AND p.role = 'ADMIN'
-      AND COALESCE(p.status, 'ACTIVE') = 'ACTIVE'
-      AND COALESCE(p.is_active, true) = true
+      AND COALESCE(to_jsonb(p)->>'status', 'ACTIVE') = 'ACTIVE'
+      AND COALESCE((to_jsonb(p)->>'is_active')::boolean, true) = true
   )
   INTO v_is_admin;
 
@@ -35,7 +35,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.is_driver_owner(row_driver_id UUID)
+CREATE OR REPLACE FUNCTION public.is_driver_owner(target_driver_id UUID)
 RETURNS BOOLEAN
 LANGUAGE plpgsql
 STABLE
@@ -45,7 +45,7 @@ AS $$
 DECLARE
   v_ok BOOLEAN := false;
 BEGIN
-  IF auth.uid() IS NULL OR row_driver_id IS NULL OR row_driver_id <> auth.uid() THEN
+  IF auth.uid() IS NULL OR target_driver_id IS NULL OR target_driver_id <> auth.uid() THEN
     RETURN false;
   END IF;
 
@@ -53,8 +53,8 @@ BEGIN
     SELECT 1
     FROM public.profiles p
     WHERE p.id = auth.uid()
-      AND COALESCE(p.status, 'ACTIVE') = 'ACTIVE'
-      AND COALESCE(p.is_active, true) = true
+      AND COALESCE(to_jsonb(p)->>'status', 'ACTIVE') = 'ACTIVE'
+      AND COALESCE((to_jsonb(p)->>'is_active')::boolean, true) = true
   )
   INTO v_ok;
 
@@ -160,7 +160,10 @@ BEGIN
     DROP POLICY IF EXISTS "Drivers read own drivers row" ON public.drivers;
     CREATE POLICY "Drivers read own drivers row"
       ON public.drivers FOR SELECT
-      USING (auth.uid() = id OR auth.uid() = user_id);
+      USING (
+        to_jsonb(drivers)->>'id' = auth.uid()::text
+        OR to_jsonb(drivers)->>'user_id' = auth.uid()::text
+      );
   END IF;
 END $$;
 
