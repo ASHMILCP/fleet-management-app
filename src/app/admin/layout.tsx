@@ -1,11 +1,13 @@
 import React from 'react';
 import { Navbar } from '@/components/shared/Navbar';
 import { AdminSidebar } from '@/components/admin/AdminSidebar';
+import { ServiceDueAlert } from '@/components/shared/ServiceDueAlert';
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen shrink-0 bg-fp-bgDetailed text-fp-text">
       <AdminSidebar />
+      <ServiceDueAlert mode="ADMIN" />
       <div className="min-w-0 min-h-screen flex flex-col">
         {/* Phones and tablets keep the existing top menu */}
         <div className="lg:hidden">

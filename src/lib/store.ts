@@ -4204,15 +4204,11 @@ export class FleetStore {
 
     const interval = Number(vehicle.service_interval_km || DEFAULT_SERVICE_INTERVAL_KM);
     const resetCycle = params.reset_service_cycle !== undefined ? params.reset_service_cycle : true;
-    const computedNextDue =
-      params.next_due_odometer !== undefined &&
-      params.next_due_odometer !== null &&
-      !isNaN(Number(params.next_due_odometer)) &&
-      Number(params.next_due_odometer) > 0
-        ? parseFloat(Number(params.next_due_odometer).toFixed(1))
-        : resetCycle
-        ? computeNextServiceMilestone(serviceOdo, interval)
-        : vehicle.next_service_odometer ?? computeNextServiceMilestone(serviceOdo, interval);
+    // Services fall on fixed 20,000 km marks (20k, 40k, 60k...). The next due is always the next mark
+    // after this service: never taken from a typed or AI-scanned value (a bill once scanned as 4,00,001 km).
+    const computedNextDue = resetCycle
+      ? computeNextServiceMilestone(serviceOdo, interval)
+      : vehicle.next_service_odometer ?? computeNextServiceMilestone(serviceOdo, interval);
 
     const nowIso = new Date().toISOString();
     const serviceDate = params.service_date || getTodayDateIST();
@@ -4299,9 +4295,7 @@ export class FleetStore {
         current_odometer: Math.max(Number(vehicle.current_odometer || 0), serviceOdo),
         service_interval_km: interval,
         last_service_odometer: effectiveLastLog.service_odometer,
-        next_service_odometer:
-          effectiveLastLog.next_due_odometer ??
-          computeNextServiceMilestone(effectiveLastLog.service_odometer, interval),
+        next_service_odometer: computeNextServiceMilestone(effectiveLastLog.service_odometer, interval),
         last_service_date: effectiveLastLog.service_date,
       });
     } else if (serviceOdo > Number(vehicle.current_odometer || 0)) {

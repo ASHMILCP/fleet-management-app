@@ -396,14 +396,15 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider flex items-center gap-1.5">
               <Gauge className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Next 20K Due (KM)</span>
+              <span>Next service at (auto, every 20,000 km)</span>
             </label>
             <input
               type="number"
               step="100"
               min="1"
               value={nextDueOdometer}
-              onChange={(e) => setNextDueOdometer(e.target.value)}
+              readOnly
+              title="Services are every 20,000 km (20k, 40k, 60k...). Worked out from the service odometer."
               disabled={!resetCycle}
               placeholder="e.g. 40000"
               className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:opacity-50"

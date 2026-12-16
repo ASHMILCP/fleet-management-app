@@ -33,13 +33,17 @@ export function computeVehicleServiceStatus(vehicle: Vehicle): VehicleServiceSta
       ? Number(vehicle.current_odometer)
       : 0;
 
+  // Services fall on fixed marks (every intervalKm: 20k, 40k, 60k...).
+  // Prefer the mark after the last service; a stored "next" is only trusted if it is a sane value.
   let nextDueOdometer: number;
-  if (vehicle.next_service_odometer !== null && vehicle.next_service_odometer !== undefined && Number(vehicle.next_service_odometer) > 0) {
-    nextDueOdometer = Number(vehicle.next_service_odometer);
-  } else if (vehicle.last_service_odometer !== null && vehicle.last_service_odometer !== undefined && Number(vehicle.last_service_odometer) > 0) {
-    nextDueOdometer = computeNextServiceMilestone(Number(vehicle.last_service_odometer), intervalKm);
+  const storedNext = Number(vehicle.next_service_odometer || 0);
+  const lastSvc = Number(vehicle.last_service_odometer || 0);
+  if (lastSvc > 0) {
+    nextDueOdometer = computeNextServiceMilestone(lastSvc, intervalKm);
+  } else if (storedNext > 0 && storedNext <= currentOdometer + intervalKm) {
+    nextDueOdometer = storedNext;
   } else {
-    nextDueOdometer = intervalKm;
+    nextDueOdometer = (Math.floor(currentOdometer / intervalKm) + 1) * intervalKm;
   }
 
   const lastServiceOdometer =

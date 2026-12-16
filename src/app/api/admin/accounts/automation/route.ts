@@ -1,3 +1,4 @@
+import { computeNextServiceMilestone } from '@/lib/service';
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient, requireAdminSession } from '@/lib/supabase/admin';
 import { isMonthLocked, lockedMessage } from '@/lib/server/monthLock';
@@ -137,31 +138,51 @@ export async function GET(req: NextRequest) {
       if (l.vehicle_id && val > (maxOdoByVehicle.get(l.vehicle_id) || 0)) maxOdoByVehicle.set(l.vehicle_id, val);
     }
 
-    const serviceReminders = vehicles
-      .filter((v: any) => v.is_active)
-      .map((v: any) => {
-        const fromLogs = maxOdoByVehicle.get(v.id) ?? null;
-        const stored = v.current_odometer != null ? Number(v.current_odometer) : null;
-        const current = stored != null || fromLogs != null ? Math.max(stored ?? 0, fromLogs ?? 0) : null;
-        const interval = Number(v.service_interval_km || 20000);
-        let next = v.next_service_odometer != null && Number(v.next_service_odometer) > 0 ? Number(v.next_service_odometer) : null;
-        if (next == null && v.last_service_odometer != null && Number(v.last_service_odometer) > 0) {
-          next = Number(v.last_service_odometer) + interval;
-        }
-        if (next == null && current != null) {
-          // No service recorded yet: assume the next milestone of the interval (e.g. 20,590 km -> 40,000 km)
-          next = Math.ceil((current + 1) / interval) * interval;
-        }
-        const kmLeft = current != null && next != null ? next - current : null;
-        return {
-          vehicle_id: v.id,
-          registration_number: v.registration_number,
-          current_odometer: current,
-          next_service_odometer: next,
-          km_left: kmLeft,
-          status: kmLeft == null ? 'unknown' : kmLeft <= 0 ? 'overdue' : kmLeft <= SERVICE_WARN_KM ? 'due_soon' : 'ok',
-        };
+    // Latest service per vehicle (services fall on fixed 20,000 km marks: 20k, 40k, 60k...)
+    const latestSvcByVehicle = new Map<string, any>();
+    try {
+      const { data: svcRows } = await admin
+        .from('vehicle_service_logs')
+        .select('id, vehicle_id, service_odometer, next_due_odometer, service_date, reset_service_cycle')
+        .order('service_odometer', { ascending: false });
+      for (const r of (svcRows || []) as any[]) {
+        if (r.reset_service_cycle === false) continue;
+        if (r.vehicle_id && !latestSvcByVehicle.has(r.vehicle_id)) latestSvcByVehicle.set(r.vehicle_id, r);
+      }
+    } catch {
+      // service log table missing: fall back to vehicle fields
+    }
+
+    const serviceReminders: any[] = [];
+    for (const v of vehicles.filter((x: any) => x.is_active) as any[]) {
+      const fromLogs = maxOdoByVehicle.get(v.id) ?? null;
+      const stored = v.current_odometer != null ? Number(v.current_odometer) : null;
+      const current = stored != null || fromLogs != null ? Math.max(stored ?? 0, fromLogs ?? 0) : null;
+      const interval = Number(v.service_interval_km || 20000);
+      const lastSvc = latestSvcByVehicle.get(v.id);
+      const lastOdo = Number(lastSvc?.service_odometer || v.last_service_odometer || 0);
+      let next: number | null = null;
+      if (lastOdo > 0) next = computeNextServiceMilestone(lastOdo, interval);
+      else if (current != null) next = (Math.floor(current / interval) + 1) * interval;
+
+      // Self-heal: correct a wrong stored "next service" (e.g. a bill scanned as 4,00,001 km)
+      if (next != null && Number(v.next_service_odometer || 0) !== next) {
+        await admin.from('vehicles').update({ next_service_odometer: next }).eq('id', v.id);
+      }
+      if (lastSvc && next != null && Number(lastSvc.next_due_odometer || 0) !== next) {
+        await admin.from('vehicle_service_logs').update({ next_due_odometer: next }).eq('id', lastSvc.id);
+      }
+
+      const kmLeft = current != null && next != null ? next - current : null;
+      serviceReminders.push({
+        vehicle_id: v.id,
+        registration_number: v.registration_number,
+        current_odometer: current,
+        next_service_odometer: next,
+        km_left: kmLeft,
+        status: kmLeft == null ? 'unknown' : kmLeft <= 0 ? 'overdue' : kmLeft <= SERVICE_WARN_KM ? 'due_soon' : 'ok',
       });
+    }
 
     const navyPreview = await computeNavyPreview(admin, navyMonth);
 

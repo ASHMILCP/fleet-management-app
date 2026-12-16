@@ -2,6 +2,7 @@ import React from 'react';
 import { Navbar } from '@/components/shared/Navbar';
 import { DriverLangProvider } from '@/lib/i18n/driver';
 import { DriverBottomNav } from '@/components/driver/DriverBottomNav';
+import { ServiceDueAlert } from '@/components/shared/ServiceDueAlert';
 
 export default function DriverLayout({
   children,
@@ -16,6 +17,7 @@ export default function DriverLayout({
           {children}
         </main>
         <DriverBottomNav />
+        <ServiceDueAlert mode="DRIVER" />
       </div>
     </DriverLangProvider>
   );
