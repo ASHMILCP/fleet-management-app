@@ -68,6 +68,7 @@ async function callGeminiFlash(params: {
   return fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(20000),
     body: JSON.stringify({
       contents: [
         {
@@ -155,32 +156,40 @@ export async function POST(req: NextRequest) {
     }
 
     const imageBase64 = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
-    const primaryModel = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+    const configuredModel = (process.env.GEMINI_MODEL || '').trim();
+    const candidateModels = Array.from(
+      new Set([
+        ...(configuredModel ? [configuredModel] : []),
+        'gemini-3.5-flash-lite',
+        'gemini-flash-latest',
+        'gemini-3.8-flash',
+      ])
+    );
     const prompt = FORM_PROMPTS[formType];
 
-    // 4. Call Google Gemini Flash (with single fallback to gemini-2.0-flash if primary model 404s)
-    let geminiRes = await callGeminiFlash({
-      apiKey,
-      model: primaryModel,
-      prompt,
-      imageBase64,
-      mimeType,
-    });
-
-    if (geminiRes.status === 404 && primaryModel !== 'gemini-2.0-flash') {
-      geminiRes = await callGeminiFlash({
-        apiKey,
-        model: 'gemini-2.0-flash',
-        prompt,
-        imageBase64,
-        mimeType,
-      });
+    // 4. Call Google Gemini Flash (fall back across active free-tier Flash models on 404/429/5xx)
+    let geminiRes: Response | null = null;
+    for (const model of candidateModels) {
+      try {
+        const res = await callGeminiFlash({
+          apiKey,
+          model,
+          prompt,
+          imageBase64,
+          mimeType,
+        });
+        geminiRes = res;
+        if (res.ok) break;
+        if (res.status !== 404 && res.status !== 429 && res.status < 500) break;
+      } catch {
+        // try next fallback model
+      }
     }
 
-    if (!geminiRes.ok) {
-      const status = geminiRes.status === 429 ? 429 : 502;
+    if (!geminiRes || !geminiRes.ok) {
+      const status = geminiRes?.status === 429 ? 429 : 502;
       return NextResponse.json(
-        { error: SCAN_UNAVAILABLE_MESSAGE, code: geminiRes.status === 429 ? 'RATE_LIMIT' : 'UPSTREAM_ERROR' },
+        { error: SCAN_UNAVAILABLE_MESSAGE, code: geminiRes?.status === 429 ? 'RATE_LIMIT' : 'UPSTREAM_ERROR' },
         { status }
       );
     }
