@@ -12,12 +12,46 @@
 -- ==============================================================================
 
 -- ------------------------------------------------------------------------------
+-- 0. ENSURE PREREQUISITE SERVICE HISTORY COLUMNS & TABLE EXIST
+-- ------------------------------------------------------------------------------
+ALTER TABLE public.vehicles
+  ADD COLUMN IF NOT EXISTS current_odometer NUMERIC(10, 1) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS service_interval_km NUMERIC(10, 1) DEFAULT 20000,
+  ADD COLUMN IF NOT EXISTS last_service_odometer NUMERIC(10, 1) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS next_service_odometer NUMERIC(10, 1) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS last_service_date DATE DEFAULT NULL;
+
+CREATE TABLE IF NOT EXISTS public.vehicle_service_logs (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  vehicle_id UUID NOT NULL REFERENCES public.vehicles(id) ON DELETE CASCADE,
+  driver_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  logged_by_id UUID,
+  logged_by_name TEXT,
+  logged_by_role TEXT DEFAULT 'ADMIN',
+  service_date DATE NOT NULL,
+  service_odometer NUMERIC(10, 1) NOT NULL,
+  next_due_odometer NUMERIC(10, 1) DEFAULT NULL,
+  bill_amount NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  service_type TEXT NOT NULL DEFAULT 'PERIODIC_20K',
+  reset_service_cycle BOOLEAN NOT NULL DEFAULT true,
+  workshop_name TEXT,
+  notes TEXT,
+  edit_history JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_vehicle_service_logs_vehicle_date
+  ON public.vehicle_service_logs (vehicle_id, service_date DESC);
+
+-- ------------------------------------------------------------------------------
 -- 1. EXTEND EXISTING TABLES
 -- ------------------------------------------------------------------------------
 
 -- 1a. duty_sessions: separate Navy vs Uber odometer + edit history
 ALTER TABLE public.duty_sessions
   ADD COLUMN IF NOT EXISTS odometer_start NUMERIC(10, 1) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS odometer_end NUMERIC(10, 1) DEFAULT NULL,
   ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 -- 1b. fuel_expenses (and fuel_logs if present): odometer at fill, station name, bill number, edit history
@@ -37,20 +71,21 @@ BEGIN
       ADD COLUMN IF NOT EXISTS bill_number TEXT DEFAULT NULL,
       ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
   END IF;
+  IF to_regclass('public.uber_earnings') IS NOT NULL THEN
+    ALTER TABLE public.uber_earnings
+      ADD COLUMN IF NOT EXISTS cash_collected NUMERIC(10, 2) NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS no_trips_today BOOLEAN NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
+  END IF;
+  IF to_regclass('public.vehicle_odometer_logs') IS NOT NULL THEN
+    ALTER TABLE public.vehicle_odometer_logs
+      ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
+  END IF;
+  IF to_regclass('public.trips') IS NOT NULL THEN
+    ALTER TABLE public.trips
+      ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
+  END IF;
 END $$;
-
--- 1c. uber_earnings: cash collected from riders, number of trips (rides_count), no-trips flag, edit history
-ALTER TABLE public.uber_earnings
-  ADD COLUMN IF NOT EXISTS cash_collected NUMERIC(10, 2) NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS no_trips_today BOOLEAN NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
-
--- 1d. vehicle_odometer_logs, trips & vehicle_service_logs: edit history
-ALTER TABLE public.vehicle_odometer_logs
-  ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
-
-ALTER TABLE public.trips
-  ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 ALTER TABLE public.vehicle_service_logs
   ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
@@ -128,12 +163,33 @@ $$ LANGUAGE sql SECURITY DEFINER STABLE;
 
 CREATE OR REPLACE FUNCTION public.is_driver_owner(target_driver_id UUID)
 RETURNS BOOLEAN AS $$
-  SELECT auth.uid() = target_driver_id
-    OR EXISTS (
-      SELECT 1 FROM public.drivers d
-      WHERE d.id = target_driver_id AND d.user_id = auth.uid()
-    );
+  SELECT auth.uid() = target_driver_id;
 $$ LANGUAGE sql SECURITY DEFINER STABLE;
+
+-- vehicle_service_logs RLS (ensure strict admin/driver policies if newly created)
+ALTER TABLE public.vehicle_service_logs ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Allow public full access on vehicle_service_logs" ON public.vehicle_service_logs;
+DROP POLICY IF EXISTS "Admins full access on vehicle_service_logs" ON public.vehicle_service_logs;
+CREATE POLICY "Admins full access on vehicle_service_logs"
+  ON public.vehicle_service_logs FOR ALL
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "Drivers read service_logs" ON public.vehicle_service_logs;
+CREATE POLICY "Drivers read service_logs"
+  ON public.vehicle_service_logs FOR SELECT
+  USING (
+    auth.uid() IS NOT NULL
+    AND (driver_id IS NULL OR public.is_driver_owner(driver_id))
+  );
+
+DROP POLICY IF EXISTS "Drivers insert own service_logs" ON public.vehicle_service_logs;
+CREATE POLICY "Drivers insert own service_logs"
+  ON public.vehicle_service_logs FOR INSERT
+  WITH CHECK (
+    public.is_driver_owner(driver_id)
+  );
 
 -- driver_expenses RLS
 ALTER TABLE public.driver_expenses ENABLE ROW LEVEL SECURITY;
