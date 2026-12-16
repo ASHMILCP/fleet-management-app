@@ -173,7 +173,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     fetch(
       `/api/accounts/pay-summary?driverId=${encodeURIComponent(statusDriverId)}&month=${encodeURIComponent(
         viewMonth
-      )}&view=${isAdmin ? 'admin' : 'driver_mtd'}`
+      )}&view=driver_mtd`
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {

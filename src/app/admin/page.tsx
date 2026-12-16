@@ -940,8 +940,8 @@ export default function AdminDashboard() {
                                 ) : (
                                   <>
                                     <span className="text-slate-900 font-black text-sm">{trip.total_km} KM</span>
-                                    <span className="text-[10px] text-amber-700 font-semibold block">
-                                      Uber km · earnings not entered
+                                    <span className="text-[10px] text-slate-500 font-semibold block">
+                                      Uber daily km
                                     </span>
                                   </>
                                 )}
