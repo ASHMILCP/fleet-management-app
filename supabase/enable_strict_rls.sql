@@ -450,35 +450,76 @@ END $$;
 -- ------------------------------------------------------------------------------
 DO $$
 BEGIN
-  IF to_regclass('public.uber_earnings') IS NOT NULL THEN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'uber_earnings' AND column_name = 'amount'
+  ) THEN
     ALTER TABLE public.uber_earnings DROP CONSTRAINT IF EXISTS uber_earnings_amount_check;
     ALTER TABLE public.uber_earnings ADD CONSTRAINT uber_earnings_amount_check CHECK (amount >= 0);
   END IF;
 
-  IF to_regclass('public.trips') IS NOT NULL THEN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'trips' AND column_name = 'total_km'
+  ) THEN
     ALTER TABLE public.trips DROP CONSTRAINT IF EXISTS trips_total_km_check;
     ALTER TABLE public.trips ADD CONSTRAINT trips_total_km_check CHECK (total_km >= 0);
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'trips' AND column_name = 'one_side_km'
+  ) THEN
     ALTER TABLE public.trips DROP CONSTRAINT IF EXISTS trips_one_side_km_check;
     ALTER TABLE public.trips ADD CONSTRAINT trips_one_side_km_check CHECK (one_side_km >= 0);
   END IF;
 
-  IF to_regclass('public.vehicles') IS NOT NULL THEN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'vehicles' AND column_name = 'updated_at'
+  ) THEN
     ALTER TABLE public.vehicles ALTER COLUMN updated_at SET DEFAULT NOW();
   END IF;
-  IF to_regclass('public.companies') IS NOT NULL THEN
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'companies' AND column_name = 'updated_at'
+  ) THEN
     ALTER TABLE public.companies ALTER COLUMN updated_at SET DEFAULT NOW();
   END IF;
-  IF to_regclass('public.profiles') IS NOT NULL THEN
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'profiles' AND column_name = 'updated_at'
+  ) THEN
     ALTER TABLE public.profiles ALTER COLUMN updated_at SET DEFAULT NOW();
   END IF;
-  IF to_regclass('public.duty_sessions') IS NOT NULL THEN
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'duty_sessions' AND column_name = 'start_time'
+  ) THEN
     ALTER TABLE public.duty_sessions ALTER COLUMN start_time SET DEFAULT NOW();
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'duty_sessions' AND column_name = 'updated_at'
+  ) THEN
     ALTER TABLE public.duty_sessions ALTER COLUMN updated_at SET DEFAULT NOW();
   END IF;
-  IF to_regclass('public.fuel_logs') IS NOT NULL THEN
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'fuel_logs' AND column_name = 'created_at'
+  ) THEN
     ALTER TABLE public.fuel_logs ALTER COLUMN created_at SET DEFAULT NOW();
   END IF;
-  IF to_regclass('public.navy_contract_settings') IS NOT NULL THEN
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'navy_contract_settings' AND column_name = 'updated_at'
+  ) THEN
     ALTER TABLE public.navy_contract_settings ALTER COLUMN updated_at SET DEFAULT NOW();
   END IF;
 END $$;
