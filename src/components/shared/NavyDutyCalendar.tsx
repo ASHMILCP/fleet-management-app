@@ -131,6 +131,82 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     loadCalendarData();
   }, [loadCalendarData]);
 
+  // ---------- Whole-day status (Navy / Uber / leave / LOP / pending) from the pay engine ----------
+  type DayInfo = {
+    type: 'NAVY' | 'UBER' | 'PAID_LEAVE' | 'LOP' | 'TODAY' | null;
+    uber: number;
+    incentive: number;
+    leaveApproved: boolean;
+    leavePending: boolean;
+    regPending: boolean;
+  };
+  const [statusData, setStatusData] = useState<{ days: any[]; leaves: any[]; regs: any[] } | null>(null);
+  const statusDriverId = !isAdmin
+    ? driverId || ''
+    : selectedDriverFilter !== 'ALL'
+    ? selectedDriverFilter
+    : drivers.length === 1
+    ? drivers[0].id
+    : '';
+  useEffect(() => {
+    if (!statusDriverId) {
+      setStatusData(null);
+      return;
+    }
+    let alive = true;
+    fetch(
+      `/api/accounts/pay-summary?driverId=${encodeURIComponent(statusDriverId)}&month=${encodeURIComponent(
+        viewMonth
+      )}&view=${isAdmin ? 'admin' : 'driver_mtd'}`
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!alive) return;
+        setStatusData(
+          j ? { days: j.days || [], leaves: j.leave_requests || [], regs: j.regularisations || [] } : null
+        );
+      })
+      .catch(() => alive && setStatusData(null));
+    return () => {
+      alive = false;
+    };
+  }, [statusDriverId, viewMonth, isAdmin, sessions]);
+
+  const dayInfoByDate = useMemo(() => {
+    const map = new Map<string, DayInfo>();
+    if (!statusData) return map;
+    const get = (d: string): DayInfo => {
+      let v = map.get(d);
+      if (!v) {
+        v = { type: null, uber: 0, incentive: 0, leaveApproved: false, leavePending: false, regPending: false };
+        map.set(d, v);
+      }
+      return v;
+    };
+    for (const d of statusData.days) {
+      const v = get(d.date);
+      v.type = d.day_type;
+      v.uber = Number(d.uber_earnings || 0);
+      v.incentive = Number(d.incentive || 0);
+    }
+    for (const lr of statusData.leaves) {
+      if (!lr?.from_date || !lr?.to_date || (lr.status !== 'pending' && lr.status !== 'approved')) continue;
+      const start = new Date(`${lr.from_date}T00:00:00Z`);
+      const end = new Date(`${lr.to_date}T00:00:00Z`);
+      for (let t = start.getTime(); t <= end.getTime(); t += 86400000) {
+        const ds = new Date(t).toISOString().slice(0, 10);
+        if (ds.slice(0, 7) !== viewMonth) continue;
+        const v = get(ds);
+        if (lr.status === 'pending') v.leavePending = true;
+        else v.leaveApproved = true;
+      }
+    }
+    for (const rg of statusData.regs) {
+      if (rg?.status === 'pending' && rg.work_date) get(rg.work_date).regPending = true;
+    }
+    return map;
+  }, [statusData, viewMonth]);
+
   const driverMap = useMemo(() => new Map(drivers.map((d) => [d.id, d])), [drivers]);
   const vehicleMap = useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
 
@@ -379,10 +455,10 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
         title={
           <div className="flex items-center gap-2">
             <CalendarDays className="w-5 h-5 text-blue-600" />
-            <span className="font-bold text-slate-900">Navy Contract Duty Calendar</span>
+            <span className="font-bold text-slate-900">Work calendar</span>
           </div>
         }
-        subtitle="Click any date on the calendar to mark Navy Duty with Start Time & End Time (IST)"
+        subtitle="Navy, Uber, leave and LOP days in one view. Tap a date to mark Navy duty (IST)."
         action={
           <Button
             variant="outline"
@@ -512,22 +588,24 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
           </div>
 
           {/* LEGEND */}
-          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 px-1">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded bg-blue-600 inline-block"></span>
-              <span>Navy Duty Marked</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded bg-amber-400 inline-block"></span>
-              <span>Extra Hours Overtime</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded bg-emerald-500 inline-block"></span>
-              <span>Uber Shift</span>
-            </span>
-            <span className="text-[11px] text-slate-400 ml-auto">
-              Tap any date to mark or edit Navy Duty
-            </span>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 px-1">
+            {[
+              ['bg-blue-600', 'Navy'],
+              ['bg-emerald-500', 'Uber'],
+              ['bg-violet-500', 'Leave'],
+              ['bg-rose-500', 'LOP (no shift, no leave)'],
+              ['bg-amber-400', 'Request pending'],
+              ['bg-amber-100 border border-amber-300', 'Extra hours / incentive'],
+            ].map(([c, l]) => (
+              <span key={l} className="inline-flex items-center gap-1.5">
+                <span className={`w-3 h-3 rounded inline-block ${c}`}></span>
+                <span>{l}</span>
+              </span>
+            ))}
+            {isAdmin && !statusDriverId && (
+              <span className="text-[11px] text-amber-700 font-semibold">Pick one driver to see Uber, leave and LOP days</span>
+            )}
+            <span className="text-[11px] text-slate-400 sm:ml-auto">Tap a date to mark or edit Navy duty</span>
           </div>
 
           {/* 7-COLUMN CALENDAR GRID */}
@@ -575,6 +653,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                 const hasNavy = navyList.length > 0;
                 const hasUber = uberList.length > 0;
                 const singleNavy = navyList.length === 1 ? navyList[0] : null;
+                const info = dayInfoByDate.get(dateStr);
 
                 return (
                   <button
@@ -582,7 +661,15 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                     type="button"
                     onClick={() => handleOpenDate(dateStr)}
                     className={`min-h-[76px] sm:min-h-[98px] p-1.5 sm:p-2 text-left flex flex-col justify-between transition-colors relative group hover:bg-blue-50/60 focus:outline-none ${
-                      hasNavy ? 'bg-blue-50/40' : 'bg-white'
+                      hasNavy
+                        ? 'bg-blue-50/40'
+                        : info?.type === 'UBER'
+                        ? 'bg-emerald-50/50'
+                        : info?.type === 'LOP'
+                        ? 'bg-rose-50/60'
+                        : info?.type === 'PAID_LEAVE' || info?.leaveApproved
+                        ? 'bg-violet-50/60'
+                        : 'bg-white'
                     } ${isToday ? 'ring-2 ring-inset ring-blue-500' : ''}`}
                   >
                     <div className="flex items-center justify-between w-full">
@@ -631,9 +718,51 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                           </div>
                         )}
                       </div>
-                    ) : (
+                    ) : info && (info.type === 'UBER' || info.type === 'PAID_LEAVE' || info.type === 'LOP' || info.leaveApproved) ? null : !info?.leavePending && !info?.regPending ? (
                       <div className="mt-auto text-[10px] text-slate-300 group-hover:text-blue-500 font-semibold hidden sm:block">
                         + Mark Navy
+                      </div>
+                    ) : null}
+
+                    {/* Whole-day status chips */}
+                    {info && (
+                      <div className="mt-1 space-y-0.5 w-full">
+                        {info.type === 'UBER' && (
+                          <div className="px-1.5 py-0.5 rounded-md bg-emerald-500 text-white text-[10px] font-bold flex items-center justify-between gap-1 truncate">
+                            <span>UBER</span>
+                            <span className="font-mono hidden sm:inline">{formatCurrencyINR(info.uber).replace('.00', '')}</span>
+                          </div>
+                        )}
+                        {info.type === 'NAVY' && info.uber > 0 && (
+                          <div className="px-1 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold font-mono truncate">
+                            Uber {formatCurrencyINR(info.uber).replace('.00', '')}
+                          </div>
+                        )}
+                        {info.incentive > 0 && (
+                          <div className="hidden sm:block px-1 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold font-mono truncate">
+                            +{formatCurrencyINR(info.incentive).replace('.00', '')} inc.
+                          </div>
+                        )}
+                        {(info.type === 'PAID_LEAVE' || (info.leaveApproved && info.type !== 'LOP' && info.type !== 'NAVY' && info.type !== 'UBER')) && (
+                          <div className="px-1.5 py-0.5 rounded-md bg-violet-500 text-white text-[10px] font-bold truncate">
+                            LEAVE
+                          </div>
+                        )}
+                        {info.type === 'LOP' && (
+                          <div className="px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[10px] font-bold truncate">
+                            LOP
+                          </div>
+                        )}
+                        {info.leavePending && (
+                          <div className="px-1 rounded bg-amber-400 text-amber-950 text-[9px] font-extrabold truncate">
+                            Leave pending
+                          </div>
+                        )}
+                        {info.regPending && (
+                          <div className="px-1 rounded bg-amber-400 text-amber-950 text-[9px] font-extrabold truncate">
+                            Reg. pending
+                          </div>
+                        )}
                       </div>
                     )}
                   </button>

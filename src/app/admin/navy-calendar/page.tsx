@@ -13,10 +13,10 @@ export default function AdminNavyCalendarPage() {
         <div>
           <h1 className="text-2xl sm:text-[26px] font-extrabold text-fp-text tracking-tight flex items-center gap-2">
             <CalendarDays className="w-6 h-6 text-blue-500" />
-            <span>Navy Duty Calendar (Admin)</span>
+            <span>Calendar</span>
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Mark or edit Navy Contract duty days with exact Start &amp; End times (₹1,800 min + ₹200/hr extra after 10h)
+            Navy, Uber, leave and LOP days for each driver. Tap a date to mark or edit Navy duty (₹1,800 min + ₹200/hr after 10h).
           </p>
         </div>
 

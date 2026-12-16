@@ -126,7 +126,7 @@ export const Navbar: React.FC = () => {
 
   const adminNavItems = [
     { label: 'Overview', href: '/admin', icon: <Gauge className="w-4 h-4" />, badge: 0 },
-    { label: 'Navy Calendar', href: '/admin/navy-calendar', icon: <CalendarDays className="w-4 h-4" />, badge: 0 },
+    { label: 'Calendar', href: '/admin/navy-calendar', icon: <CalendarDays className="w-4 h-4" />, badge: 0 },
     { label: 'Drivers', href: '/admin/drivers', icon: <Users className="w-4 h-4" />, badge: 0 },
     { label: 'Vehicles', href: '/admin/vehicles', icon: <Truck className="w-4 h-4" />, badge: 0 },
     { label: 'Contracts', href: '/admin/companies', icon: <Building2 className="w-4 h-4" />, badge: 0 },
@@ -138,7 +138,7 @@ export const Navbar: React.FC = () => {
   const driverNavItems = [
     { label: 'Driver Dashboard', href: '/driver', icon: <Compass className="w-4 h-4" />, badge: 0 },
     { label: 'My Earnings', href: '/driver/earnings', icon: <Wallet className="w-4 h-4" />, badge: 0 },
-    { label: 'Navy Calendar', href: '/driver/navy-calendar', icon: <CalendarDays className="w-4 h-4" />, badge: 0 },
+    { label: 'Calendar', href: '/driver/navy-calendar', icon: <CalendarDays className="w-4 h-4" />, badge: 0 },
     { label: 'Fuel History', href: '/driver/fuel-history', icon: <Fuel className="w-4 h-4" />, badge: 0 },
     { label: 'Trip History', href: '/driver/history', icon: <FileSpreadsheet className="w-4 h-4" />, badge: 0 },
     { label: 'Profile', href: '/driver/profile', icon: <User className="w-4 h-4" />, badge: 0 },

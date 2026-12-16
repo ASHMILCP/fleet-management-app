@@ -32,11 +32,11 @@ export default function DriverNavyCalendarPage() {
           <div className="flex items-center gap-2">
             <CalendarDays className="w-6 h-6 text-blue-600" />
             <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-              My Navy Duty Calendar
+              My Calendar
             </h1>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Tap any date to mark or update Navy Duty with your Start Time and End Time (IST)
+            Your Navy, Uber, leave and LOP days. Tap a date to mark Navy duty.
           </p>
         </div>
 

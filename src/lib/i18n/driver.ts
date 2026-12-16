@@ -20,7 +20,7 @@ const DRIVER_TRANSLATIONS = {
     syncing: 'Syncing...',
     syncedAll: 'All synced with cloud',
     // Quick buttons
-    navyCalendar: 'Navy Calendar',
+    navyCalendar: 'Calendar',
     fuelHistory: 'Fuel History',
     addFuel: 'Add Fuel',
     addOdometer: 'Add Odometer',
@@ -170,7 +170,7 @@ const DRIVER_TRANSLATIONS = {
     syncing: 'സിങ്ക് ചെയ്യുന്നു...',
     syncedAll: 'ക്ലൗഡുമായി സിങ്ക് ചെയ്തു',
     // Quick buttons
-    navyCalendar: 'നേവി കലണ്ടർ',
+    navyCalendar: 'കലണ്ടർ',
     fuelHistory: 'ഇന്ധന ചരിത്രം',
     addFuel: 'ഇന്ധനം ചേർക്കുക',
     addOdometer: 'മീറ്റർ റീഡിംഗ്',

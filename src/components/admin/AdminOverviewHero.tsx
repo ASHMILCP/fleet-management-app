@@ -123,7 +123,7 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
         </div>
         <div className="flex flex-wrap gap-2">
           <Link href="/admin/navy-calendar" className={smallBtn}>
-            <CalendarDays className="w-4 h-4" /> Navy Calendar
+            <CalendarDays className="w-4 h-4" /> Calendar
           </Link>
           <button type="button" className={smallBtn} onClick={p.onLogService}>
             <Wrench className="w-4 h-4" /> Log service

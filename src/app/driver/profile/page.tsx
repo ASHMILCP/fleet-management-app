@@ -187,7 +187,7 @@ export default function DriverProfilePage() {
             onClick={() => router.push('/driver/navy-calendar')}
             className="h-12 px-4 rounded-xl border border-slate-200 bg-white text-left text-sm font-semibold text-slate-800 flex items-center gap-2.5"
           >
-            <CalendarDays className="w-4 h-4 text-blue-600" /> {lang === 'en' ? 'Navy calendar' : 'നേവി കലണ്ടർ'}
+            <CalendarDays className="w-4 h-4 text-blue-600" /> {lang === 'en' ? 'Calendar' : 'കലണ്ടർ'}
           </button>
           <button
             type="button"

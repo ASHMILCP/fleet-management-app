@@ -127,6 +127,7 @@ export async function GET(req: NextRequest) {
       ...summary,
       advances_list: Array.isArray(advRes.data) ? advRes.data : [],
       leave_requests: Array.isArray(leaveRes.data) ? leaveRes.data : [],
+      regularisations: Array.isArray(regCountRes.data) ? regCountRes.data : [],
       leave_quota: {
         allowed: summary.plan.paid_leaves,
         used_paid: paidLeaveQuota.approvedPaidDates.size,
