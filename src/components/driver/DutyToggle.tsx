@@ -36,7 +36,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
   onDutyChanged,
   onCloseYesterdayShift,
 }) => {
-  const { t } = useDriverLang();
+  const { t, lang } = useDriverLang();
   const [activeSession, setActiveSession] = useState<DutySession | null>(null);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
@@ -57,6 +57,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
   const [closingOdometer, setClosingOdometer] = useState<string>('');
   const [uberEarningsInput, setUberEarningsInput] = useState<string>('');
   const [cashCollectedInput, setCashCollectedInput] = useState<string>('0');
+  const [hadCashRides, setHadCashRides] = useState<boolean>(false);
   const [noUberEarningsToday, setNoUberEarningsToday] = useState<boolean>(false);
   const [uberTripsCount, setUberTripsCount] = useState<string>('');
   const [confirmEndJump600, setConfirmEndJump600] = useState<boolean>(false);
@@ -322,6 +323,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
     setClosingOdometer('');
     setUberEarningsInput('');
     setCashCollectedInput('0');
+    setHadCashRides(false);
     setNoUberEarningsToday(false);
     setUberTripsCount('');
     setConfirmEndJump600(false);
@@ -1449,11 +1451,34 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
             </label>
           </div>
 
-          {/* REQUIRED CASH COLLECTED FROM RIDERS (CAN BE 0) */}
-          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-1.5">
+          {/* CASH RIDES: simple Yes/No, amount only when Yes */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5">
             <label className="block text-xs font-black text-slate-800 uppercase tracking-wider">
-              {t.cashCollectedLabel}
+              {lang === 'en' ? 'Any cash rides today?' : 'ഇന്ന് ക്യാഷ് റൈഡ് ഉണ്ടായിരുന്നോ?'}
             </label>
+            <div className="grid grid-cols-2 gap-2">
+              {[false, true].map((yes) => {
+                const selected = (hadCashRides || Number(cashCollectedInput) > 0) === yes;
+                return (
+                  <button
+                    key={String(yes)}
+                    type="button"
+                    onClick={() => {
+                      setHadCashRides(yes);
+                      if (!yes) setCashCollectedInput('0');
+                      else if (cashCollectedInput === '0') setCashCollectedInput('');
+                      setKmError('');
+                    }}
+                    className={`h-12 rounded-xl text-sm font-bold border ${selected ? 'bg-blue-500 text-white border-blue-500' : 'bg-white text-slate-700 border-slate-300'}`}
+                  >
+                    {yes ? (lang === 'en' ? 'Yes' : 'ഉണ്ട്') : lang === 'en' ? 'No' : 'ഇല്ല'}
+                  </button>
+                );
+              })}
+            </div>
+            {(hadCashRides || Number(cashCollectedInput) > 0) && (
+              <>
+                <label className="block text-xs font-semibold text-slate-700">{t.cashCollectedLabel}</label>
             <div className="relative">
               <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 font-bold text-sm">₹</span>
               <input
@@ -1471,9 +1496,23 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
                 required
               />
             </div>
-            <p className="text-[11px] text-slate-500">{t.cashCollectedHint}</p>
+                <p className="text-[11px] text-slate-500">{t.cashCollectedHint}</p>
+              </>
+            )}
           </div>
 
+          {kmError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-500 flex-shrink-0" />
+              <span>{kmError}</span>
+            </div>
+          )}
+
+          <details className="rounded-2xl border border-slate-200 px-3.5 py-2.5">
+            <summary className="text-sm font-semibold text-slate-600 cursor-pointer min-h-[32px] flex items-center">
+              {lang === 'en' ? 'More details (optional)' : 'കൂടുതൽ വിവരങ്ങൾ (ഐച്ഛികം)'}
+            </summary>
+            <div className="space-y-3 pt-3">
           {/* OPTIONAL NUMBER OF TRIPS */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
@@ -1492,13 +1531,6 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
             />
           </div>
 
-          {kmError && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-500 flex-shrink-0" />
-              <span>{kmError}</span>
-            </div>
-          )}
-
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
               {t.notesOptional}
@@ -1511,6 +1543,8 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
               className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
             />
           </div>
+            </div>
+          </details>
 
           <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
             <Button variant="outline" size="lg" onClick={() => setIsEndUberModalOpen(false)}>

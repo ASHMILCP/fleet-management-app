@@ -12,7 +12,8 @@ import { RegulariseDayDialog } from '@/components/driver/RegulariseDayDialog';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
-import { CalendarOff, Car, Clock, IndianRupee, Phone, ShieldCheck, User } from 'lucide-react';
+import { CalendarDays, CalendarOff, Car, Clock, Fuel, IndianRupee, Languages, LayoutGrid, Phone, ShieldCheck, User } from 'lucide-react';
+import { useDriverLang } from '@/lib/i18n/driver';
 
 export default function DriverProfilePage() {
   const router = useRouter();
@@ -27,6 +28,24 @@ export default function DriverProfilePage() {
   const [isRegOpen, setIsRegOpen] = useState(false);
   const [earningsLayout, setEarningsLayout] = useState<EarningsLayoutPreference>('minimal');
   const [savingPref, setSavingPref] = useState(false);
+  const { lang, toggleLang } = useDriverLang();
+  const [homeLayout, setHomeLayout] = useState<'simple' | 'classic'>('simple');
+  useEffect(() => {
+    try {
+      setHomeLayout(window.localStorage.getItem('fp_driver_home') === 'classic' ? 'classic' : 'simple');
+    } catch {
+      // ignore
+    }
+  }, []);
+  const chooseHomeLayout = (v: 'simple' | 'classic') => {
+    setHomeLayout(v);
+    try {
+      if (v === 'classic') window.localStorage.setItem('fp_driver_home', 'classic');
+      else window.localStorage.removeItem('fp_driver_home');
+    } catch {
+      // ignore
+    }
+  };
 
   const month = getTodayDateIST().slice(0, 7);
 
@@ -159,6 +178,50 @@ export default function DriverProfilePage() {
         </div>
       </Card>
 
+      {/* MORE: rarely used actions and settings */}
+      <Card className="p-5">
+        <h2 className="text-sm font-bold text-slate-900 mb-3">{lang === 'en' ? 'More' : 'കൂടുതൽ'}</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => router.push('/driver/navy-calendar')}
+            className="h-12 px-4 rounded-xl border border-slate-200 bg-white text-left text-sm font-semibold text-slate-800 flex items-center gap-2.5"
+          >
+            <CalendarDays className="w-4 h-4 text-blue-600" /> {lang === 'en' ? 'Navy calendar' : 'നേവി കലണ്ടർ'}
+          </button>
+          <button
+            type="button"
+            onClick={() => router.push('/driver/fuel-history')}
+            className="h-12 px-4 rounded-xl border border-slate-200 bg-white text-left text-sm font-semibold text-slate-800 flex items-center gap-2.5"
+          >
+            <Fuel className="w-4 h-4 text-blue-600" /> {lang === 'en' ? 'Fuel history' : 'ഇന്ധന ചരിത്രം'}
+          </button>
+          <button
+            type="button"
+            onClick={toggleLang}
+            className="h-12 px-4 rounded-xl border border-slate-200 bg-white text-left text-sm font-semibold text-slate-800 flex items-center gap-2.5"
+          >
+            <Languages className="w-4 h-4 text-blue-600" /> {lang === 'en' ? 'Language: English → മലയാളം' : 'ഭാഷ: മലയാളം → English'}
+          </button>
+          <div className="h-12 px-2 rounded-xl border border-slate-200 bg-white flex items-center gap-1.5">
+            <LayoutGrid className="w-4 h-4 text-blue-600 ml-2 shrink-0" />
+            <span className="text-sm font-semibold text-slate-800 mr-auto">{lang === 'en' ? 'Home screen' : 'ഹോം സ്ക്രീൻ'}</span>
+            {(['simple', 'classic'] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => chooseHomeLayout(v)}
+                className={`h-9 px-3 rounded-lg text-xs font-bold ${
+                  homeLayout === v ? 'bg-blue-500 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {v === 'simple' ? (lang === 'en' ? 'Simple' : 'ലളിതം') : lang === 'en' ? 'Classic' : 'പഴയത്'}
+              </button>
+            ))}
+          </div>
+        </div>
+      </Card>
+
       {/* Active Pay Plan & Quotas */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Card className="p-5 space-y-3">
@@ -248,7 +311,7 @@ export default function DriverProfilePage() {
       </div>
 
       {/* Request Histories */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div id="requests" className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Card className="p-5">
           <h3 className="text-sm font-bold text-slate-900 mb-3 flex items-center gap-2">
             <CalendarOff className="w-4 h-4 text-orange-600" /> Leave Applications

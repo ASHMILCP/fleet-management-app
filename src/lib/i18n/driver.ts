@@ -138,8 +138,8 @@ const DRIVER_TRANSLATIONS = {
     // Bottom Navigation & Earnings UI
     navHome: 'Home',
     navLog: 'Log',
-    navEarnings: 'Earnings',
-    navProfile: 'Profile',
+    navEarnings: 'Pay',
+    navProfile: 'Me',
     myEarningsTitle: 'My Earnings',
     minimalViewBtn: 'Minimal view',
     detailedViewBtn: 'Detailed view',
@@ -288,8 +288,8 @@ const DRIVER_TRANSLATIONS = {
     // Bottom Navigation & Earnings UI
     navHome: 'ഹോം',
     navLog: 'ലോഗ്',
-    navEarnings: 'വരുമാനം',
-    navProfile: 'പ്രൊഫൈൽ',
+    navEarnings: 'ശമ്പളം',
+    navProfile: 'ഞാൻ',
     myEarningsTitle: 'എന്റെ വരുമാനം',
     minimalViewBtn: 'മിനിമൽ വ്യൂ',
     detailedViewBtn: 'വിശദമായ വ്യൂ',

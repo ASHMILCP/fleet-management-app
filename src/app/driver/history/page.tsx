@@ -186,6 +186,16 @@ export default function DriverHistoryPage() {
         </div>
       </div>
 
+      {/* LINK TO OTHER RECORDS (moved off the home screen) */}
+      <button
+        type="button"
+        onClick={() => router.push('/driver?view=records')}
+        className="w-full min-h-[52px] rounded-2xl bg-white border border-slate-200 px-4 py-3 flex items-center justify-between text-left text-sm font-semibold text-slate-800"
+      >
+        <span>Fuel, expenses, car problems &amp; odometer records</span>
+        <span className="font-extrabold text-blue-700">Open →</span>
+      </button>
+
       {/* FILTER PILLS */}
       <div className="flex items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200/80 shadow-xs overflow-x-auto">
         <span className="text-xs font-bold text-slate-400 uppercase tracking-wider pl-3 pr-2 flex items-center gap-1">

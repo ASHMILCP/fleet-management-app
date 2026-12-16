@@ -114,6 +114,24 @@ export default function DriverDashboard() {
   const [vehicleServiceLogs, setVehicleServiceLogs] = useState<VehicleServiceLog[]>([]);
   const [paySummary, setPaySummary] = useState<DriverMonthlyPaySummary | null>(null);
   const [refreshIndex, setRefreshIndex] = useState(0);
+  // Home layout: 'simple' (default), 'classic' (old layout, switch in Me), 'records' (history lists, from Log)
+  const [homeView, setHomeView] = useState<'simple' | 'classic' | 'records'>('simple');
+  const [isAddSheetOpen, setIsAddSheetOpen] = useState(false);
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('view') === 'records') setHomeView('records');
+      else if (window.localStorage.getItem('fp_driver_home') === 'classic') setHomeView('classic');
+      const open = params.get('open');
+      if (open === 'leave') setIsLeaveDialogOpen(true);
+      if (open === 'regularise') setIsRegulariseDialogOpen(true);
+      if (open === 'fuel') setIsFuelDialogOpen(true);
+      if (open === 'expense') setIsExpenseDialogOpen(true);
+      if (open === 'issue') setIsIssueDialogOpen(true);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const refreshQueueStatus = useCallback(() => {
     setOnline(isDeviceOnline());
@@ -363,6 +381,59 @@ export default function DriverDashboard() {
 
   const serviceStatus = driverVehicle ? computeVehicleServiceStatus(driverVehicle) : null;
 
+  // ---------- Simple home helpers ----------
+  const L = (en: string, ml: string) => (lang === 'en' ? en : ml);
+  const rs = (n: number | null | undefined) => `₹${Math.round(Number(n || 0)).toLocaleString('en-IN')}`;
+  const firstName = (currentUser?.full_name || 'Driver').trim().split(/\s+/)[0] || 'Driver';
+  const todayIST = getTodayDateIST();
+  const yesterdayIST = new Date(Date.parse(`${todayIST}T00:00:00+05:30`) - 86400000)
+    .toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const shortDate = (d: string) =>
+    new Date(`${d}T00:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+  const todayInsight = paySummary?.today;
+  const monthLabel = new Date(`${todayIST}T00:00:00+05:30`).toLocaleDateString('en-IN', { month: 'long', timeZone: 'Asia/Kolkata' });
+
+  const todoItems: Array<{ key: string; text: string; action?: string; onClick?: () => void; tone: 'warn' | 'info' }> = [];
+  const pastDays = (paySummary?.days || []).filter((d) => d.date < todayIST);
+  const lopDays = pastDays.filter((d) => d.day_type === 'LOP');
+  if (lopDays.length > 0) {
+    todoItems.push({
+      key: 'lop',
+      text: L(
+        `${lopDays.length} day(s) without shift or leave (${lopDays.map((d) => shortDate(d.date)).join(', ')}) — ₹${(lopDays.length * (paySummary?.totals.lop_per_day || 500)).toLocaleString('en-IN')} will be cut`,
+        `${lopDays.length} ദിവസം ഷിഫ്റ്റോ ലീവോ ഇല്ല (${lopDays.map((d) => shortDate(d.date)).join(', ')}) — ശമ്പളം കുറയും`
+      ),
+      action: L('Fix', 'ശരിയാക്കുക'),
+      onClick: () => router.push('/driver/profile#requests'),
+      tone: 'warn',
+    });
+  }
+  for (const d of pastDays.filter((x) => x.day_type === 'UBER' && Number(x.uber_earnings || 0) === 0).slice(-2)) {
+    const canEdit = d.date === yesterdayIST;
+    todoItems.push({
+      key: `uber-${d.date}`,
+      text: canEdit
+        ? L(`${shortDate(d.date)}: Uber earnings missing`, `${shortDate(d.date)}: Uber വരുമാനം ചേർത്തിട്ടില്ല`)
+        : L(`${shortDate(d.date)}: Uber earnings missing — tell admin`, `${shortDate(d.date)}: Uber വരുമാനം ഇല്ല — അഡ്മിനെ അറിയിക്കുക`),
+      action: canEdit ? L('Fix', 'ശരിയാക്കുക') : undefined,
+      onClick: canEdit ? () => router.push('/driver/history') : undefined,
+      tone: 'warn',
+    });
+  }
+  if (serviceStatus && serviceStatus.status !== 'OK') {
+    todoItems.push({
+      key: 'service',
+      text:
+        serviceStatus.status === 'OVERDUE'
+          ? L('Car service is overdue — tell admin', 'സർവീസ് സമയം കഴിഞ്ഞു — അഡ്മിനെ അറിയിക്കുക')
+          : L(
+              `Car service due in ${Math.round(serviceStatus.kmRemaining).toLocaleString('en-IN')} km`,
+              `${Math.round(serviceStatus.kmRemaining).toLocaleString('en-IN')} km-ൽ സർവീസ്`
+            ),
+      tone: 'info',
+    });
+  }
+
   return (
     <div className="space-y-5 pb-8">
       {/* OFFLINE / PENDING PWA SYNC BANNER */}
@@ -397,6 +468,164 @@ export default function DriverDashboard() {
         </div>
       )}
 
+      {/* ================= SIMPLE HOME (default) ================= */}
+      {homeView === 'simple' && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[13px] text-fp-muted">
+                {shortDate(todayIST)}
+                {driverVehicle ? ` · ${driverVehicle.registration_number}` : ''}
+              </span>
+              <h1 className="text-[22px] font-bold text-fp-text">
+                {L('Hi', 'ഹായ്')} {firstName}
+              </h1>
+            </div>
+            <button
+              type="button"
+              onClick={toggleLang}
+              className="h-11 px-4 rounded-full border border-slate-300 bg-white text-[13px] font-semibold text-slate-700"
+            >
+              {lang === 'en' ? 'മലയാളം' : 'English'}
+            </button>
+          </div>
+
+          {currentUser && (
+            <DutyToggle
+              driverId={currentUser.id}
+              onDutyChanged={handleStateChange}
+              onCloseYesterdayShift={(sess) => {
+                setRegularisePrefillSession(sess);
+                setIsRegulariseDialogOpen(true);
+              }}
+            />
+          )}
+
+          <button
+            type="button"
+            onClick={() => router.push('/driver/earnings')}
+            className="w-full bg-fp-card border border-fp-border rounded-fpCard p-4 grid grid-cols-3 gap-2 text-center"
+          >
+            <span className="flex flex-col gap-1">
+              <span className="text-xs text-fp-muted">{L('Today', 'ഇന്ന്')}</span>
+              <span className="text-lg font-bold text-fp-text">
+                {rs(todayInsight ? todayInsight.uber_earnings : todaySummary.uberEarnings)}
+              </span>
+            </span>
+            <span className="flex flex-col gap-1">
+              <span className="text-xs text-fp-muted">{L('Incentive', 'ഇൻസെന്റീവ്')}</span>
+              <span className="text-lg font-bold text-fp-incentiveText">+{rs(todayInsight?.incentive)}</span>
+            </span>
+            <span className="flex flex-col gap-1">
+              <span className="text-xs text-fp-muted">{monthLabel}</span>
+              <span className="text-lg font-bold text-fp-text">{rs(paySummary?.totals.earned_so_far)}</span>
+            </span>
+          </button>
+
+          {todayInsight && todayInsight.day_type === 'UBER' && todayInsight.next_pct && todayInsight.amount_to_next > 0 && (
+            <div className="rounded-2xl bg-fp-tipBg text-fp-tipText px-4 py-3 text-sm font-semibold">
+              {L(
+                `₹${Math.ceil(todayInsight.amount_to_next).toLocaleString('en-IN')} more to reach ${todayInsight.next_pct}%`,
+                `${todayInsight.next_pct}% എത്താൻ ₹${Math.ceil(todayInsight.amount_to_next).toLocaleString('en-IN')} കൂടി`
+              )}
+            </div>
+          )}
+
+          {todoItems.map((item) =>
+            item.onClick ? (
+              <button
+                key={item.key}
+                type="button"
+                onClick={item.onClick}
+                className={`w-full min-h-[52px] rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-left text-sm font-semibold ${
+                  item.tone === 'warn' ? 'bg-fp-tipBg text-fp-tipText' : 'bg-white border border-fp-border text-fp-text'
+                }`}
+              >
+                <span>{item.text}</span>
+                {item.action && <span className="font-extrabold shrink-0">{item.action} →</span>}
+              </button>
+            ) : (
+              <div
+                key={item.key}
+                className={`w-full min-h-[52px] rounded-2xl px-4 py-3 flex items-center text-sm font-semibold ${
+                  item.tone === 'warn' ? 'bg-fp-tipBg text-fp-tipText' : 'bg-white border border-fp-border text-fp-text'
+                }`}
+              >
+                {item.text}
+              </div>
+            )
+          )}
+
+          {/* + ADD button and sheet */}
+          <button
+            type="button"
+            onClick={() => setIsAddSheetOpen(true)}
+            aria-label={L('Add fuel, expense or car problem', 'ഇന്ധനം, ചെലവ്, വണ്ടി പ്രശ്നം ചേർക്കുക')}
+            className="fixed right-5 bottom-28 z-30 h-[60px] px-6 rounded-full bg-fp-basic text-white text-base font-extrabold flex items-center gap-2 shadow-lg active:scale-95"
+          >
+            <span className="text-2xl leading-none">+</span> {L('Add', 'ചേർക്കുക')}
+          </button>
+
+          {isAddSheetOpen && (
+            <div className="fixed inset-0 z-50 flex flex-col justify-end">
+              <button
+                type="button"
+                aria-label={L('Close', 'അടയ്ക്കുക')}
+                className="absolute inset-0 bg-slate-900/45"
+                onClick={() => setIsAddSheetOpen(false)}
+              />
+              <div className="relative bg-white rounded-t-3xl px-4 pt-5 pb-8 flex flex-col gap-2.5 max-w-xl w-full mx-auto">
+                <div className="w-10 h-1 rounded bg-slate-300 self-center" />
+                <h2 className="text-lg font-extrabold text-fp-text mt-1 mb-1.5">
+                  {L('What do you want to add?', 'എന്താണ് ചേർക്കേണ്ടത്?')}
+                </h2>
+                {[
+                  { label: L('Fuel', 'ഇന്ധനം'), open: () => setIsFuelDialogOpen(true) },
+                  { label: L('Expense (toll, parking, wash)', 'ചെലവ് (ടോൾ, പാർക്കിംഗ്, വാഷ്)'), open: () => setIsExpenseDialogOpen(true) },
+                  { label: L('Problem with the car', 'വണ്ടിക്ക് പ്രശ്നം'), open: () => setIsIssueDialogOpen(true) },
+                ].map((o) => (
+                  <button
+                    key={o.label}
+                    type="button"
+                    onClick={() => {
+                      setIsAddSheetOpen(false);
+                      o.open();
+                    }}
+                    className="h-[60px] rounded-2xl border border-fp-border bg-white text-left px-5 text-base font-bold text-fp-text active:bg-slate-50"
+                  >
+                    {o.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setIsAddSheetOpen(false)}
+                  className="h-12 text-[15px] font-semibold text-fp-muted"
+                >
+                  {L('Cancel', 'റദ്ദാക്കുക')}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================= RECORDS (opened from Log) ================= */}
+      {homeView === 'records' && (
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-[22px] font-bold text-fp-text">{L('My records', 'എന്റെ രേഖകൾ')}</h1>
+          <button
+            type="button"
+            onClick={() => router.push('/driver/history')}
+            className="h-11 px-4 rounded-full border border-slate-300 bg-white text-[13px] font-semibold text-slate-700"
+          >
+            {L('Back to Log', 'ലോഗിലേക്ക്')}
+          </button>
+        </div>
+      )}
+
+      {/* ================= CLASSIC HOME (switch in Me) ================= */}
+      {homeView === 'classic' && (
+        <>
       {/* COMPACT MONTH EARNINGS BAR CARD */}
       {paySummary && (
         <MonthEarningsBarCard
@@ -614,8 +843,14 @@ export default function DriverDashboard() {
       {/* 3. TODAY'S SUMMARY CARD */}
       <TodaySummaryCard summary={todaySummary} />
 
-      {/* 4. ACTION TILES & ACTIVITY CARDS */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        </>
+      )}
+
+      {/* 4. ACTION TILES & ACTIVITY CARDS (classic + records) */}
+      {homeView !== 'simple' && (
+      <div className={`grid grid-cols-1 ${homeView === 'classic' ? 'lg:grid-cols-3' : ''} gap-6`}>
+        {homeView === 'classic' && (
+        <>
         {/* LEFT COLUMN: QUICK TILES */}
         <div className="space-y-4 lg:col-span-1">
           <div className="bg-gradient-to-br from-purple-700 via-indigo-700 to-blue-800 rounded-3xl p-6 text-white shadow-lg flex flex-col justify-between">
@@ -692,8 +927,11 @@ export default function DriverDashboard() {
           </div>
         </div>
 
+        </>
+        )}
+
         {/* RIGHT COLUMN: LOG CARDS (ALL WITH 24H DRIVER EDIT LOCK) */}
-        <div className="space-y-6 lg:col-span-2">
+        <div className={`space-y-6 ${homeView === 'classic' ? 'lg:col-span-2' : ''}`}>
           {/* Expenses & Reimbursements */}
           <Card
             title={
@@ -1290,6 +1528,7 @@ export default function DriverDashboard() {
           </Card>
         </div>
       </div>
+      )}
 
       {/* DIALOGS */}
       {currentUser && (

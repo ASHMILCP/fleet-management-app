@@ -27,7 +27,7 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
   onClose,
   onFuelAdded,
 }) => {
-  const { t } = useDriverLang();
+  const { t, lang } = useDriverLang();
   const [fuelType, setFuelType] = useState<FuelType>('CNG');
   const [amount, setAmount] = useState<string>('');
   const [litersOrKg, setLitersOrKg] = useState<string>('');
@@ -345,6 +345,11 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
           </div>
         )}
 
+        <details className="rounded-2xl border border-slate-200 px-3.5 py-2.5">
+          <summary className="text-sm font-semibold text-slate-600 cursor-pointer min-h-[32px] flex items-center">
+            {lang === 'en' ? 'More details (optional): station, bill no., time, note' : 'കൂടുതൽ വിവരങ്ങൾ (ഐച്ഛികം)'}
+          </summary>
+          <div className="space-y-4 pt-3">
         {/* FUEL STATION NAME & BILL NUMBER */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
@@ -415,6 +420,9 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
             className="w-full min-h-[44px] px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
           />
         </div>
+
+          </div>
+        </details>
 
         {errorMsg && (
           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
