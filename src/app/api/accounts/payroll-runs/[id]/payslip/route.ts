@@ -1,3 +1,4 @@
+import { normProfile } from '@/lib/server/rowNormalize';
 import { NextRequest, NextResponse } from 'next/server';
 import { jsPDF } from 'jspdf';
 import { createClient } from '@/lib/supabase/server';
@@ -55,7 +56,7 @@ export async function GET(
       return NextResponse.json({ error: 'Payslip not approved yet' }, { status: 403 });
     }
 
-    const [{ data: lines }, { data: drv }] = await Promise.all([
+    const [{ data: lines }, { data: drvRaw }] = await Promise.all([
       admin
         .from('payroll_lines')
         .select('*')
@@ -64,10 +65,12 @@ export async function GET(
         .order('created_at', { ascending: true }),
       admin
         .from('profiles')
-        .select('full_name, username, phone, license_number')
+        .select('*')
         .eq('id', run.driver_id)
         .maybeSingle(),
     ]);
+
+    const drv: any = drvRaw ? normProfile(drvRaw as any) : null;
 
     const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
     const pageW = doc.internal.pageSize.getWidth();

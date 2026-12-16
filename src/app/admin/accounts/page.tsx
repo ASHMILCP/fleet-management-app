@@ -4,12 +4,25 @@ import React, { useState } from 'react';
 import { AccountsLedgerTab } from '@/components/admin/AccountsLedgerTab';
 import { AccountsCashbookTab } from '@/components/admin/AccountsCashbookTab';
 import { DriverSalaryTab } from '@/components/admin/DriverSalaryTab';
-import { ArrowDownLeft, ArrowUpRight, BookOpen, Users, Wallet } from 'lucide-react';
+import { AccountsDashboardTab } from '@/components/admin/AccountsDashboardTab';
+import { AccountsReportsTab } from '@/components/admin/AccountsReportsTab';
+import { AccountsAutomationTab } from '@/components/admin/AccountsAutomationTab';
+import { ArrowDownLeft, ArrowUpRight, BookOpen, CalendarClock, FileBarChart, LayoutDashboard, Users, Wallet } from 'lucide-react';
 
-type AccountsTabKey = 'income' | 'expense' | 'cashbook' | 'salary';
+type AccountsTabKey = 'dashboard' | 'income' | 'expense' | 'cashbook' | 'salary' | 'reports' | 'automation';
+
+const TABS: Array<{ key: AccountsTabKey; label: string; Icon: React.ComponentType<{ className?: string }> }> = [
+  { key: 'dashboard', label: 'Dashboard', Icon: LayoutDashboard },
+  { key: 'income', label: 'Income', Icon: ArrowDownLeft },
+  { key: 'expense', label: 'Expenses', Icon: ArrowUpRight },
+  { key: 'cashbook', label: 'Cashbook', Icon: BookOpen },
+  { key: 'salary', label: 'Driver Salary', Icon: Users },
+  { key: 'reports', label: 'Reports', Icon: FileBarChart },
+  { key: 'automation', label: 'Bills & Automation', Icon: CalendarClock },
+];
 
 export default function AdminAccountsPage() {
-  const [activeTab, setActiveTab] = useState<AccountsTabKey>('income');
+  const [activeTab, setActiveTab] = useState<AccountsTabKey>('dashboard');
 
   return (
     <div className="space-y-6">
@@ -21,73 +34,38 @@ export default function AdminAccountsPage() {
             <span>FleetPro Accounts</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
-            Accounts Ledger, Cashbook &amp; Payroll
+            Accounts
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Double-entry ledger, account running balances, transfers, reconciliations &amp; driver payroll (Asia/Kolkata)
+            Income, expenses, cash, driver pay, reports and bills · Asia/Kolkata
           </p>
         </div>
 
-        {/* TABS: Income | Expenses | Cashbook | Driver Salary */}
+        {/* TABS */}
         <div className="flex flex-wrap items-center gap-1.5 bg-white p-1.5 rounded-2xl border border-slate-200 w-fit">
-          <button
-            type="button"
-            onClick={() => setActiveTab('income')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
-              activeTab === 'income'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <ArrowDownLeft className="w-4 h-4" />
-            <span>Income</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('expense')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
-              activeTab === 'expense'
-                ? 'bg-rose-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <ArrowUpRight className="w-4 h-4" />
-            <span>Expenses</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('cashbook')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
-              activeTab === 'cashbook'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <BookOpen className="w-4 h-4" />
-            <span>Cashbook</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('salary')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
-              activeTab === 'salary'
-                ? 'bg-slate-900 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            <span>Driver Salary</span>
-          </button>
+          {TABS.map(({ key, label, Icon }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setActiveTab(key)}
+              className={`h-11 px-4 rounded-xl text-sm font-semibold flex items-center gap-1.5 transition-all ${
+                activeTab === key ? 'bg-blue-500 text-white' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{label}</span>
+            </button>
+          ))}
         </div>
       </div>
 
+      {activeTab === 'dashboard' && <AccountsDashboardTab />}
       {activeTab === 'income' && <AccountsLedgerTab kind="income" />}
       {activeTab === 'expense' && <AccountsLedgerTab kind="expense" />}
       {activeTab === 'cashbook' && <AccountsCashbookTab />}
       {activeTab === 'salary' && <DriverSalaryTab />}
+      {activeTab === 'reports' && <AccountsReportsTab />}
+      {activeTab === 'automation' && <AccountsAutomationTab />}
     </div>
   );
 }

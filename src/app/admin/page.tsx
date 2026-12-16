@@ -19,6 +19,7 @@ import { formatTimeIST, formatTripTime, formatCurrencyINR, getTodayDateIST, calc
 import { calculateNavyContractRevenue } from '@/lib/store';
 import { deleteTripAction } from '@/actions/trips';
 import { StatCard } from '@/components/admin/StatCard';
+import { AdminOverviewHero } from '@/components/admin/AdminOverviewHero';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -338,381 +339,34 @@ export default function AdminDashboard() {
 
   return (
     <div className="space-y-6">
-      {/* 1. WELCOME & TIMEZONE HEADER */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-4 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-              Fleet Operations Control Center
-            </h1>
-            <Badge variant="purple" size="md">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              ADMIN
-            </Badge>
-          </div>
-          <p className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <span className="flex items-center gap-1">
-              <Calendar className="w-3.5 h-3.5 text-slate-400" />
-              <span>Operational Date: <strong>{getTodayDateIST()}</strong></span>
-            </span>
-            <span className="text-slate-300 hidden sm:inline">&bull;</span>
-            <span>Standard Timezone: <strong>Asia/Kolkata (IST)</strong></span>
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Link href="/admin/navy-calendar">
-            <Button
-              variant="outline"
-              size="sm"
-              className="border-blue-200 bg-blue-50/70 text-blue-800 hover:bg-blue-100"
-              leftIcon={<CalendarDays className="w-4 h-4 text-blue-600" />}
-            >
-              Navy Calendar
-            </Button>
-          </Link>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setServiceVehicleId(undefined);
-              setIsServiceDialogOpen(true);
-            }}
-            className="border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100"
-            leftIcon={<Wrench className="w-4 h-4 text-emerald-600" />}
-          >
-            + Log Service
-          </Button>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setIsAdminModalOpen(true)}
-            leftIcon={<KeyRound className="w-4 h-4 text-purple-600" />}
-          >
-            Admin Account
-          </Button>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={loadDashboardData}
-            disabled={isRefreshing}
-            leftIcon={<RefreshCw className={`w-4 h-4 text-slate-600 ${isRefreshing ? 'animate-spin' : ''}`} />}
-          >
-            {isRefreshing ? 'Syncing...' : 'Refresh Data'}
-          </Button>
-        </div>
-      </div>
-
-      {/* 2. SUMMARY METRIC CARDS (ALL 7 REQUIRED BY SPEC) */}
-      {!hasLoadedOnce ? (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={`sk-r1-${i}`} className="bg-white rounded-2xl border border-slate-200/80 p-5 animate-pulse space-y-3">
-                <div className="h-3 w-24 bg-slate-200 rounded"></div>
-                <div className="h-7 w-20 bg-slate-200 rounded"></div>
-                <div className="h-3 w-32 bg-slate-100 rounded"></div>
-              </div>
-            ))}
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={`sk-r2-${i}`} className="bg-white rounded-2xl border border-slate-200/80 p-5 animate-pulse space-y-3">
-                <div className="h-3 w-28 bg-slate-200 rounded"></div>
-                <div className="h-7 w-24 bg-slate-200 rounded"></div>
-                <div className="h-3 w-36 bg-slate-100 rounded"></div>
-              </div>
-            ))}
-          </div>
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 animate-pulse space-y-3">
-            <div className="h-3 w-36 bg-slate-200 rounded"></div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <div key={`sk-m-${i}`} className="h-14 bg-slate-100 rounded-xl"></div>
-              ))}
-            </div>
-          </div>
-        </div>
-      ) : (
-        <>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        {/* Total Drivers */}
-        <StatCard
-          title="Total Drivers"
-          value={metrics.totalDrivers}
-          subtitle="Registered in fleet directory"
-          icon={<Users className="w-5 h-5" />}
-          variant="slate"
-        />
-
-        {/* Active Drivers */}
-        <StatCard
-          title="Active Drivers"
-          value={metrics.activeDrivers}
-          subtitle="Eligible for assignments"
-          icon={<Users className="w-5 h-5" />}
-          trend={`${Math.round((metrics.activeDrivers / Math.max(1, metrics.totalDrivers)) * 100)}% available`}
-          variant="blue"
-        />
-
-        {/* On-Duty Drivers */}
-        <StatCard
-          title="On-Duty Drivers"
-          value={metrics.onDutyDrivers}
-          subtitle={`${metrics.onDutyNavyDrivers || 0} Navy • ${metrics.onDutyUberDrivers || 0} Uber`}
-          icon={<Clock className="w-5 h-5" />}
-          trend={metrics.onDutyDrivers > 0 ? 'Live on road' : 'Off-duty'}
-          variant="emerald"
-        />
-
-        {/* Today's Shifts */}
-        <StatCard
-          title="Today's Shifts"
-          value={metrics.todayShifts ?? 0}
-          subtitle={`${metrics.todayNavyShifts ?? 0} Navy / ${metrics.todayUberShifts ?? 0} Uber`}
-          icon={<Navigation className="w-5 h-5" />}
-          variant="purple"
-        />
-      </div>
-
-      {/* PENDING DRIVER EXPENSES & REPORTED SERVICE ISSUES ALERTS */}
-      {(pendingExpensesCount > 0 || openIssuesCount > 0) && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {pendingExpensesCount > 0 && (
-            <div className="p-4 rounded-2xl border border-purple-200 bg-purple-50 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center shrink-0">
-                  <Receipt className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-bold text-purple-950">
-                    {pendingExpensesCount} Pending Expense Approval(s)
-                  </div>
-                  <div className="text-xs text-purple-800 font-mono">
-                    Total Pending: {formatCurrencyINR(pendingExpensesTotal)} &bull; Review &amp; add to monthly payout
-                  </div>
-                </div>
-              </div>
-              <Link href="/admin/reports?tab=expenses">
-                <Button variant="primary" size="sm" className="bg-purple-700 hover:bg-purple-800">
-                  Review Expenses
-                </Button>
-              </Link>
-            </div>
-          )}
-
-          {openIssuesCount > 0 && (
-            <div className="p-4 rounded-2xl border border-rose-200 bg-rose-50 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
-                  <Wrench className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="text-sm font-bold text-rose-950">
-                    {openIssuesCount} Driver Reported Issue(s) / Service
-                  </div>
-                  <div className="text-xs text-rose-800">
-                    Add repair cost &amp; log to vehicle service history
-                  </div>
-                </div>
-              </div>
-              <Link href="/admin/reports?tab=service">
-                <Button variant="primary" size="sm" className="bg-rose-600 hover:bg-rose-700">
-                  Open Service Tab
-                </Button>
-              </Link>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* VEHICLE 20K SERVICE ALERTS & NEXT SCHEDULE */}
-      {vehicles.length > 0 && (() => {
-        const serviceItems = vehicles
+      {/* OVERVIEW HEADER, MONTH HERO & ATTENTION CARDS (matches driver app theme) */}
+      <AdminOverviewHero
+        isRefreshing={isRefreshing}
+        onRefresh={loadDashboardData}
+        onOpenAdmin={() => setIsAdminModalOpen(true)}
+        onLogService={() => {
+          setServiceVehicleId(undefined);
+          setIsServiceDialogOpen(true);
+        }}
+        onMarkService={(vehicleId) => {
+          setServiceVehicleId(vehicleId);
+          setIsServiceDialogOpen(true);
+        }}
+        liveCount={activeSessions.length}
+        pendingExpensesCount={pendingExpensesCount}
+        pendingExpensesTotal={pendingExpensesTotal}
+        openIssuesCount={openIssuesCount}
+        serviceAlerts={vehicles
           .filter((v) => v.is_active)
-          .map((v) => ({ vehicle: v, svc: computeVehicleServiceStatus(v) }));
-        const alerts = serviceItems.filter((x) => x.svc.status !== 'OK');
-        const primary = alerts[0] || serviceItems[0];
-        if (!primary) return null;
-
-        return (
-          <div
-            className={`p-4 rounded-2xl border shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-              alerts.some((a) => a.svc.status === 'OVERDUE')
-                ? 'bg-rose-50 border-rose-300 text-rose-950'
-                : alerts.length > 0
-                ? 'bg-amber-50 border-amber-300 text-amber-950'
-                : 'bg-white border-slate-200/80 text-slate-900'
-            }`}
-          >
-            <div className="flex items-start sm:items-center gap-3">
-              <div
-                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                  alerts.some((a) => a.svc.status === 'OVERDUE')
-                    ? 'bg-rose-100 text-rose-600'
-                    : alerts.length > 0
-                    ? 'bg-amber-100 text-amber-600'
-                    : 'bg-emerald-50 text-emerald-600'
-                }`}
-              >
-                {alerts.length > 0 ? <AlertTriangle className="w-5 h-5" /> : <Wrench className="w-5 h-5" />}
-              </div>
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-bold">
-                    {alerts.length > 0
-                      ? `${alerts.length} Vehicle(s) Due for 20K Periodic Service`
-                      : `20K Service Schedule On Track`}
-                  </span>
-                  <Badge
-                    variant={
-                      primary.svc.status === 'OVERDUE'
-                        ? 'danger'
-                        : primary.svc.status === 'DUE_SOON'
-                        ? 'warning'
-                        : 'success'
-                    }
-                    size="sm"
-                  >
-                    {primary.vehicle.registration_number}:{' '}
-                    {primary.svc.status === 'OVERDUE'
-                      ? `Overdue ${Math.abs(primary.svc.kmRemaining).toLocaleString()} km`
-                      : primary.svc.status === 'DUE_SOON'
-                      ? `Due in ${primary.svc.kmRemaining.toLocaleString()} km`
-                      : `${primary.svc.kmRemaining.toLocaleString()} km left`}
-                  </Badge>
-                </div>
-                <p className="text-xs text-slate-600 mt-0.5 font-mono">
-                  {primary.vehicle.registration_number} &bull; Current: <strong>{primary.svc.currentOdometer.toLocaleString()} km</strong> &bull; Next Service Due: <strong>{primary.svc.nextDueOdometer.toLocaleString()} km</strong>
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <Button
-                variant={alerts.length > 0 ? 'primary' : 'outline'}
-                size="sm"
-                onClick={() => {
-                  setServiceVehicleId(primary.vehicle.id);
-                  setIsServiceDialogOpen(true);
-                }}
-                leftIcon={<Wrench className="w-4 h-4" />}
-              >
-                Mark Service Done
-              </Button>
-              <Link href="/admin/vehicles">
-                <Button variant="outline" size="sm">
-                  All Vehicles
-                </Button>
-              </Link>
-            </div>
-          </div>
-        );
-      })()}
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        {/* Today's KM */}
-        <StatCard
-          title="Today's KM Logged"
-          value={`${metrics.todayKm.toFixed(1)} KM`}
-          subtitle={
-            metrics.todayOdometerCount && metrics.todayOdometerCount > 0
-              ? `From ${metrics.todayOdometerCount} closing odometer reading(s)`
-              : 'Total fleet distance traveled'
-          }
-          icon={<Gauge className="w-5 h-5" />}
-          variant="blue"
-        />
-
-        {/* Today's Fuel Expense */}
-        <StatCard
-          title="Today's Fuel Expense"
-          value={formatCurrencyINR(metrics.todayFuelExpense)}
-          subtitle={`CNG: ${formatCurrencyINR(metrics.todayCngExpense || 0)} | Petrol: ${formatCurrencyINR(metrics.todayPetrolExpense || 0)}`}
-          icon={<Fuel className="w-5 h-5" />}
-          variant="amber"
-        />
-
-        {/* Today's Fuel Cost / KM */}
-        <StatCard
-          title="Fuel Cost / KM"
-          value={`₹${metrics.todayFuelCostPerKm.toFixed(2)} /KM`}
-          subtitle={
-            metrics.todayKm > 0
-              ? `₹${metrics.todayFuelExpense} ÷ ${metrics.todayKm.toFixed(1)} km`
-              : 'Fleet efficiency ratio'
-          }
-          icon={<TrendingUp className="w-5 h-5" />}
-          variant="rose"
-        />
-
-        {/* Today's Fleet Revenue */}
-        <StatCard
-          title="Today's Fleet Revenue"
-          value={formatCurrencyINR(metrics.todayTotalEarnings || 0)}
-          subtitle={`Navy: ${formatCurrencyINR(metrics.todayNavyRevenue || 0)} | Uber: ${formatCurrencyINR(metrics.todayUberEarnings || 0)}`}
-          icon={<Car className="w-5 h-5 text-emerald-500" />}
-          variant="emerald"
-        />
-      </div>
-
-      {/* THIS MONTH SUMMARY ROW */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-3.5 sm:p-4">
-        <div className="flex items-center justify-between mb-2.5">
-          <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-            <CalendarDays className="w-3.5 h-3.5 text-blue-600" />
-            <span>This Month Summary</span>
-          </span>
-          <Link href="/admin/reports" className="text-[11px] font-semibold text-blue-600 hover:underline">
-            View Detailed Ledger &rarr;
-          </Link>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/60">
-            <div className="text-[10px] font-bold uppercase text-slate-500">Month KM</div>
-            <div className="text-base sm:text-lg font-black font-mono text-slate-900 mt-0.5">
-              {monthSummary.km.toFixed(1)} km
-            </div>
-          </div>
-          <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
-            <div className="text-[10px] font-bold uppercase text-emerald-700">Month Revenue</div>
-            <div className="text-base sm:text-lg font-black font-mono text-emerald-900 mt-0.5">
-              {formatCurrencyINR(monthSummary.revenue)}
-            </div>
-          </div>
-          <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/70">
-            <div className="text-[10px] font-bold uppercase text-amber-700">Month Fuel</div>
-            <div className="text-base sm:text-lg font-black font-mono text-amber-900 mt-0.5">
-              {formatCurrencyINR(monthSummary.fuel)}
-            </div>
-          </div>
-          <div
-            className={`p-2.5 rounded-xl border ${
-              monthSummary.net >= 0 ? 'bg-indigo-50/70 border-indigo-200/70' : 'bg-rose-50/70 border-rose-200/70'
-            }`}
-          >
-            <div
-              className={`text-[10px] font-bold uppercase ${
-                monthSummary.net >= 0 ? 'text-indigo-700' : 'text-rose-700'
-              }`}
-            >
-              Month Net
-            </div>
-            <div
-              className={`text-base sm:text-lg font-black font-mono mt-0.5 ${
-                monthSummary.net >= 0 ? 'text-indigo-900' : 'text-rose-800'
-              }`}
-            >
-              {formatCurrencyINR(monthSummary.net)}
-            </div>
-          </div>
-        </div>
-      </div>
-        </>
-      )}
+          .map((v) => ({ v, s: computeVehicleServiceStatus(v) }))
+          .filter((x) => x.s.status !== 'OK')
+          .map((x) => ({
+            vehicleId: x.v.id,
+            reg: x.v.registration_number,
+            overdue: x.s.status === 'OVERDUE',
+            kmRemaining: x.s.kmRemaining,
+          }))}
+      />
 
       {/* 3. LIVE ON-DUTY SHIFTS & FLEET HEALTH */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

@@ -48,7 +48,7 @@ WHERE NOT EXISTS (SELECT 1 FROM public.money_accounts WHERE type = 'navy_receiva
 
 -- Seed one "Driver cash – <name>" account per driver (rename legacy "Driver Wallet — ..." if present)
 UPDATE public.money_accounts ma
-SET name = 'Driver cash – ' || COALESCE(NULLIF(BTRIM(p.full_name), ''), p.username, 'Driver'),
+SET name = 'Driver cash – ' || COALESCE(NULLIF(BTRIM(to_jsonb(p)->>'name'), ''), NULLIF(BTRIM(to_jsonb(p)->>'full_name'), ''), p.username, 'Driver'),
     updated_at = NOW()
 FROM public.profiles p
 WHERE ma.driver_id = p.id
@@ -57,13 +57,13 @@ WHERE ma.driver_id = p.id
 
 INSERT INTO public.money_accounts (name, type, driver_id, opening_balance, is_active)
 SELECT
-  'Driver cash – ' || COALESCE(NULLIF(BTRIM(p.full_name), ''), p.username, 'Driver'),
+  'Driver cash – ' || COALESCE(NULLIF(BTRIM(to_jsonb(p)->>'name'), ''), NULLIF(BTRIM(to_jsonb(p)->>'full_name'), ''), p.username, 'Driver'),
   'driver_cash',
   p.id,
   0,
   true
 FROM public.profiles p
-WHERE p.role = 'DRIVER'
+WHERE p.role::text = 'DRIVER'
   AND NOT EXISTS (
     SELECT 1 FROM public.money_accounts ma
     WHERE ma.driver_id = p.id AND ma.type = 'driver_cash'
@@ -77,10 +77,10 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-  IF NEW.role = 'DRIVER' THEN
+  IF NEW.role::text = 'DRIVER' THEN
     INSERT INTO public.money_accounts (name, type, driver_id, opening_balance, is_active)
     SELECT
-      'Driver cash – ' || COALESCE(NULLIF(BTRIM(NEW.full_name), ''), NEW.username, 'Driver'),
+      'Driver cash – ' || COALESCE(NULLIF(BTRIM(to_jsonb(NEW)->>'name'), ''), NULLIF(BTRIM(to_jsonb(NEW)->>'full_name'), ''), NEW.username, 'Driver'),
       'driver_cash',
       NEW.id,
       0,
@@ -95,14 +95,14 @@ $$;
 
 DROP TRIGGER IF EXISTS trg_profile_driver_cash_account ON public.profiles;
 CREATE TRIGGER trg_profile_driver_cash_account
-  AFTER INSERT OR UPDATE OF role, full_name ON public.profiles
+  AFTER INSERT OR UPDATE ON public.profiles
   FOR EACH ROW EXECUTE FUNCTION public.fn_ensure_driver_cash_account();
 
 -- ------------------------------------------------------------------------------
 -- 2. TABLE: public.money_account_reconciliations (Admin-Only RLS)
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.money_account_reconciliations (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   account_id UUID NOT NULL REFERENCES public.money_accounts(id) ON DELETE CASCADE,
   reconcile_date DATE NOT NULL DEFAULT (timezone('Asia/Kolkata', now()))::date,
   system_balance NUMERIC(12, 2) NOT NULL DEFAULT 0,

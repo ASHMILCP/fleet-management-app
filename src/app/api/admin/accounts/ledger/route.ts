@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isMonthLocked, lockedMessage } from '@/lib/server/monthLock';
 import { createAdminClient, requireAdminSession } from '@/lib/supabase/admin';
 import { getTodayDateIST } from '@/lib/timezone';
 
@@ -87,7 +88,7 @@ export async function GET(req: NextRequest) {
     const accMap = new Map(accounts.map((a: any) => [a.id, a]));
 
     const [profRes, vehRes] = await Promise.all([
-      admin.from('profiles').select('id, full_name, username'),
+      admin.from('profiles').select('id, full_name:name, username'),
       admin.from('vehicles').select('id, registration_number, model'),
     ]);
     const profMap = new Map((profRes.data || []).map((p: any) => [p.id, p]));
@@ -175,6 +176,14 @@ export async function POST(req: NextRequest) {
       typeof body.bill_ref === 'string' && body.bill_ref.trim() ? body.bill_ref.trim() : null;
     const rawNotes = typeof body.notes === 'string' ? body.notes.trim() : '';
     const entrySource = body.entry_source === 'ai_scan' ? 'ai_scan' : 'manual';
+    const status =
+      kind === 'expense' && body.status === 'pending' ? 'pending' : 'posted';
+    {
+      const lockAdmin = createAdminClient();
+      if (await isMonthLocked(lockAdmin, txnDate)) {
+        return NextResponse.json({ error: lockedMessage(txnDate) }, { status: 423 });
+      }
+    }
     const notes =
       entrySource === 'ai_scan'
         ? rawNotes
@@ -207,7 +216,7 @@ export async function POST(req: NextRequest) {
         payment_method: paymentMethod,
         reference_no: referenceNo,
         bill_ref: billRef,
-        status: 'posted',
+        status,
         source_table: null,
         source_id: null,
         notes,
@@ -253,6 +262,49 @@ export async function PATCH(req: NextRequest) {
 
     if (fetchErr || !existing) {
       return NextResponse.json({ error: 'Transaction not found' }, { status: 404 });
+    }
+
+    if (action !== 'mark_paid' && (await isMonthLocked(admin, existing.txn_date))) {
+      return NextResponse.json({ error: lockedMessage(existing.txn_date) }, { status: 423 });
+    }
+    if (
+      typeof body.txn_date === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(body.txn_date.trim()) &&
+      (await isMonthLocked(admin, body.txn_date.trim()))
+    ) {
+      return NextResponse.json({ error: lockedMessage(body.txn_date.trim()) }, { status: 423 });
+    }
+
+    if (action === 'mark_paid') {
+      if (existing.status !== 'pending') {
+        return NextResponse.json(
+          { error: 'Only pending bills can be marked as paid.' },
+          { status: 400 }
+        );
+      }
+      const { data: updated, error: updErr } = await admin
+        .from('account_transactions')
+        .update({
+          status: 'posted',
+          from_account_id:
+            body.from_account_id !== undefined
+              ? body.from_account_id || null
+              : existing.from_account_id,
+          payment_method:
+            body.payment_method !== undefined
+              ? body.payment_method || null
+              : existing.payment_method,
+          txn_date:
+            typeof body.txn_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.txn_date.trim())
+              ? body.txn_date.trim()
+              : getTodayDateIST(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', id)
+        .select()
+        .single();
+      if (updErr) return NextResponse.json({ error: updErr.message }, { status: 400 });
+      return NextResponse.json({ transaction: updated });
     }
 
     if (action === 'void') {
@@ -326,6 +378,10 @@ export async function PATCH(req: NextRequest) {
         reference_no:
           body.reference_no !== undefined ? body.reference_no || null : existing.reference_no,
         bill_ref: body.bill_ref !== undefined ? body.bill_ref || null : existing.bill_ref,
+        status:
+          existing.kind === 'expense' && (body.status === 'pending' || body.status === 'posted')
+            ? body.status
+            : existing.status,
         notes: body.notes !== undefined ? body.notes || null : existing.notes,
         updated_at: new Date().toISOString(),
       })

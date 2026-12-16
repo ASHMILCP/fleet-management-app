@@ -17,7 +17,7 @@ async function getAuthenticatedProfile() {
   }
   const { data: profile, error: profErr } = await supabase
     .from('profiles')
-    .select('id, role, status, full_name, username')
+    .select('id, role, status, full_name:name, username')
     .eq('id', user.id)
     .maybeSingle();
   if (profErr || !profile || (profile.status && profile.status !== 'ACTIVE')) {
@@ -83,7 +83,7 @@ export async function GET(req: NextRequest) {
     if (driverIds.length > 0) {
       const { data: profs } = await adminClient
         .from('profiles')
-        .select('id, full_name, username')
+        .select('id, full_name:name, username')
         .in('id', driverIds);
       for (const p of profs || []) {
         driverMap.set(p.id, p);

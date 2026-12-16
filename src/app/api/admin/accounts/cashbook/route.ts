@@ -52,7 +52,7 @@ export async function GET(req: NextRequest) {
         .order('txn_date', { ascending: true })
         .order('created_at', { ascending: true }),
       admin.from('account_categories').select('id, name, kind'),
-      admin.from('profiles').select('id, full_name, username'),
+      admin.from('profiles').select('id, full_name:name, username'),
       admin
         .from('money_account_reconciliations')
         .select('*')

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isMonthLocked, lockedMessage } from '@/lib/server/monthLock';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient, requireAdminSession } from '@/lib/supabase/admin';
 import { fetchAndComputeDriverMonthlyPay } from '@/lib/server/payEngine';
@@ -174,7 +175,7 @@ export async function GET(req: NextRequest) {
             .order('sort_order', { ascending: true })
             .order('created_at', { ascending: true })
         : Promise.resolve({ data: [] }),
-      admin.from('profiles').select('id, full_name, username'),
+      admin.from('profiles').select('id, full_name:name, username'),
     ]);
 
     const linesByRun = new Map<string, any[]>();
@@ -236,6 +237,9 @@ export async function POST(req: NextRequest) {
     }
 
     const admin = createAdminClient();
+    if (await isMonthLocked(admin, month)) {
+      return NextResponse.json({ error: lockedMessage(month) }, { status: 423 });
+    }
     const { data: existing } = await admin
       .from('payroll_runs')
       .select('id, status')
@@ -473,6 +477,10 @@ export async function PATCH(req: NextRequest) {
 
     if (runErr || !run) {
       return NextResponse.json({ error: 'Payroll run not found' }, { status: 404 });
+    }
+
+    if (action !== 'mark_paid' && (await isMonthLocked(admin, run.month))) {
+      return NextResponse.json({ error: lockedMessage(run.month) }, { status: 423 });
     }
 
     if (action === 'edit_line' || action === 'add_line' || action === 'remove_line') {

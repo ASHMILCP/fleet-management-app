@@ -39,7 +39,7 @@ export async function resolveMoneyAccountId(
 
       const { data: prof } = await admin
         .from('profiles')
-        .select('full_name, username')
+        .select('full_name:name, username')
         .eq('id', driverId)
         .maybeSingle();
       const label = `Driver cash – ${prof?.full_name?.trim() || prof?.username || driverId.slice(0, 6)}`;

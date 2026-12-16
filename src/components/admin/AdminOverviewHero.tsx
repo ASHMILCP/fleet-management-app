@@ -1,0 +1,265 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { CalendarDays, KeyRound, RefreshCw, Wrench } from 'lucide-react';
+import { getTodayDateIST } from '@/lib/timezone';
+
+const inr = (n: number | null | undefined) =>
+  `₹${Math.round(Number(n || 0)).toLocaleString('en-IN')}`;
+
+export interface ServiceAlert {
+  vehicleId: string;
+  reg: string;
+  overdue: boolean;
+  kmRemaining: number;
+}
+
+interface Props {
+  isRefreshing: boolean;
+  onRefresh: () => void;
+  onOpenAdmin: () => void;
+  onLogService: () => void;
+  onMarkService: (vehicleId: string) => void;
+  liveCount: number;
+  pendingExpensesCount: number;
+  pendingExpensesTotal: number;
+  openIssuesCount: number;
+  serviceAlerts: ServiceAlert[];
+}
+
+export const AdminOverviewHero: React.FC<Props> = (p) => {
+  const today = getTodayDateIST();
+  const month = today.slice(0, 7);
+  const [dash, setDash] = useState<any>(null);
+  const [auto, setAuto] = useState<any>(null);
+  const [requests, setRequests] = useState<{ leave_pending: number; regularisation_pending: number } | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = async () => {
+    setLoading(true);
+    const get = (url: string) => fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const [d, a, r] = await Promise.all([
+      get(`/api/admin/accounts/dashboard?month=${month}`),
+      get(`/api/admin/accounts/automation?navyMonth=${month}`),
+      get('/api/accounts/pending-counts'),
+    ]);
+    setDash(d && !d.tableMissing ? d : null);
+    setAuto(a && !a.automationMissing ? a : null);
+    setRequests(r);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const top = dash?.topCards;
+  const share = dash?.charts?.incomeShare;
+  const unit = dash?.perUnit;
+  const navyPct = share?.total ? Math.max(0, Math.min(100, share.navyPct)) : 0;
+  const uberPct = share?.total ? Math.max(0, Math.min(100 - navyPct, share.uberPct)) : 0;
+  const salaryPct = top?.payrollExpense ? (top.salaryExpense / top.payrollExpense) * 100 : 0;
+
+  const bills = (auto?.bills || []) as any[];
+  const overdueBills = bills.filter((b) => b.overdue);
+  const pendingReq = (requests?.leave_pending || 0) + (requests?.regularisation_pending || 0);
+
+  const attention: Array<{ text: string; href?: string; onClick?: () => void; tone: 'warn' | 'info' }> = [];
+  for (const s of p.serviceAlerts) {
+    attention.push({
+      text: s.overdue
+        ? `${s.reg}: service overdue by ${Math.abs(s.kmRemaining).toLocaleString('en-IN')} km`
+        : `${s.reg}: service due in ${s.kmRemaining.toLocaleString('en-IN')} km`,
+      onClick: () => p.onMarkService(s.vehicleId),
+      tone: 'warn',
+    });
+  }
+  if (overdueBills.length)
+    attention.push({ text: `${overdueBills.length} bill(s) overdue`, href: '/admin/accounts', tone: 'warn' });
+  if (bills.length - overdueBills.length > 0)
+    attention.push({
+      text: `${bills.length - overdueBills.length} bill(s) due soon`,
+      href: '/admin/accounts',
+      tone: 'info',
+    });
+  if (pendingReq)
+    attention.push({ text: `${pendingReq} leave / regularisation request(s)`, href: '/admin/requests', tone: 'info' });
+  if (p.pendingExpensesCount)
+    attention.push({
+      text: `${p.pendingExpensesCount} expense(s) waiting for approval (${inr(p.pendingExpensesTotal)})`,
+      href: '/admin/reports?tab=expenses',
+      tone: 'info',
+    });
+  if (p.openIssuesCount)
+    attention.push({ text: `${p.openIssuesCount} driver-reported issue(s)`, href: '/admin/reports?tab=service', tone: 'warn' });
+
+  const dateLabel = new Intl.DateTimeFormat('en-IN', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata',
+  }).format(new Date());
+
+  const smallBtn =
+    'h-11 px-4 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2';
+
+  return (
+    <div className="space-y-5">
+      {/* HEADER */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-col gap-0.5">
+          <span className="text-sm text-fp-muted">{dateLabel} · IST</span>
+          <h1 className="text-2xl sm:text-[26px] font-extrabold text-fp-text">Fleet overview</h1>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/admin/navy-calendar" className={smallBtn}>
+            <CalendarDays className="w-4 h-4" /> Navy Calendar
+          </Link>
+          <button type="button" className={smallBtn} onClick={p.onLogService}>
+            <Wrench className="w-4 h-4" /> Log service
+          </button>
+          <button type="button" className={smallBtn} onClick={p.onOpenAdmin}>
+            <KeyRound className="w-4 h-4" /> Admin account
+          </button>
+          <button
+            type="button"
+            className="h-11 px-4 rounded-xl bg-fp-basic text-white text-sm font-semibold flex items-center gap-2 hover:opacity-90 disabled:opacity-50"
+            onClick={() => {
+              p.onRefresh();
+              load();
+            }}
+            disabled={p.isRefreshing}
+          >
+            <RefreshCw className={`w-4 h-4 ${p.isRefreshing || loading ? 'animate-spin' : ''}`} />
+            {p.isRefreshing ? 'Syncing…' : 'Refresh'}
+          </button>
+        </div>
+      </div>
+
+      {/* NAVY HERO */}
+      <section className="bg-fp-hero text-white rounded-fpCard p-5 sm:p-6 flex flex-col gap-4">
+        {loading && !dash ? (
+          <div className="space-y-4 animate-pulse">
+            <div className="h-4 w-64 rounded bg-fp-heroTile" />
+            <div className="h-11 w-48 rounded bg-fp-heroTile" />
+            <div className="h-4 w-full rounded bg-fp-heroTile" />
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="h-16 rounded-fpTile bg-fp-heroTile" />
+              ))}
+            </div>
+          </div>
+        ) : !dash ? (
+          <div className="text-sm text-fp-heroLabel">
+            Month figures appear here once the Accounts tables are set up.{' '}
+            <Link href="/admin/accounts" className="underline text-white">
+              Open Accounts
+            </Link>
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap justify-between items-baseline gap-2">
+              <span className="text-sm text-fp-heroLabel">
+                {dash.monthLabel} so far · net after fuel and driver pay
+              </span>
+              <span className="text-[13px] text-fp-heroLabel">
+                {Number(top.odometerKm || 0).toLocaleString('en-IN')} km · ₹{Number(unit?.fuelPerKm || 0).toFixed(2)} fuel per km
+              </span>
+            </div>
+            <div className={`text-4xl sm:text-[44px] font-extrabold tracking-tight ${top.netProfit < 0 ? 'text-rose-300' : ''}`}>
+              {top.netProfit < 0 ? '−' : ''}
+              {inr(Math.abs(top.netProfit))}
+            </div>
+            <div
+              role="img"
+              aria-label={`Income ${inr(share?.total)}: Navy ${inr(share?.navy)}, Uber ${inr(share?.uber)}`}
+              className="flex h-4 rounded-lg overflow-hidden bg-fp-heroTile"
+            >
+              <div className="bg-fp-basic" style={{ width: `${navyPct}%` }} />
+              <div className="bg-fp-incentive" style={{ width: `${uberPct}%` }} />
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+              <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
+                <span className="flex items-center gap-1.5 text-xs text-fp-heroLabel">
+                  <span className="w-2 h-2 rounded-full bg-fp-basic" /> Navy
+                </span>
+                <span className="text-lg font-bold">{inr(share?.navy)}</span>
+              </div>
+              <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
+                <span className="flex items-center gap-1.5 text-xs text-fp-heroLabel">
+                  <span className="w-2 h-2 rounded-full bg-fp-incentive" /> Uber
+                </span>
+                <span className="text-lg font-bold">{inr(share?.uber)}</span>
+              </div>
+              <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
+                <span className="text-xs text-fp-heroLabel">Fuel</span>
+                <span className="text-lg font-bold">−{inr(unit?.fuelExpense)}</span>
+              </div>
+              <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
+                <span className="text-xs text-fp-heroLabel">Driver pay (est.)</span>
+                <span className="text-lg font-bold">−{inr(top.payrollExpense)}</span>
+              </div>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* THREE CARDS */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <section className="bg-fp-card border border-fp-border rounded-fpCard p-5 flex flex-col gap-2.5">
+          <h2 className="text-[15px] font-bold text-fp-text">Live shifts</h2>
+          <span className="text-3xl font-extrabold text-fp-text">{p.liveCount}</span>
+          <span className="text-[13px] text-fp-muted">
+            {p.liveCount === 0 ? 'No driver on duty right now' : 'Driver(s) on duty — see below'}
+          </span>
+        </section>
+
+        <section className="bg-fp-card border border-fp-border rounded-fpCard p-5 flex flex-col gap-2.5">
+          <div className="flex justify-between items-center">
+            <h2 className="text-[15px] font-bold text-fp-text">Driver pay this month</h2>
+            <span className="text-xs text-fp-muted">Estimated</span>
+          </div>
+          {loading && !dash ? (
+            <div className="h-16 rounded-lg bg-slate-100 animate-pulse" />
+          ) : (
+            <>
+              <span className="text-3xl font-extrabold text-fp-text">{inr(top?.payrollExpense)}</span>
+              <div className="flex h-2.5 rounded-full overflow-hidden bg-slate-100">
+                <div className="bg-fp-basic" style={{ width: `${salaryPct}%` }} />
+                <div className="bg-fp-incentive" style={{ width: `${Math.max(0, 100 - salaryPct)}%` }} />
+              </div>
+              <span className="text-[13px] text-slate-700">
+                Basic {inr(top?.salaryExpense)} · Incentive {inr((top?.incentiveExpense || 0) + (top?.bonusExpense || 0))}
+              </span>
+            </>
+          )}
+        </section>
+
+        <section className="bg-fp-card border border-fp-border rounded-fpCard p-5 flex flex-col gap-2.5">
+          <h2 className="text-[15px] font-bold text-fp-text">Needs your attention</h2>
+          {attention.length === 0 ? (
+            <span className="text-sm text-fp-successText bg-fp-successBg px-3 py-2 rounded-lg">All clear</span>
+          ) : (
+            attention.slice(0, 5).map((a, i) => {
+              const cls = `text-sm px-3 py-2 rounded-lg text-left ${
+                a.tone === 'warn' ? 'bg-fp-tipBg text-orange-800' : 'bg-slate-100 text-slate-700'
+              }`;
+              return a.href ? (
+                <Link key={i} href={a.href} className={`${cls} hover:underline`}>
+                  {a.text}
+                </Link>
+              ) : (
+                <button key={i} type="button" onClick={a.onClick} className={`${cls} hover:underline`}>
+                  {a.text}
+                </button>
+              );
+            })
+          )}
+        </section>
+      </div>
+    </div>
+  );
+};
