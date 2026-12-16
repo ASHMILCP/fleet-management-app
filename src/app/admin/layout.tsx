@@ -4,9 +4,9 @@ import { AdminSidebar } from '@/components/admin/AdminSidebar';
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="min-h-screen bg-fp-bgDetailed text-fp-text lg:flex">
+    <div className="min-h-screen bg-fp-bgDetailed text-fp-text">
       <AdminSidebar />
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="min-h-screen min-w-0 flex flex-col lg:pl-60">
         {/* Phones and tablets keep the existing top menu */}
         <div className="lg:hidden">
           <Navbar />
