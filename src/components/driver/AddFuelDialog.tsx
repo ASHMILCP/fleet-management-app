@@ -1,13 +1,20 @@
+'use client';
+
 import React, { useState, useEffect } from 'react';
-import { FuelType } from '@/types';
+import { FuelLog, FuelType } from '@/types';
 import { FleetStore } from '@/lib/store';
-import { getTodayDateIST, getCurrentTime24IST, formatTimeIST } from '@/lib/timezone';
+import { uploadPhotoOrDefer } from '@/lib/storage';
+import { PreviousOdometerResult } from '@/lib/odometer';
+import { useDriverLang } from '@/lib/i18n/driver';
+import { getTodayDateIST, getCurrentTime24IST, getDateISTFromTimestamp } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
-import { Fuel, IndianRupee, Calendar, Clock, CheckCircle } from 'lucide-react';
+import { CameraPhotoInput } from '@/components/shared/CameraPhotoInput';
+import { Fuel, Calendar, Clock, CheckCircle, Gauge, AlertTriangle } from 'lucide-react';
 
 interface AddFuelDialogProps {
   driverId: string;
+  editingFuel?: FuelLog | null;
   isOpen: boolean;
   onClose: () => void;
   onFuelAdded?: () => void;
@@ -15,35 +22,104 @@ interface AddFuelDialogProps {
 
 export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
   driverId,
+  editingFuel = null,
   isOpen,
   onClose,
   onFuelAdded,
 }) => {
+  const { t } = useDriverLang();
   const [fuelType, setFuelType] = useState<FuelType>('CNG');
   const [amount, setAmount] = useState<string>('');
   const [litersOrKg, setLitersOrKg] = useState<string>('');
+  const [odometerReading, setOdometerReading] = useState<string>('');
+  const [billPhotoDataUrl, setBillPhotoDataUrl] = useState<string | null>(null);
   const [date, setDate] = useState<string>(getTodayDateIST());
   const [time, setTime] = useState<string>(getCurrentTime24IST());
   const [notes, setNotes] = useState<string>('');
+  const [previousOdo, setPreviousOdo] = useState<PreviousOdometerResult | null>(null);
+  const [confirmLargeJump, setConfirmLargeJump] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   useEffect(() => {
-    if (isOpen) {
-      setDate(getTodayDateIST());
+    if (!isOpen) return;
+    setErrorMsg('');
+    setConfirmLargeJump(false);
+
+    const activeDuty = FleetStore.getActiveDutySession(driverId);
+    const driver = FleetStore.getCurrentUser();
+    const driverFromList = FleetStore.getDrivers().find((d) => d.id === driverId);
+    const vehicleId = activeDuty?.vehicle_id || driver?.assigned_vehicle_id || driverFromList?.assigned_vehicle_id;
+
+    if (editingFuel) {
+      setFuelType(editingFuel.fuel_type || 'CNG');
+      setAmount(String(editingFuel.amount));
+      setLitersOrKg(editingFuel.liters_or_kg ? String(editingFuel.liters_or_kg) : '');
+      setOdometerReading(editingFuel.odometer_reading ? String(editingFuel.odometer_reading) : '');
+      setBillPhotoDataUrl(editingFuel.bill_photo_url || null);
+      setDate(editingFuel.log_date);
+      setTime(editingFuel.log_time ? editingFuel.log_time.slice(0, 5) : getCurrentTime24IST());
+      setNotes(editingFuel.notes || '');
+    } else {
+      setFuelType('CNG');
+      setAmount('');
+      setLitersOrKg('');
+      setOdometerReading('');
+      setBillPhotoDataUrl(null);
+      setDate(activeDuty?.start_time ? getDateISTFromTimestamp(activeDuty.start_time) : getTodayDateIST());
       setTime(getCurrentTime24IST());
+      setNotes('');
     }
-  }, [isOpen]);
+
+    if (vehicleId) {
+      FleetStore.getPreviousVehicleOdometerAsync(vehicleId, getTodayDateIST()).then((prev) => {
+        setPreviousOdo(prev);
+      });
+    }
+  }, [isOpen, editingFuel, driverId]);
+
+  const parsedOdo = parseFloat(odometerReading);
+  const jumpKm =
+    previousOdo && !isNaN(parsedOdo) && parsedOdo > 0
+      ? parseFloat((parsedOdo - previousOdo.reading).toFixed(1))
+      : 0;
+  const hasLargeJump = jumpKm > 600;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg('');
+
     const parsedAmount = parseFloat(amount);
     if (isNaN(parsedAmount) || parsedAmount <= 0) {
-      alert('Please enter a valid amount spent');
+      setErrorMsg('Please enter a valid amount spent');
+      return;
+    }
+    if (isNaN(parsedOdo) || parsedOdo <= 0) {
+      setErrorMsg('Please enter odometer reading at fill');
+      return;
+    }
+    if (previousOdo && parsedOdo < previousOdo.reading) {
+      setErrorMsg(
+        `Odometer at fill (${parsedOdo.toLocaleString()} km) cannot be less than last reading (${previousOdo.reading.toLocaleString()} km)`
+      );
+      return;
+    }
+    if (hasLargeJump && !confirmLargeJump) {
+      setErrorMsg(t.jumpOver600Warn);
+      return;
+    }
+    if (!billPhotoDataUrl) {
+      setErrorMsg('Fuel bill photo is required');
       return;
     }
 
     setIsSubmitting(true);
     try {
+      const uploaded = await uploadPhotoOrDefer(billPhotoDataUrl, {
+        driverId,
+        folder: 'fuel',
+      });
+
       const activeDuty = FleetStore.getActiveDutySession(driverId);
       const driver = FleetStore.getCurrentUser();
       const driverFromList = FleetStore.getDrivers().find((d) => d.id === driverId);
@@ -53,28 +129,46 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
       const safeDate = date || getTodayDateIST();
       const customCreatedAt = new Date(`${safeDate}T${safeTime}+05:30`).toISOString();
 
-      await FleetStore.addFuelLogAsync({
-        driver_id: driverId,
-        vehicle_id: vehicleId,
-        duty_session_id: activeDuty?.id || null,
-        fuel_type: fuelType,
-        amount: parsedAmount,
-        liters_or_kg: litersOrKg ? parseFloat(litersOrKg) : null,
-        log_date: safeDate,
-        log_time: safeTime,
-        created_at: customCreatedAt,
-        notes: notes.trim() || undefined,
-      });
+      if (editingFuel) {
+        await FleetStore.updateFuelLogAsync(
+          editingFuel.id,
+          {
+            fuel_type: fuelType,
+            amount: parsedAmount,
+            liters_or_kg: litersOrKg ? parseFloat(litersOrKg) : null,
+            odometer_reading: parsedOdo,
+            bill_photo_url: uploaded.url,
+            log_date: safeDate,
+            log_time: safeTime,
+            notes: notes.trim() || undefined,
+          },
+          {
+            id: driverId,
+            name: driver?.full_name || 'Driver',
+            role: 'DRIVER',
+          }
+        );
+      } else {
+        await FleetStore.addFuelLogAsync({
+          driver_id: driverId,
+          vehicle_id: vehicleId,
+          duty_session_id: activeDuty?.id || null,
+          fuel_type: fuelType,
+          amount: parsedAmount,
+          liters_or_kg: litersOrKg ? parseFloat(litersOrKg) : null,
+          odometer_reading: parsedOdo,
+          bill_photo_url: uploaded.url,
+          log_date: safeDate,
+          log_time: safeTime,
+          created_at: customCreatedAt,
+          notes: notes.trim() || undefined,
+        });
+      }
 
-      // Reset fields
-      setAmount('');
-      setLitersOrKg('');
-      setNotes('');
       onClose();
-
       if (onFuelAdded) onFuelAdded();
     } catch (err: any) {
-      alert(`Could not save fuel expense to cloud: ${err.message || 'Unknown error'}`);
+      setErrorMsg(err?.message || 'Could not save fuel expense');
     } finally {
       setIsSubmitting(false);
     }
@@ -84,32 +178,32 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Add Fuel Expense"
-      subtitle="Record fuel purchase to track fuel cost per KM"
+      title={t.fuelDialogTitle}
+      subtitle={t.fuelDialogSubtitle}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         {/* FUEL TYPE TOGGLE BUTTONS */}
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
-            Select Fuel Type
+          <label className="block text-xs font-black text-slate-800 mb-1.5 uppercase tracking-wider">
+            {t.fuelTypeLabel}
           </label>
           <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
               onClick={() => setFuelType('CNG')}
-              className={`p-3.5 rounded-xl border text-sm font-bold flex items-center justify-center gap-2 transition-all ${
+              className={`min-h-[52px] p-3.5 rounded-xl border text-sm font-bold flex items-center justify-center gap-2 transition-all active:scale-95 ${
                 fuelType === 'CNG'
                   ? 'bg-emerald-600 text-white border-emerald-600 shadow-md shadow-emerald-600/20 ring-2 ring-emerald-400'
                   : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
               }`}
             >
               <Fuel className="w-4 h-4" />
-              <span>CNG (Compressed Natural Gas)</span>
+              <span>CNG</span>
             </button>
             <button
               type="button"
               onClick={() => setFuelType('PETROL')}
-              className={`p-3.5 rounded-xl border text-sm font-bold flex items-center justify-center gap-2 transition-all ${
+              className={`min-h-[52px] p-3.5 rounded-xl border text-sm font-bold flex items-center justify-center gap-2 transition-all active:scale-95 ${
                 fuelType === 'PETROL'
                   ? 'bg-amber-600 text-white border-amber-600 shadow-md shadow-amber-600/20 ring-2 ring-amber-400'
                   : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
@@ -121,53 +215,135 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
           </div>
         </div>
 
-        {/* AMOUNT (₹) */}
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
-            Amount Spent (₹)
-          </label>
-          <div className="relative">
-            <span className="absolute left-3.5 top-2.5 text-sm font-bold text-slate-400 flex items-center">
-              ₹
-            </span>
+        {/* AMOUNT & QUANTITY */}
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-black text-slate-800 mb-1.5 uppercase tracking-wider">
+              {t.amountSpentLabel}
+            </label>
+            <div className="relative">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-500">
+                ₹
+              </span>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                min="1"
+                value={amount}
+                onChange={(e) => {
+                  setAmount(e.target.value);
+                  setErrorMsg('');
+                }}
+                placeholder="e.g. 750"
+                className="w-full min-h-[48px] pl-8 pr-3 py-2.5 bg-slate-50 border-2 border-slate-300 focus:border-blue-600 rounded-xl text-slate-900 text-lg font-extrabold font-mono focus:outline-none"
+                required
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
+              {fuelType === 'CNG' ? t.quantityKg : t.quantityLiters}
+            </label>
             <input
               type="number"
-              step="1"
-              min="1"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="e.g. 750"
-              className="w-full pl-8 pr-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-base font-bold font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
-              required
+              inputMode="decimal"
+              step="0.01"
+              min="0.1"
+              value={litersOrKg}
+              onChange={(e) => setLitersOrKg(e.target.value)}
+              placeholder={fuelType === 'CNG' ? 'e.g. 8.5' : 'e.g. 7.2'}
+              className="w-full min-h-[48px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-base font-bold font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
             />
           </div>
         </div>
+
+        {/* ODOMETER AT FILL */}
+        <div>
+          <label className="block text-xs font-black text-slate-800 mb-1.5 uppercase tracking-wider flex items-center gap-1.5">
+            <Gauge className="w-4 h-4 text-blue-600" />
+            <span>{t.odometerAtFillLabel}</span>
+          </label>
+          <input
+            type="number"
+            inputMode="decimal"
+            step="0.1"
+            min="1"
+            value={odometerReading}
+            onChange={(e) => {
+              setOdometerReading(e.target.value);
+              setConfirmLargeJump(false);
+              setErrorMsg('');
+            }}
+            placeholder={previousOdo ? `>= ${previousOdo.reading}` : 'e.g. 20640'}
+            className="w-full min-h-[48px] px-4 py-2.5 bg-slate-50 border-2 border-blue-500/30 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none"
+            required
+          />
+          {previousOdo && (
+            <p className="text-[11px] text-slate-500 mt-1 font-mono">
+              {t.prevLastOdometer}: {previousOdo.reading.toLocaleString()} km
+            </p>
+          )}
+        </div>
+
+        {hasLargeJump && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs space-y-2">
+            <div className="flex items-start gap-2 font-bold">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>{t.jumpOver600Warn} (+{jumpKm.toLocaleString()} km)</span>
+            </div>
+            <label className="flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={confirmLargeJump}
+                onChange={(e) => setConfirmLargeJump(e.target.checked)}
+                className="w-4 h-4 rounded border-amber-400 text-amber-600"
+              />
+              <span>{t.confirmJump600Checkbox}</span>
+            </label>
+          </div>
+        )}
+
+        {/* REQUIRED BILL PHOTO */}
+        <CameraPhotoInput
+          label={t.fuelBillPhotoRequired}
+          required
+          value={billPhotoDataUrl}
+          onChange={(val) => {
+            setBillPhotoDataUrl(val);
+            setErrorMsg('');
+          }}
+          tapText={t.tapToOpenCamera}
+          retakeText={t.retakePhoto}
+          removeText={t.removePhoto}
+          readyText={t.photoReady}
+        />
 
         {/* DATE & TIME ROW (IST) */}
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider flex items-center gap-1.5">
               <Calendar className="w-3.5 h-3.5 text-amber-600" />
-              <span>Fuel Date</span>
+              <span>Date (IST)</span>
             </label>
             <input
               type="date"
               value={date}
               onChange={(e) => setDate(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className="w-full min-h-[44px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
               required
             />
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-amber-600" />
-              <span>Fuel Time (IST)</span>
+              <span>Time (IST)</span>
             </label>
             <input
               type="time"
               value={time}
               onChange={(e) => setTime(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className="w-full min-h-[44px] px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
               required
             />
           </div>
@@ -175,43 +351,36 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
 
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
-            Quantity ({fuelType === 'CNG' ? 'Kg' : 'Liters'}) (Optional)
-          </label>
-          <input
-            type="number"
-            step="0.01"
-            min="0.1"
-            value={litersOrKg}
-            onChange={(e) => setLitersOrKg(e.target.value)}
-            placeholder={fuelType === 'CNG' ? 'e.g. 8.5 kg' : 'e.g. 7.2 L'}
-            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
-          />
-        </div>
-
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
-            Fuel Station / Station Notes (Optional)
+            {t.notesOptional}
           </label>
           <input
             type="text"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            placeholder="e.g. IGL Station, Sector 18"
-            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            placeholder="e.g. IndianOil / CNG Pump"
+            className="w-full min-h-[44px] px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
           />
         </div>
 
+        {errorMsg && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
         <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
-          <Button type="button" variant="outline" onClick={onClose}>
-            Cancel
+          <Button type="button" variant="outline" size="lg" onClick={onClose}>
+            {t.cancel}
           </Button>
           <Button
             type="submit"
             variant="primary"
+            size="lg"
             isLoading={isSubmitting}
             leftIcon={<CheckCircle className="w-4 h-4" />}
           >
-            Record Fuel
+            {t.recordFuel}
           </Button>
         </div>
       </form>

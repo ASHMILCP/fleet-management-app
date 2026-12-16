@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
-import { FleetStore } from '@/lib/store';
+import { FleetStore, canDriverModifyEntry } from '@/lib/store';
 import { FuelLog, Profile, Vehicle } from '@/types';
 import { formatDateIST, formatTimeIST, formatCurrencyINR } from '@/lib/timezone';
 import { Card } from '@/components/ui/Card';
@@ -22,6 +22,8 @@ import {
   TrendingDown,
   Clock,
   Layers,
+  Lock,
+  Image as ImageIcon,
 } from 'lucide-react';
 
 export default function DriverFuelHistoryPage() {
@@ -283,7 +285,8 @@ export default function DriverFuelHistoryPage() {
                   <th className="py-3 px-4">Fuel Type</th>
                   <th className="py-3 px-4 text-right">Amount (₹)</th>
                   <th className="py-3 px-4 text-right">Quantity</th>
-                  <th className="py-3 px-4">Vehicle</th>
+                  <th className="py-3 px-4 text-right">Odometer</th>
+                  <th className="py-3 px-4">Vehicle / Bill</th>
                   <th className="py-3 px-4">Station / Notes</th>
                   <th className="py-3 px-4 text-right">Action</th>
                 </tr>
@@ -315,28 +318,51 @@ export default function DriverFuelHistoryPage() {
                       <td className="py-3.5 px-4 text-right font-mono font-medium text-slate-700">
                         {quantityText}
                       </td>
+                      <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-700">
+                        {log.odometer_reading ? `${Number(log.odometer_reading).toLocaleString()} km` : '-'}
+                      </td>
                       <td className="py-3.5 px-4">
-                        {vehicle ? (
-                          <div className="flex items-center gap-1.5 font-mono text-xs text-slate-800">
-                            <Car className="w-3.5 h-3.5 text-slate-400" />
-                            <span>{vehicle.registration_number}</span>
-                          </div>
-                        ) : (
-                          <span className="text-slate-400 text-xs italic">Fleet Vehicle</span>
-                        )}
+                        <div className="flex flex-col gap-1">
+                          {vehicle ? (
+                            <div className="flex items-center gap-1.5 font-mono text-xs text-slate-800">
+                              <Car className="w-3.5 h-3.5 text-slate-400" />
+                              <span>{vehicle.registration_number}</span>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400 text-xs italic">Fleet Vehicle</span>
+                          )}
+                          {log.bill_photo_url && (
+                            <a
+                              href={log.bill_photo_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline"
+                            >
+                              <ImageIcon className="w-3 h-3" />
+                              <span>Bill Photo</span>
+                            </a>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 text-xs text-slate-600 max-w-xs truncate">
                         {log.notes || '-'}
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteFuel(log.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                          title="Delete fuel entry"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {canDriverModifyEntry(log.created_at, log.driver_id, currentUser?.id) ? (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteFuel(log.id)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                            title="Delete fuel entry"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 font-medium px-2 py-1 rounded-md bg-slate-50">
+                            <Lock className="w-3 h-3" />
+                            <span>Locked</span>
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );

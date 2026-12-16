@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
-import { FleetStore } from '@/lib/store';
+import { FleetStore, canDriverModifyEntry } from '@/lib/store';
 import { Trip, Profile, UberEarning } from '@/types';
 import { formatDateIST, formatTripTime, isTodayOrYesterdayIST } from '@/lib/timezone';
 import { Card } from '@/components/ui/Card';
@@ -343,7 +343,7 @@ export default function DriverHistoryPage() {
                         {isUber ? uberNotes : (trip.notes || '-')}
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        {isUber && isTodayOrYesterdayIST(trip.trip_date) ? (
+                        {isUber && canDriverModifyEntry(trip.created_at, trip.driver_id, currentUser?.id) ? (
                           <Button
                             variant="outline"
                             size="sm"
@@ -375,10 +375,10 @@ export default function DriverHistoryPage() {
                         ) : (
                           <span
                             className="inline-flex items-center gap-1 text-[11px] text-slate-400 font-medium px-2 py-1 rounded-md bg-slate-50"
-                            title="Only today or yesterday Uber entries can be edited by drivers"
+                            title="Read-only after 24 hours"
                           >
                             <Lock className="w-3 h-3" />
-                            <span>Locked</span>
+                            <span>Locked (&gt;24h)</span>
                           </span>
                         )}
                       </td>

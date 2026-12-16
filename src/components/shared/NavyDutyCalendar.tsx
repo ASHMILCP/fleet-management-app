@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { FleetStore, calculateNavyContractRevenue } from '@/lib/store';
-import { DutySession, Profile, Vehicle, NavyContractSettings } from '@/types';
+import { DutySession, Profile, Vehicle, NavyContractSettings, DriverExpense } from '@/types';
 import {
   getTodayDateIST,
   getDateISTFromTimestamp,
@@ -72,6 +72,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
 
   const [viewMonth, setViewMonth] = useState<string>(todayIST.slice(0, 7)); // YYYY-MM
   const [sessions, setSessions] = useState<DutySession[]>([]);
+  const [expenses, setExpenses] = useState<DriverExpense[]>([]);
   const [drivers, setDrivers] = useState<Profile[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [navySettings, setNavySettings] = useState<NavyContractSettings>(
@@ -100,11 +101,13 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     setIsLoading(true);
     try {
       await FleetStore.syncWithSupabase();
-      const [allSessions, settings] = await Promise.all([
+      const [allSessions, settings, allExpenses] = await Promise.all([
         FleetStore.fetchDutySessionsAsync(),
         FleetStore.fetchNavyContractSettingsAsync(),
+        FleetStore.fetchDriverExpensesAsync(),
       ]);
       setSessions(allSessions);
+      setExpenses(allExpenses);
       setNavySettings(settings);
       const drvList = FleetStore.getDrivers();
       setDrivers(drvList);
@@ -204,6 +207,19 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
       totalRevenue += rev.totalRevenue;
     });
 
+    const approvedReimbursement = parseFloat(
+      expenses
+        .filter((e) => {
+          if (e.status !== 'APPROVED') return false;
+          if (!e.expense_date || !e.expense_date.startsWith(viewMonth)) return false;
+          if (!isAdmin && driverId && e.driver_id !== driverId) return false;
+          if (isAdmin && selectedDriverFilter !== 'ALL' && e.driver_id !== selectedDriverFilter) return false;
+          return true;
+        })
+        .reduce((sum, e) => sum + Number(e.amount || 0), 0)
+        .toFixed(2)
+    );
+
     return {
       navyDaysCount: navyDatesSet.size,
       navyDriverDaysCount: navyMinutesByDriverDate.size,
@@ -212,8 +228,10 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
       totalExtraMinutes,
       extraHoursText: formatDurationMinutes(totalExtraMinutes),
       totalRevenue: parseFloat(totalRevenue.toFixed(2)),
+      approvedReimbursement,
+      totalPayoutWithReimbursement: parseFloat((totalRevenue + approvedReimbursement).toFixed(2)),
     };
-  }, [filteredSessions, viewMonth, navySettings]);
+  }, [filteredSessions, expenses, isAdmin, driverId, selectedDriverFilter, viewMonth, navySettings]);
 
   const handleShiftMonth = (delta: number) => {
     const [y, m] = viewMonth.split('-').map((n) => parseInt(n, 10));
@@ -479,9 +497,15 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
 
             {isAdmin && (
               <div className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200">
-                <div className="text-[11px] font-bold text-emerald-700 uppercase">Month Navy Revenue</div>
+                <div className="text-[11px] font-bold text-emerald-700 uppercase">Month Payout (incl. Reimb.)</div>
                 <div className="text-xl font-black text-emerald-950 font-mono mt-0.5">
-                  {formatCurrencyINR(monthSummary.totalRevenue)}
+                  {formatCurrencyINR(monthSummary.totalPayoutWithReimbursement)}
+                </div>
+                <div className="text-[10px] font-semibold text-emerald-800 mt-0.5 font-mono">
+                  Navy {formatCurrencyINR(monthSummary.totalRevenue)}
+                  {monthSummary.approvedReimbursement > 0
+                    ? ` + Reimb. ${formatCurrencyINR(monthSummary.approvedReimbursement)}`
+                    : ''}
                 </div>
               </div>
             )}

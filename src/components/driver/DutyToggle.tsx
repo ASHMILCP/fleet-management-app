@@ -1,13 +1,16 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { DutySession, Vehicle, DutyType } from '@/types';
+import { DutySession, Vehicle } from '@/types';
 import { FleetStore, isDailyTotalKmNote } from '@/lib/store';
+import { uploadPhotoOrDefer } from '@/lib/storage';
+import { useDriverLang } from '@/lib/i18n/driver';
 import { getTodayDateIST, getDateISTFromTimestamp, formatTimeIST } from '@/lib/timezone';
 import { PreviousOdometerResult, computeDailyKmFromOdometer } from '@/lib/odometer';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { CameraPhotoInput } from '@/components/shared/CameraPhotoInput';
 import {
   Play,
   Square,
@@ -16,9 +19,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Navigation,
-  ArrowRight,
   Gauge,
-  Sparkles,
 } from 'lucide-react';
 import { broadcastDutyNotification } from '@/lib/notifications';
 
@@ -28,6 +29,7 @@ interface DutyToggleProps {
 }
 
 export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged }) => {
+  const { t } = useDriverLang();
   const [activeSession, setActiveSession] = useState<DutySession | null>(null);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
@@ -39,10 +41,21 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
   const [isEndNavyModalOpen, setIsEndNavyModalOpen] = useState<boolean>(false);
   const [isEndUberModalOpen, setIsEndUberModalOpen] = useState<boolean>(false);
 
-  // Logout Odometer Reading, Mandatory Uber Earnings & Notes
+  // Start shift odometer + photo
+  const [startOdometer, setStartOdometer] = useState<string>('');
+  const [startMeterPhoto, setStartMeterPhoto] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string>('');
+  const [confirmStartJump600, setConfirmStartJump600] = useState<boolean>(false);
+
+  // Logout odometer, mandatory Uber earnings + cash collected + photos
   const [closingOdometer, setClosingOdometer] = useState<string>('');
+  const [endMeterPhoto, setEndMeterPhoto] = useState<string | null>(null);
   const [uberEarningsInput, setUberEarningsInput] = useState<string>('');
+  const [cashCollectedInput, setCashCollectedInput] = useState<string>('0');
   const [noUberEarningsToday, setNoUberEarningsToday] = useState<boolean>(false);
+  const [uberSummaryPhoto, setUberSummaryPhoto] = useState<string | null>(null);
+  const [confirmEndJump600, setConfirmEndJump600] = useState<boolean>(false);
+
   const [navyLogoutNotes, setNavyLogoutNotes] = useState<string>('');
   const [uberLogoutNotes, setUberLogoutNotes] = useState<string>('');
   const [previousOdo, setPreviousOdo] = useState<PreviousOdometerResult | null>(null);
@@ -99,15 +112,105 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
     return () => clearInterval(interval);
   }, [activeSession]);
 
+  /**
+   * Resolves the highest prior odometer reading for validation (yesterday log, same-day log,
+   * vehicle baseline, or current active shift's odometer_start).
+   */
+  const loadPreviousReading = async (vId: string, refDate: string, includeActiveStart = true) => {
+    if (!vId) {
+      setPreviousOdo(null);
+      return;
+    }
+    setIsLoadingPrevOdo(true);
+    try {
+      const prev = await FleetStore.getPreviousVehicleOdometerAsync(vId, refDate);
+      const sameDayLog = FleetStore.getOdometerLogs().find(
+        (l) => l.vehicle_id === vId && l.log_date === refDate
+      );
+      let bestReading = prev?.reading ?? 0;
+      let bestDate = prev?.date ?? null;
+
+      if (sameDayLog && Number(sameDayLog.closing_odometer) > bestReading) {
+        bestReading = Number(sameDayLog.closing_odometer);
+        bestDate = sameDayLog.log_date;
+      }
+      if (includeActiveStart && activeSession?.odometer_start && Number(activeSession.odometer_start) > bestReading) {
+        bestReading = Number(activeSession.odometer_start);
+        bestDate = activeSession.session_date || getDateISTFromTimestamp(activeSession.start_time);
+      }
+
+      setPreviousOdo(bestReading > 0 ? { reading: bestReading, date: bestDate, source: prev?.source || 'VEHICLE_BASELINE' } : null);
+    } catch (err) {
+      console.warn('Could not load previous odometer:', err);
+      setPreviousOdo(null);
+    } finally {
+      setIsLoadingPrevOdo(false);
+    }
+  };
+
+  const openStartModal = async (target: 'NAVY' | 'UBER') => {
+    setStartOdometer('');
+    setStartMeterPhoto(null);
+    setStartError('');
+    setConfirmStartJump600(false);
+    setStartNotes('');
+    if (target === 'NAVY') {
+      setIsStartNavyModalOpen(true);
+    } else {
+      setIsStartUberModalOpen(true);
+    }
+    const vId = activeSession?.vehicle_id || selectedVehicleId;
+    await loadPreviousReading(vId, getTodayDateIST(), target === 'UBER');
+  };
+
+  // Refresh start previous odometer if vehicle dropdown changes
+  const handleVehicleSelectForStart = async (nextVehicleId: string) => {
+    setSelectedVehicleId(nextVehicleId);
+    setStartError('');
+    setConfirmStartJump600(false);
+    await loadPreviousReading(nextVehicleId, getTodayDateIST(), false);
+  };
+
   // START NAVY DUTY
   const handleStartNavyDuty = async () => {
+    setStartError('');
+    const parsedOdo = parseFloat(startOdometer);
+    if (isNaN(parsedOdo) || parsedOdo <= 0) {
+      setStartError('Please enter valid starting odometer reading (greater than 0)');
+      return;
+    }
+    if (previousOdo && parsedOdo < previousOdo.reading) {
+      setStartError(
+        `Start odometer (${parsedOdo.toLocaleString()} km) cannot be less than last closing reading (${previousOdo.reading.toLocaleString()} km)`
+      );
+      return;
+    }
+    const jumpKm = previousOdo ? parsedOdo - previousOdo.reading : 0;
+    if (jumpKm > 600 && !confirmStartJump600) {
+      setStartError(t.jumpOver600Warn);
+      return;
+    }
+    if (!startMeterPhoto) {
+      setStartError('Please capture a photo of the odometer before starting shift');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
+      const uploaded = await uploadPhotoOrDefer(startMeterPhoto, {
+        driverId,
+        folder: 'meter-start',
+      });
+
       const session = await FleetStore.startDutyAsync(
         driverId,
         selectedVehicleId || undefined,
         startNotes,
-        'NAVY'
+        'NAVY',
+        {
+          odometerStart: parsedOdo,
+          odometerStartPhotoUrl: uploaded.url,
+        }
       );
       setIsStartNavyModalOpen(false);
 
@@ -128,24 +231,68 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       });
 
       setStartNotes('');
+      setStartOdometer('');
+      setStartMeterPhoto(null);
       await loadDutyState();
       if (onDutyChanged) onDutyChanged();
     } catch (err: any) {
-      alert(`Could not start Navy duty: ${err.message || 'Unknown error'}`);
+      setStartError(err?.message || 'Could not start Navy duty');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // START UBER DUTY (AUTOMATICALLY LOGS OUT NAVY DUTY IF ACTIVE!)
+  // START UBER DUTY (OR SWITCH FROM NAVY -> UBER WITH NAVY END ODOMETER)
   const handleStartUberDuty = async () => {
+    setStartError('');
+    const parsedOdo = parseFloat(startOdometer);
+    if (isNaN(parsedOdo) || parsedOdo <= 0) {
+      setStartError(
+        isNavyActive
+          ? 'Please enter Navy End Odometer reading (greater than 0)'
+          : 'Please enter starting odometer reading (greater than 0)'
+      );
+      return;
+    }
+    if (previousOdo && parsedOdo < previousOdo.reading) {
+      setStartError(
+        `Odometer (${parsedOdo.toLocaleString()} km) cannot be less than last reading (${previousOdo.reading.toLocaleString()} km)`
+      );
+      return;
+    }
+    const jumpKm = previousOdo ? parsedOdo - previousOdo.reading : 0;
+    if (jumpKm > 600 && !confirmStartJump600) {
+      setStartError(t.jumpOver600Warn);
+      return;
+    }
+    if (!startMeterPhoto) {
+      setStartError('Please capture a photo of the odometer meter');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
+      const uploaded = await uploadPhotoOrDefer(startMeterPhoto, {
+        driverId,
+        folder: isNavyActive ? 'navy-end' : 'meter-start',
+      });
+
       const session = await FleetStore.startDutyAsync(
         driverId,
         selectedVehicleId || undefined,
         startNotes,
-        'UBER'
+        'UBER',
+        isNavyActive
+          ? {
+              navyEndOdometer: parsedOdo,
+              navyEndPhotoUrl: uploaded.url,
+              odometerStart: parsedOdo,
+              odometerStartPhotoUrl: uploaded.url,
+            }
+          : {
+              odometerStart: parsedOdo,
+              odometerStartPhotoUrl: uploaded.url,
+            }
       );
       setIsStartUberModalOpen(false);
 
@@ -166,10 +313,12 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       });
 
       setStartNotes('');
+      setStartOdometer('');
+      setStartMeterPhoto(null);
       await loadDutyState();
       if (onDutyChanged) onDutyChanged();
     } catch (err: any) {
-      alert(`Could not start Uber duty: ${err.message || 'Unknown error'}`);
+      setStartError(err?.message || 'Could not start Uber duty');
     } finally {
       setIsSubmitting(false);
     }
@@ -177,8 +326,12 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
 
   const openLogoutModal = async (target: 'NAVY' | 'UBER') => {
     setClosingOdometer('');
+    setEndMeterPhoto(null);
     setUberEarningsInput('');
+    setCashCollectedInput('0');
     setNoUberEarningsToday(false);
+    setUberSummaryPhoto(null);
+    setConfirmEndJump600(false);
     setKmError('');
     setNavyLogoutNotes('');
     setUberLogoutNotes('');
@@ -194,24 +347,14 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
     const shiftDate = activeSession?.start_time
       ? getDateISTFromTimestamp(activeSession.start_time)
       : getTodayDateIST();
-    if (vId) {
-      setIsLoadingPrevOdo(true);
-      try {
-        const prev = await FleetStore.getPreviousVehicleOdometerAsync(vId, shiftDate);
-        setPreviousOdo(prev);
-      } catch (err) {
-        console.warn('Could not load previous odometer:', err);
-      } finally {
-        setIsLoadingPrevOdo(false);
-      }
-    }
+    await loadPreviousReading(vId, shiftDate, true);
   };
 
   // LOGOUT NAVY DUTY (FINAL LOGOUT OF DAY WHEN NOT SWITCHING TO UBER)
   const handleEndNavyDuty = async () => {
     const parsedOdo = parseFloat(closingOdometer);
     if (isNaN(parsedOdo) || parsedOdo <= 0) {
-      setKmError('Please enter a valid current odometer reading (greater than 0)');
+      setKmError('Please enter a valid Navy end odometer reading (greater than 0)');
       return;
     }
     if (previousOdo && parsedOdo < previousOdo.reading) {
@@ -220,32 +363,50 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       );
       return;
     }
-
     const shiftMinutes = activeSession?.start_time
       ? Math.max(0, Math.floor((Date.now() - new Date(activeSession.start_time).getTime()) / 60000))
       : 0;
-    const calculatedKmPrecheck = previousOdo ? computeDailyKmFromOdometer(parsedOdo, previousOdo.reading) : 0;
+    const shiftStartBaseline = activeSession?.odometer_start
+      ? Number(activeSession.odometer_start)
+      : previousOdo?.reading;
+    const calculatedKmPrecheck = shiftStartBaseline
+      ? computeDailyKmFromOdometer(parsedOdo, shiftStartBaseline)
+      : 0;
     if (activeSession && shiftMinutes < 10 && calculatedKmPrecheck > 5) {
       setKmError(
         `Cannot save ${calculatedKmPrecheck.toFixed(1)} km for a ${shiftMinutes}-minute shift. Shifts under 10 minutes allow at most 5 km.`
       );
       return;
     }
+    const jumpKm = previousOdo ? parsedOdo - previousOdo.reading : 0;
+    if (jumpKm > 600 && !confirmEndJump600) {
+      setKmError(t.jumpOver600Warn);
+      return;
+    }
+    if (!endMeterPhoto) {
+      setKmError('Please capture a photo of the odometer meter to complete Navy logout');
+      return;
+    }
 
     setIsSubmitting(true);
     setKmError('');
     try {
+      const uploadedPhoto = await uploadPhotoOrDefer(endMeterPhoto, {
+        driverId,
+        folder: 'navy-end',
+      });
+
       const driver = FleetStore.getDrivers().find((d) => d.id === driverId) || FleetStore.getCurrentUser();
       const vehicle = vehicles.find((v) => v.id === activeSession?.vehicle_id);
       const finishedDuration = elapsedTime;
       const endTimestamp = new Date().toISOString();
-      const calculatedKm = previousOdo ? computeDailyKmFromOdometer(parsedOdo, previousOdo.reading) : 0;
 
       await FleetStore.endDutyAsync(
         driverId,
         undefined,
         navyLogoutNotes.trim() || undefined,
-        parsedOdo
+        parsedOdo,
+        uploadedPhoto.url
       );
       setIsEndNavyModalOpen(false);
 
@@ -261,11 +422,12 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         session_id: activeSession?.id,
         timestamp: endTimestamp,
         duration_text: finishedDuration,
-        total_km: calculatedKm,
+        total_km: calculatedKmPrecheck,
         odometer_end: parsedOdo,
       });
 
       setClosingOdometer('');
+      setEndMeterPhoto(null);
       setNavyLogoutNotes('');
       await loadDutyState();
       if (onDutyChanged) onDutyChanged();
@@ -276,11 +438,11 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
     }
   };
 
-  // LOGOUT UBER DUTY (FINAL LOGOUT OF DAY WITH ODOMETER -> AUTO-CALCULATED DAILY KM)
+  // LOGOUT UBER DUTY (CLOSING ODOMETER + PHOTO + MANDATORY EARNINGS + CASH COLLECTED)
   const handleEndUberDuty = async () => {
     const parsedOdo = parseFloat(closingOdometer);
     if (isNaN(parsedOdo) || parsedOdo <= 0) {
-      setKmError('Please enter a valid current odometer reading (greater than 0)');
+      setKmError('Please enter a valid closing odometer reading (greater than 0)');
       return;
     }
     if (previousOdo && parsedOdo < previousOdo.reading) {
@@ -293,7 +455,12 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
     const shiftMinutes = activeSession?.start_time
       ? Math.max(0, Math.floor((Date.now() - new Date(activeSession.start_time).getTime()) / 60000))
       : 0;
-    const calculatedKmPrecheck = previousOdo ? computeDailyKmFromOdometer(parsedOdo, previousOdo.reading) : 0;
+    const shiftStartBaseline = activeSession?.odometer_start
+      ? Number(activeSession.odometer_start)
+      : previousOdo?.reading;
+    const calculatedKmPrecheck = shiftStartBaseline
+      ? computeDailyKmFromOdometer(parsedOdo, shiftStartBaseline)
+      : 0;
     if (activeSession && shiftMinutes < 10 && calculatedKmPrecheck > 5) {
       setKmError(
         `Cannot save ${calculatedKmPrecheck.toFixed(1)} km for a ${shiftMinutes}-minute shift. Shifts under 10 minutes allow at most 5 km.`
@@ -301,11 +468,28 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       return;
     }
 
-    const parsedEarnings = parseFloat(uberEarningsInput);
+    const jumpKm = previousOdo ? parsedOdo - previousOdo.reading : 0;
+    if (jumpKm > 600 && !confirmEndJump600) {
+      setKmError(t.jumpOver600Warn);
+      return;
+    }
+
+    if (!endMeterPhoto) {
+      setKmError('Please capture a photo of the closing odometer meter');
+      return;
+    }
+
+    const parsedEarnings = noUberEarningsToday ? 0 : parseFloat(uberEarningsInput);
     if (!noUberEarningsToday && (isNaN(parsedEarnings) || parsedEarnings <= 0)) {
       setKmError(
-        "Please enter Today's Uber Earnings (greater than ₹0), or check 'No earnings today' to log ₹0."
+        "Please enter Today's Uber Earnings (greater than ₹0), or check 'No trips today' to log ₹0."
       );
+      return;
+    }
+
+    const parsedCash = parseFloat(cashCollectedInput === '' ? 'NaN' : cashCollectedInput);
+    if (isNaN(parsedCash) || parsedCash < 0) {
+      setKmError('Please enter Cash collected from riders (enter 0 if none).');
       return;
     }
 
@@ -329,31 +513,48 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
     setKmError('');
 
     try {
+      const uploadedMeter = await uploadPhotoOrDefer(endMeterPhoto, {
+        driverId,
+        folder: 'meter-end',
+      });
+
+      let uploadedSummaryUrl: string | null = null;
+      if (uberSummaryPhoto) {
+        const upSum = await uploadPhotoOrDefer(uberSummaryPhoto, {
+          driverId,
+          folder: 'uber-summary',
+        });
+        uploadedSummaryUrl = upSum.url;
+      }
+
       const driver = FleetStore.getDrivers().find((d) => d.id === driverId) || FleetStore.getCurrentUser();
       const vehicle = vehicles.find((v) => v.id === activeSession?.vehicle_id);
       const finishedDuration = elapsedTime;
       const endTimestamp = new Date().toISOString();
-      const calculatedKm = previousOdo ? computeDailyKmFromOdometer(parsedOdo, previousOdo.reading) : 0;
 
       await FleetStore.endDutyAsync(
         driverId,
         undefined,
         uberLogoutNotes.trim() || undefined,
-        parsedOdo
+        parsedOdo,
+        uploadedMeter.url
       );
 
-      if (!noUberEarningsToday && !isNaN(parsedEarnings) && parsedEarnings > 0) {
-        await FleetStore.addUberEarningAsync({
-          driver_id: driverId,
-          vehicle_id: targetVehicleId || undefined,
-          duty_session_id: activeSession?.id,
-          amount: parsedEarnings,
-          rides_count: 1,
-          category: 'UBER_EARNINGS',
-          earnings_date: shiftDateStr,
-          notes: uberLogoutNotes.trim() || 'Uber Earnings (Shift Logout)',
-        });
-      }
+      await FleetStore.addUberEarningAsync({
+        driver_id: driverId,
+        vehicle_id: targetVehicleId || undefined,
+        duty_session_id: activeSession?.id,
+        amount: noUberEarningsToday ? 0 : parsedEarnings,
+        cash_collected: parsedCash,
+        summary_photo_url: uploadedSummaryUrl,
+        no_trips_today: noUberEarningsToday,
+        rides_count: noUberEarningsToday ? 0 : 1,
+        category: 'UBER_EARNINGS',
+        earnings_date: shiftDateStr,
+        notes:
+          uberLogoutNotes.trim() ||
+          (noUberEarningsToday ? 'No trips today (₹0)' : 'Uber Earnings (Shift Logout)'),
+      });
 
       setIsEndUberModalOpen(false);
 
@@ -369,13 +570,16 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         session_id: activeSession?.id,
         timestamp: endTimestamp,
         duration_text: finishedDuration,
-        total_km: calculatedKm,
+        total_km: calculatedKmPrecheck,
         odometer_end: parsedOdo,
       });
 
       setClosingOdometer('');
+      setEndMeterPhoto(null);
       setUberEarningsInput('');
+      setCashCollectedInput('0');
       setNoUberEarningsToday(false);
+      setUberSummaryPhoto(null);
       setUberLogoutNotes('');
       await loadDutyState();
       if (onDutyChanged) onDutyChanged();
@@ -390,25 +594,48 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
   const isNavyActive = activeSession && (activeSession.duty_type || 'NAVY') === 'NAVY';
   const isUberActive = activeSession && activeSession.duty_type === 'UBER';
 
+  const parsedStartVal = parseFloat(startOdometer);
+  const startJumpKm =
+    previousOdo && !isNaN(parsedStartVal) && parsedStartVal > 0
+      ? parseFloat((parsedStartVal - previousOdo.reading).toFixed(1))
+      : 0;
+  const hasStartLargeJump = startJumpKm > 600;
+
+  const parsedCloseVal = parseFloat(closingOdometer);
+  const endJumpKm =
+    previousOdo && !isNaN(parsedCloseVal) && parsedCloseVal > 0
+      ? parseFloat((parsedCloseVal - previousOdo.reading).toFixed(1))
+      : 0;
+  const hasEndLargeJump = endJumpKm > 600;
+
+  const shiftStartAnchor = activeSession?.odometer_start
+    ? Number(activeSession.odometer_start)
+    : previousOdo?.reading ?? null;
+
   return (
     <div className="w-full space-y-4">
       {/* 1. ON NAVY DUTY STATE */}
       {isNavyActive && (
-        <div className="relative overflow-hidden bg-gradient-to-r from-blue-700 via-indigo-700 to-sky-700 rounded-3xl p-6 sm:p-8 text-white shadow-xl shadow-blue-700/20">
+        <div className="relative overflow-hidden bg-gradient-to-r from-blue-700 via-indigo-700 to-sky-700 rounded-3xl p-5 sm:p-8 text-white shadow-xl shadow-blue-700/20">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div className="space-y-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="flex h-3 w-3 relative">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75"></span>
                   <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-300"></span>
                 </span>
                 <Badge variant="info" size="md" className="bg-white/20 text-white border-white/30 font-bold uppercase tracking-wider">
-                  NAVY DUTY ACTIVE
+                  {t.navyDutyActive}
                 </Badge>
                 {assignedVehicle && (
                   <span className="text-xs bg-black/25 px-2.5 py-1 rounded-full text-blue-100 flex items-center gap-1 font-mono">
                     <Car className="w-3.5 h-3.5" />
                     {assignedVehicle.registration_number}
+                  </span>
+                )}
+                {activeSession.odometer_start != null && (
+                  <span className="text-xs bg-white/15 px-2.5 py-1 rounded-full text-white font-mono font-bold">
+                    Start: {Number(activeSession.odometer_start).toLocaleString()} km
                   </span>
                 )}
               </div>
@@ -418,37 +645,34 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                   {elapsedTime}
                 </div>
                 <span className="text-xs uppercase tracking-wider text-blue-200 font-medium">
-                  Navy Shift Elapsed
+                  {t.navyShiftElapsed}
                 </span>
               </div>
 
               <p className="text-sm text-blue-100 flex items-center gap-1.5">
                 <Clock className="w-4 h-4 text-blue-200" />
-                Shift started at <strong className="text-white font-mono">{formatTimeIST(activeSession.start_time)}</strong> (IST)
+                {t.shiftStartedAt} <strong className="text-white font-mono">{formatTimeIST(activeSession.start_time)}</strong> (IST)
               </p>
             </div>
 
-            {/* ACTION BUTTONS: END NAVY OR SWITCH DIRECTLY TO UBER */}
+            {/* ACTION BUTTONS: END NAVY OR SWITCH DIRECTLY TO UBER (WITH NAVY END ODOMETER) */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full md:w-auto">
-              {/* UBER LOGIN SWITCH (AUTOMATICALLY CLOSES NAVY DUTY) */}
               <button
                 type="button"
-                onClick={() => setIsStartUberModalOpen(true)}
-                className="px-6 py-4 bg-slate-900 hover:bg-black text-white font-bold rounded-2xl shadow-lg transition-all flex items-center justify-center gap-2.5 text-sm border border-slate-700 active:scale-95 group"
-                title="Automatically logout Navy Duty and start Uber duty"
+                onClick={() => openStartModal('UBER')}
+                className="min-h-[54px] px-6 py-4 bg-slate-900 hover:bg-black text-white font-bold rounded-2xl shadow-lg transition-all flex items-center justify-center gap-2.5 text-sm border border-slate-700 active:scale-95 group"
               >
-                <Car className="w-4 h-4 text-emerald-400 group-hover:scale-110 transition-transform" />
-                <span>Switch to Uber Login</span>
+                <Car className="w-5 h-5 text-emerald-400 group-hover:scale-110 transition-transform" />
+                <span>{t.switchToUberLogin}</span>
               </button>
 
-              {/* LOGOUT NAVY DUTY (FINAL LOGOUT WHEN NOT SWITCHING TO UBER) */}
               <button
                 type="button"
                 onClick={() => openLogoutModal('NAVY')}
-                className="px-6 py-4 bg-white text-rose-700 hover:bg-rose-50 font-bold rounded-2xl shadow-xl transition-all flex items-center justify-center gap-2.5 text-sm border-2 border-rose-200 active:scale-95"
+                className="min-h-[54px] px-6 py-4 bg-white text-rose-700 hover:bg-rose-50 font-bold rounded-2xl shadow-xl transition-all flex items-center justify-center gap-2.5 text-sm border-2 border-rose-200 active:scale-95"
               >
                 <Square className="w-4 h-4 text-rose-600 fill-current" />
-                <span>Logout Navy Duty</span>
+                <span>{t.logoutNavyDuty}</span>
               </button>
             </div>
           </div>
@@ -457,21 +681,26 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
 
       {/* 2. ON UBER DUTY STATE */}
       {isUberActive && (
-        <div className="relative overflow-hidden bg-gradient-to-r from-slate-950 via-slate-900 to-emerald-950 rounded-3xl p-6 sm:p-8 text-white shadow-xl shadow-emerald-950/30 border border-emerald-500/30">
+        <div className="relative overflow-hidden bg-gradient-to-r from-slate-950 via-slate-900 to-emerald-950 rounded-3xl p-5 sm:p-8 text-white shadow-xl shadow-emerald-950/30 border border-emerald-500/30">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div className="space-y-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="flex h-3 w-3 relative">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                   <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-400"></span>
                 </span>
                 <Badge variant="success" size="md" className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40 font-bold uppercase tracking-wider">
-                  UBER DUTY ACTIVE
+                  {t.uberDutyActive}
                 </Badge>
                 {assignedVehicle && (
                   <span className="text-xs bg-white/10 px-2.5 py-1 rounded-full text-emerald-200 flex items-center gap-1 font-mono">
                     <Car className="w-3.5 h-3.5" />
                     {assignedVehicle.registration_number}
+                  </span>
+                )}
+                {activeSession.odometer_start != null && (
+                  <span className="text-xs bg-emerald-500/20 px-2.5 py-1 rounded-full text-emerald-200 font-mono font-bold border border-emerald-500/30">
+                    Start: {Number(activeSession.odometer_start).toLocaleString()} km
                   </span>
                 )}
               </div>
@@ -481,25 +710,24 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                   {elapsedTime}
                 </div>
                 <span className="text-xs uppercase tracking-wider text-emerald-300 font-medium">
-                  Uber Shift Duration
+                  {t.uberShiftDuration}
                 </span>
               </div>
 
               <p className="text-sm text-slate-300 flex items-center gap-1.5">
                 <Clock className="w-4 h-4 text-emerald-400" />
-                Uber login started at <strong className="text-white font-mono">{formatTimeIST(activeSession.start_time)}</strong> (IST)
+                {t.uberLoginStartedAt} <strong className="text-white font-mono">{formatTimeIST(activeSession.start_time)}</strong> (IST)
               </p>
             </div>
 
-            {/* END UBER DUTY BUTTON (PROMPTS FOR CLOSING ODOMETER READING) */}
             <div className="w-full md:w-auto">
               <button
                 type="button"
                 onClick={() => openLogoutModal('UBER')}
-                className="w-full sm:w-auto px-8 py-5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-950 font-black rounded-2xl shadow-xl hover:shadow-2xl transition-all duration-200 flex items-center justify-center gap-3 text-base border border-emerald-300 active:scale-95 group"
+                className="w-full sm:w-auto min-h-[56px] px-8 py-4 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-950 font-black rounded-2xl shadow-xl transition-all duration-200 flex items-center justify-center gap-3 text-base border border-emerald-300 active:scale-95 group"
               >
                 <Gauge className="w-5 h-5 group-hover:scale-110 transition-transform" />
-                <span>LOGOUT UBER &amp; SUBMIT ODOMETER</span>
+                <span>{t.logoutUberSubmitOdo}</span>
               </button>
             </div>
           </div>
@@ -510,78 +738,74 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       {!activeSession && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* NAVY DUTY LOGIN CARD */}
-          <div className="relative overflow-hidden bg-gradient-to-br from-blue-600 via-indigo-600 to-blue-800 rounded-3xl p-6 sm:p-7 text-white shadow-xl shadow-blue-600/20 flex flex-col justify-between">
+          <div className="relative overflow-hidden bg-gradient-to-br from-blue-600 via-indigo-600 to-blue-800 rounded-3xl p-5 sm:p-7 text-white shadow-xl shadow-blue-600/20 flex flex-col justify-between">
             <div>
-              <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center justify-between mb-3">
                 <Badge variant="neutral" size="sm" className="bg-white/20 text-white border-white/30 uppercase tracking-wider">
-                  Navy Contract Shift
+                  {t.navyContractShift}
                 </Badge>
                 <Navigation className="w-6 h-6 text-blue-200 opacity-80" />
               </div>
-              <h3 className="text-2xl font-black tracking-tight">Navy Duty Login</h3>
-              <p className="text-xs text-blue-100 mt-2 leading-relaxed">
-                Start your scheduled Navy Contract fleet duty (10-hour standard shift). Records working hours and vehicle tracking in IST.
-              </p>
+              <h3 className="text-2xl font-black tracking-tight">{t.navyDutyLogin}</h3>
+              <p className="text-xs text-blue-100 mt-2 leading-relaxed">{t.navyDutyDesc}</p>
             </div>
 
-            <div className="mt-6 pt-4 border-t border-white/10 flex items-center justify-between">
+            <div className="mt-5 pt-4 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <span className="text-xs text-blue-200 font-mono">
                 {assignedVehicle ? assignedVehicle.registration_number : 'Assigned Fleet Vehicle'}
               </span>
               <button
                 type="button"
-                onClick={() => setIsStartNavyModalOpen(true)}
-                className="px-5 py-3 rounded-xl bg-white text-blue-700 font-black text-sm hover:bg-blue-50 transition-colors shadow-sm flex items-center gap-2 group active:scale-95"
+                onClick={() => openStartModal('NAVY')}
+                className="w-full sm:w-auto min-h-[50px] px-5 py-3 rounded-xl bg-white text-blue-700 font-black text-sm hover:bg-blue-50 transition-colors shadow-sm flex items-center justify-center gap-2 group active:scale-95"
               >
                 <Play className="w-4 h-4 fill-current group-hover:scale-110 transition-transform" />
-                <span>Start Navy Duty</span>
+                <span>{t.startNavyDuty}</span>
               </button>
             </div>
           </div>
 
           {/* UBER DUTY LOGIN CARD */}
-          <div className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 rounded-3xl p-6 sm:p-7 text-white shadow-xl shadow-emerald-950/20 border border-slate-700/60 flex flex-col justify-between">
+          <div className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 rounded-3xl p-5 sm:p-7 text-white shadow-xl shadow-emerald-950/20 border border-slate-700/60 flex flex-col justify-between">
             <div>
-              <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center justify-between mb-3">
                 <Badge variant="success" size="sm" className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40 uppercase tracking-wider">
-                  On-Demand Platform
+                  {t.onDemandPlatform}
                 </Badge>
                 <Car className="w-6 h-6 text-emerald-400 opacity-80" />
               </div>
               <div className="flex items-center gap-2">
-                <h3 className="text-2xl font-black tracking-tight">Uber Login</h3>
+                <h3 className="text-2xl font-black tracking-tight">{t.uberLogin}</h3>
                 <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-bold px-2 py-0.5 rounded-md uppercase border border-emerald-500/30">
-                  Auto-Handover
+                  {t.autoHandover}
                 </span>
               </div>
-              <p className="text-xs text-slate-300 mt-2 leading-relaxed">
-                Log in to Uber shift. Automatically closes any active Navy Duty and prompts for Daily Total KM run upon shift logout.
-              </p>
+              <p className="text-xs text-slate-300 mt-2 leading-relaxed">{t.uberDutyDesc}</p>
             </div>
 
-            <div className="mt-6 pt-4 border-t border-slate-700 flex items-center justify-between">
+            <div className="mt-5 pt-4 border-t border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <span className="text-xs text-slate-400 font-mono">
                 {assignedVehicle ? assignedVehicle.registration_number : 'Assigned Fleet Vehicle'}
               </span>
               <button
                 type="button"
-                onClick={() => setIsStartUberModalOpen(true)}
-                className="px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-950 font-black text-sm transition-all shadow-sm flex items-center gap-2 group active:scale-95"
+                onClick={() => openStartModal('UBER')}
+                className="w-full sm:w-auto min-h-[50px] px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-950 font-black text-sm transition-all shadow-sm flex items-center justify-center gap-2 group active:scale-95"
               >
                 <Play className="w-4 h-4 fill-current group-hover:scale-110 transition-transform" />
-                <span>Start Uber Duty</span>
+                <span>{t.startUberDuty}</span>
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* MODAL 1: START NAVY DUTY */}
+      {/* MODAL 1: START NAVY DUTY (REQUIRED START ODOMETER + METER PHOTO) */}
       <Modal
         isOpen={isStartNavyModalOpen}
         onClose={() => setIsStartNavyModalOpen(false)}
-        title="Start Navy Duty Shift"
-        subtitle="Confirm vehicle and start timestamp"
+        title={t.startNavyDuty}
+        subtitle="Enter starting meter reading and photo to begin Navy duty"
       >
         <div className="space-y-4">
           <div>
@@ -590,8 +814,8 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
             </label>
             <select
               value={selectedVehicleId}
-              onChange={(e) => setSelectedVehicleId(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              onChange={(e) => handleVehicleSelectForStart(e.target.value)}
+              className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
             >
               {vehicles.map((v) => (
                 <option key={v.id} value={v.id}>
@@ -601,57 +825,146 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
             </select>
           </div>
 
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between text-xs">
+            <div>
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 block">
+                {t.prevLastOdometer}
+              </span>
+              {isLoadingPrevOdo ? (
+                <span className="text-slate-400 italic">{t.checkingPrevOdo}</span>
+              ) : previousOdo ? (
+                <span className="font-mono font-bold text-slate-900 text-sm">
+                  {previousOdo.reading.toLocaleString()} km{' '}
+                  {previousOdo.date ? <span className="text-[11px] font-normal text-slate-500">({previousOdo.date})</span> : null}
+                </span>
+              ) : (
+                <span className="font-semibold text-amber-700">{t.firstBaselineOdo}</span>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-black text-slate-800 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
+              <Gauge className="w-4 h-4 text-blue-600" />
+              <span>{t.startOdometerLabel}</span>
+            </label>
+            <div className="relative">
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.1"
+                min="0.1"
+                value={startOdometer}
+                onChange={(e) => {
+                  setStartOdometer(e.target.value);
+                  setConfirmStartJump600(false);
+                  setStartError('');
+                }}
+                placeholder={previousOdo ? `>= ${previousOdo.reading}` : 'e.g. 20590'}
+                className="w-full min-h-[50px] px-4 py-3 bg-slate-50 border-2 border-blue-500/40 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none"
+                required
+                autoFocus
+              />
+              <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 uppercase">
+                KM
+              </span>
+            </div>
+          </div>
+
+          {hasStartLargeJump && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs space-y-2">
+              <div className="flex items-start gap-2 font-bold">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>{t.jumpOver600Warn} (+{startJumpKm.toLocaleString()} km)</span>
+              </div>
+              <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmStartJump600}
+                  onChange={(e) => setConfirmStartJump600(e.target.checked)}
+                  className="w-4 h-4 rounded border-amber-400 text-amber-600"
+                />
+                <span>{t.confirmJump600Checkbox}</span>
+              </label>
+            </div>
+          )}
+
+          <CameraPhotoInput
+            label={t.meterPhotoRequired}
+            required
+            value={startMeterPhoto}
+            onChange={(val) => {
+              setStartMeterPhoto(val);
+              setStartError('');
+            }}
+            tapText={t.tapToOpenCamera}
+            retakeText={t.retakePhoto}
+            removeText={t.removePhoto}
+            readyText={t.photoReady}
+          />
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
-              Shift Notes (Optional)
+              {t.notesOptional}
             </label>
             <input
               type="text"
               value={startNotes}
               onChange={(e) => setStartNotes(e.target.value)}
               placeholder="e.g. Morning Navy duty shift"
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
             />
           </div>
 
-          <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-100 text-blue-900 text-xs flex items-center gap-2">
+          {startError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-500 flex-shrink-0" />
+              <span>{startError}</span>
+            </div>
+          )}
+
+          <div className="p-3 rounded-xl bg-blue-50 border border-blue-100 text-blue-900 text-xs flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-blue-600 flex-shrink-0" />
-            <span>Navy duty will begin and record working hours in <strong>Asia/Kolkata (IST)</strong>.</span>
+            <span>Navy duty timestamps &amp; dates anchor in <strong>Asia/Kolkata (IST)</strong>.</span>
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
-            <Button variant="outline" onClick={() => setIsStartNavyModalOpen(false)}>
-              Cancel
+            <Button variant="outline" size="lg" onClick={() => setIsStartNavyModalOpen(false)}>
+              {t.cancel}
             </Button>
             <Button
               variant="primary"
+              size="lg"
               onClick={handleStartNavyDuty}
               isLoading={isSubmitting}
               leftIcon={<Play className="w-4 h-4" />}
             >
-              Confirm &amp; Start Navy Duty
+              {t.confirmStartNavy}
             </Button>
           </div>
         </div>
       </Modal>
 
-      {/* MODAL 2: START UBER DUTY (EXPLICIT AUTO-LOGOUT NOTICE IF NAVY IS ACTIVE) */}
+      {/* MODAL 2: START UBER DUTY (WITH MANDATORY NAVY END ODOMETER + PHOTO WHEN SWITCHING FROM NAVY) */}
       <Modal
         isOpen={isStartUberModalOpen}
         onClose={() => setIsStartUberModalOpen(false)}
-        title="Start Uber Duty"
-        subtitle="Confirm vehicle to activate Uber shift"
+        title={isNavyActive ? t.switchToUberLogin : t.startUberDuty}
+        subtitle={
+          isNavyActive
+            ? 'Enter Navy end odometer & meter photo to record Navy KM separately from evening Uber KM'
+            : 'Enter starting meter reading and photo to begin Uber shift'
+        }
       >
         <div className="space-y-4">
-          {/* NOTICE: IF NAVY DUTY IS CURRENTLY ACTIVE */}
           {isNavyActive && (
             <div className="p-4 rounded-2xl bg-amber-500/10 border-2 border-amber-500/30 text-amber-900 text-xs space-y-1.5">
               <div className="flex items-center gap-2 font-black text-amber-800 uppercase tracking-wide">
                 <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0" />
-                <span>Automatic Navy Duty Logout</span>
+                <span>Navy End Odometer Handover</span>
               </div>
               <p className="leading-relaxed">
-                You are currently active on <strong>Navy Duty</strong> ({elapsedTime}). Starting Uber duty will <strong>automatically logout / end your Navy duty session</strong> and timestamp your shift handover in IST.
+                Active <strong>Navy Duty</strong> ({elapsedTime}) will end at this reading, storing morning Navy KM separately from evening Uber KM.
               </p>
             </div>
           )}
@@ -662,8 +975,9 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
             </label>
             <select
               value={selectedVehicleId}
-              onChange={(e) => setSelectedVehicleId(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              disabled={Boolean(isNavyActive)}
+              onChange={(e) => handleVehicleSelectForStart(e.target.value)}
+              className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:opacity-70"
             >
               {vehicles.map((v) => (
                 <option key={v.id} value={v.id}>
@@ -673,94 +987,43 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
             </select>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
-              Uber Shift Notes (Optional)
-            </label>
-            <input
-              type="text"
-              value={startNotes}
-              onChange={(e) => setStartNotes(e.target.value)}
-              placeholder="e.g. Afternoon Uber platform shift"
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-            />
-          </div>
-
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
-            <Button variant="outline" onClick={() => setIsStartUberModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="success"
-              onClick={handleStartUberDuty}
-              isLoading={isSubmitting}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white"
-              leftIcon={<Play className="w-4 h-4" />}
-            >
-              {isNavyActive ? 'Logout Navy & Start Uber' : 'Start Uber Duty'}
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
-      {/* MODAL 3: LOGOUT NAVY DUTY (WITH CLOSING ODOMETER WHEN NOT SWITCHING TO UBER) */}
-      <Modal
-        isOpen={isEndNavyModalOpen}
-        onClose={() => setIsEndNavyModalOpen(false)}
-        title="Logout Navy Duty & Submit Odometer"
-        subtitle="Confirm completion of day & enter vehicle's closing odometer reading"
-      >
-        <div className="space-y-4">
-          <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-2xl flex items-center justify-between text-xs text-blue-900">
-            <div>
-              <span className="font-semibold block">Navy Shift Duration:</span>
-              <span className="font-mono text-base font-extrabold text-blue-900">{elapsedTime}</span>
-            </div>
-            <div className="text-right">
-              <span className="text-slate-500 block">Current Vehicle:</span>
-              <span className="font-mono font-bold text-slate-800">{assignedVehicle?.registration_number || 'Fleet Car'}</span>
-            </div>
-          </div>
-
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between text-xs">
             <div>
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 block">
-                Previous / Yesterday Odometer
+                {t.prevLastOdometer}
               </span>
               {isLoadingPrevOdo ? (
-                <span className="text-slate-400 italic">Checking previous reading...</span>
+                <span className="text-slate-400 italic">{t.checkingPrevOdo}</span>
               ) : previousOdo ? (
                 <span className="font-mono font-bold text-slate-900 text-sm">
                   {previousOdo.reading.toLocaleString()} km{' '}
-                  <span className="font-sans text-[11px] font-normal text-slate-500">
-                    {previousOdo.date ? `(${previousOdo.date})` : '(Vehicle Baseline)'}
-                  </span>
+                  {previousOdo.date ? <span className="text-[11px] font-normal text-slate-500">({previousOdo.date})</span> : null}
                 </span>
               ) : (
-                <span className="font-semibold text-amber-700">
-                  First entry — will set baseline odometer
-                </span>
+                <span className="font-semibold text-amber-700">{t.firstBaselineOdo}</span>
               )}
             </div>
           </div>
 
           <div>
             <label className="block text-xs font-black text-slate-800 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
-              <Gauge className="w-4 h-4 text-blue-600" />
-              <span>Closing Odometer Reading (KM) *</span>
+              <Gauge className="w-4 h-4 text-emerald-600" />
+              <span>{isNavyActive ? t.navyEndOdometerLabel : t.startOdometerLabel}</span>
             </label>
             <div className="relative">
               <input
                 type="number"
+                inputMode="decimal"
                 step="0.1"
                 min="0.1"
-                value={closingOdometer}
+                value={startOdometer}
                 onChange={(e) => {
-                  setClosingOdometer(e.target.value);
-                  setKmError('');
+                  setStartOdometer(e.target.value);
+                  setConfirmStartJump600(false);
+                  setStartError('');
                 }}
-                placeholder={previousOdo ? `e.g. ${previousOdo.reading + 85}` : 'e.g. 48520'}
-                className="w-full px-4 py-3 bg-slate-50 border-2 border-blue-500/40 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+                placeholder={previousOdo ? `>= ${previousOdo.reading}` : 'e.g. 20675'}
+                className="w-full min-h-[50px] px-4 py-3 bg-slate-50 border-2 border-emerald-500/40 focus:border-emerald-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none"
                 required
                 autoFocus
               />
@@ -768,19 +1031,189 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                 KM
               </span>
             </div>
-            {closingOdometer && !isNaN(parseFloat(closingOdometer)) && parseFloat(closingOdometer) > 0 && (
-              <div className="mt-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-semibold flex items-center justify-between">
-                <span>Daily Vehicle Running KM:</span>
-                {previousOdo ? (
-                  <span className="font-mono font-black">
-                    {Math.max(0, parseFloat(closingOdometer) - previousOdo.reading).toFixed(1)} KM
-                  </span>
-                ) : (
-                  <span className="font-mono font-bold">Baseline set ({parseFloat(closingOdometer).toLocaleString()} km)</span>
-                )}
+            {isNavyActive && previousOdo && !isNaN(parsedStartVal) && parsedStartVal >= previousOdo.reading && (
+              <div className="mt-2 p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900 font-semibold flex items-center justify-between">
+                <span>Navy Shift KM:</span>
+                <span className="font-mono font-black">
+                  {(parsedStartVal - previousOdo.reading).toFixed(1)} KM
+                </span>
               </div>
             )}
           </div>
+
+          {hasStartLargeJump && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs space-y-2">
+              <div className="flex items-start gap-2 font-bold">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>{t.jumpOver600Warn} (+{startJumpKm.toLocaleString()} km)</span>
+              </div>
+              <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmStartJump600}
+                  onChange={(e) => setConfirmStartJump600(e.target.checked)}
+                  className="w-4 h-4 rounded border-amber-400 text-amber-600"
+                />
+                <span>{t.confirmJump600Checkbox}</span>
+              </label>
+            </div>
+          )}
+
+          <CameraPhotoInput
+            label={isNavyActive ? t.navyEndMeterPhotoRequired : t.meterPhotoRequired}
+            required
+            value={startMeterPhoto}
+            onChange={(val) => {
+              setStartMeterPhoto(val);
+              setStartError('');
+            }}
+            tapText={t.tapToOpenCamera}
+            retakeText={t.retakePhoto}
+            removeText={t.removePhoto}
+            readyText={t.photoReady}
+          />
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
+              {t.notesOptional}
+            </label>
+            <input
+              type="text"
+              value={startNotes}
+              onChange={(e) => setStartNotes(e.target.value)}
+              placeholder="e.g. Evening Uber platform shift"
+              className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+            />
+          </div>
+
+          {startError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-500 flex-shrink-0" />
+              <span>{startError}</span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
+            <Button variant="outline" size="lg" onClick={() => setIsStartUberModalOpen(false)}>
+              {t.cancel}
+            </Button>
+            <Button
+              variant="success"
+              size="lg"
+              onClick={handleStartUberDuty}
+              isLoading={isSubmitting}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+              leftIcon={<Play className="w-4 h-4" />}
+            >
+              {isNavyActive ? t.logoutNavyStartUber : t.startUberDuty}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* MODAL 3: LOGOUT NAVY DUTY (REQUIRED NAVY END ODOMETER + METER PHOTO) */}
+      <Modal
+        isOpen={isEndNavyModalOpen}
+        onClose={() => setIsEndNavyModalOpen(false)}
+        title={t.logoutNavyDuty}
+        subtitle="Confirm completion & submit Navy end odometer + meter photo"
+      >
+        <div className="space-y-4">
+          <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-2xl flex items-center justify-between text-xs text-blue-900">
+            <div>
+              <span className="font-semibold block">{t.navyShiftElapsed}:</span>
+              <span className="font-mono text-base font-extrabold text-blue-900">{elapsedTime}</span>
+            </div>
+            <div className="text-right">
+              <span className="text-slate-500 block">Vehicle:</span>
+              <span className="font-mono font-bold text-slate-800">{assignedVehicle?.registration_number || 'Fleet Car'}</span>
+            </div>
+          </div>
+
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between text-xs">
+            <div>
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 block">
+                {t.prevLastOdometer}
+              </span>
+              {isLoadingPrevOdo ? (
+                <span className="text-slate-400 italic">{t.checkingPrevOdo}</span>
+              ) : shiftStartAnchor !== null ? (
+                <span className="font-mono font-bold text-slate-900 text-sm">
+                  {shiftStartAnchor.toLocaleString()} km
+                </span>
+              ) : (
+                <span className="font-semibold text-amber-700">{t.firstBaselineOdo}</span>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-black text-slate-800 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
+              <Gauge className="w-4 h-4 text-blue-600" />
+              <span>{t.navyEndOdometerLabel}</span>
+            </label>
+            <div className="relative">
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.1"
+                min="0.1"
+                value={closingOdometer}
+                onChange={(e) => {
+                  setClosingOdometer(e.target.value);
+                  setConfirmEndJump600(false);
+                  setKmError('');
+                }}
+                placeholder={shiftStartAnchor ? `>= ${shiftStartAnchor}` : 'e.g. 48520'}
+                className="w-full min-h-[50px] px-4 py-3 bg-slate-50 border-2 border-blue-500/40 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none"
+                required
+                autoFocus
+              />
+              <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 uppercase">
+                KM
+              </span>
+            </div>
+            {closingOdometer && !isNaN(parsedCloseVal) && parsedCloseVal > 0 && shiftStartAnchor !== null && (
+              <div className="mt-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-semibold flex items-center justify-between">
+                <span>Navy Running KM:</span>
+                <span className="font-mono font-black">
+                  {Math.max(0, parsedCloseVal - shiftStartAnchor).toFixed(1)} KM
+                </span>
+              </div>
+            )}
+          </div>
+
+          {hasEndLargeJump && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs space-y-2">
+              <div className="flex items-start gap-2 font-bold">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>{t.jumpOver600Warn} (+{endJumpKm.toLocaleString()} km)</span>
+              </div>
+              <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmEndJump600}
+                  onChange={(e) => setConfirmEndJump600(e.target.checked)}
+                  className="w-4 h-4 rounded border-amber-400 text-amber-600"
+                />
+                <span>{t.confirmJump600Checkbox}</span>
+              </label>
+            </div>
+          )}
+
+          <CameraPhotoInput
+            label={t.navyEndMeterPhotoRequired}
+            required
+            value={endMeterPhoto}
+            onChange={(val) => {
+              setEndMeterPhoto(val);
+              setKmError('');
+            }}
+            tapText={t.tapToOpenCamera}
+            retakeText={t.retakePhoto}
+            removeText={t.removePhoto}
+            readyText={t.photoReady}
+          />
 
           {kmError && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
@@ -791,48 +1224,49 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
-              Notes (Optional)
+              {t.notesOptional}
             </label>
             <input
               type="text"
               value={navyLogoutNotes}
               onChange={(e) => setNavyLogoutNotes(e.target.value)}
               placeholder="e.g. Navy shift complete, vehicle parked"
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
             />
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
-            <Button variant="outline" onClick={() => setIsEndNavyModalOpen(false)}>
-              Keep Working
+            <Button variant="outline" size="lg" onClick={() => setIsEndNavyModalOpen(false)}>
+              {t.keepWorking}
             </Button>
             <Button
               variant="danger"
+              size="lg"
               onClick={handleEndNavyDuty}
               isLoading={isSubmitting}
               leftIcon={<Square className="w-4 h-4" />}
             >
-              Submit Odometer &amp; Logout Navy
+              {t.submitOdoLogoutNavy}
             </Button>
           </div>
         </div>
       </Modal>
 
-      {/* MODAL 4: LOGOUT UBER DUTY (WITH VEHICLE CLOSING ODOMETER READING) */}
+      {/* MODAL 4: LOGOUT UBER DUTY (CLOSING ODO + PHOTO + EARNINGS + CASH COLLECTED + OPTIONAL SCREENSHOT) */}
       <Modal
         isOpen={isEndUberModalOpen}
         onClose={() => setIsEndUberModalOpen(false)}
-        title="Logout Uber & Submit Odometer Reading"
-        subtitle="Enter current odometer reading to calculate today's vehicle running KM"
+        title={t.logoutUberSubmitOdo}
+        subtitle="Enter closing meter, photo, Uber earnings & cash collected"
       >
         <div className="space-y-4">
           <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between text-xs text-emerald-900">
             <div>
-              <span className="font-semibold block">Uber Shift Duration:</span>
+              <span className="font-semibold block">{t.uberShiftDuration}:</span>
               <span className="font-mono text-base font-extrabold text-emerald-800">{elapsedTime}</span>
             </div>
             <div className="text-right">
-              <span className="text-slate-500 block">Current Vehicle:</span>
+              <span className="text-slate-500 block">Vehicle:</span>
               <span className="font-mono font-bold text-slate-800">{assignedVehicle?.registration_number || 'Fleet Car'}</span>
             </div>
           </div>
@@ -840,43 +1274,40 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between text-xs">
             <div>
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 block">
-                Previous / Yesterday Odometer
+                {activeSession?.odometer_start != null ? 'Uber Shift Start Odometer' : t.prevLastOdometer}
               </span>
               {isLoadingPrevOdo ? (
-                <span className="text-slate-400 italic">Checking previous reading...</span>
-              ) : previousOdo ? (
+                <span className="text-slate-400 italic">{t.checkingPrevOdo}</span>
+              ) : shiftStartAnchor !== null ? (
                 <span className="font-mono font-bold text-slate-900 text-sm">
-                  {previousOdo.reading.toLocaleString()} km{' '}
-                  <span className="font-sans text-[11px] font-normal text-slate-500">
-                    {previousOdo.date ? `(${previousOdo.date})` : '(Vehicle Baseline)'}
-                  </span>
+                  {shiftStartAnchor.toLocaleString()} km
                 </span>
               ) : (
-                <span className="font-semibold text-amber-700">
-                  First entry — will set baseline odometer
-                </span>
+                <span className="font-semibold text-amber-700">{t.firstBaselineOdo}</span>
               )}
             </div>
           </div>
 
-          {/* CLOSING ODOMETER READING INPUT */}
+          {/* CLOSING ODOMETER READING */}
           <div>
             <label className="block text-xs font-black text-slate-800 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
               <Gauge className="w-4 h-4 text-emerald-600" />
-              <span>Closing Odometer Reading (KM) *</span>
+              <span>{t.closingOdometerLabel}</span>
             </label>
             <div className="relative">
               <input
                 type="number"
+                inputMode="decimal"
                 step="0.1"
                 min="0.1"
                 value={closingOdometer}
                 onChange={(e) => {
                   setClosingOdometer(e.target.value);
+                  setConfirmEndJump600(false);
                   setKmError('');
                 }}
-                placeholder={previousOdo ? `e.g. ${previousOdo.reading + 145}` : 'e.g. 48520'}
-                className="w-full px-4 py-3 bg-slate-50 border-2 border-emerald-500/40 focus:border-emerald-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
+                placeholder={shiftStartAnchor ? `>= ${shiftStartAnchor}` : 'e.g. 48520'}
+                className="w-full min-h-[50px] px-4 py-3 bg-slate-50 border-2 border-emerald-500/40 focus:border-emerald-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:outline-none"
                 required
                 autoFocus
               />
@@ -884,29 +1315,59 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                 KM
               </span>
             </div>
-            {closingOdometer && !isNaN(parseFloat(closingOdometer)) && parseFloat(closingOdometer) > 0 && (
+            {closingOdometer && !isNaN(parsedCloseVal) && parsedCloseVal > 0 && shiftStartAnchor !== null && (
               <div className="mt-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-semibold flex items-center justify-between">
-                <span>Daily Vehicle Running KM (Today - Prev):</span>
-                {previousOdo ? (
-                  <span className="font-mono font-black">
-                    {Math.max(0, parseFloat(closingOdometer) - previousOdo.reading).toFixed(1)} KM
-                  </span>
-                ) : (
-                  <span className="font-mono font-bold">Baseline set ({parseFloat(closingOdometer).toLocaleString()} km)</span>
-                )}
+                <span>Evening Uber Shift KM:</span>
+                <span className="font-mono font-black">
+                  {Math.max(0, parsedCloseVal - shiftStartAnchor).toFixed(1)} KM
+                </span>
               </div>
             )}
           </div>
 
-          {/* MANDATORY TODAY'S UBER EARNINGS (₹0 ALLOWED ONLY WITH EXPLICIT CHECKBOX) */}
+          {hasEndLargeJump && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs space-y-2">
+              <div className="flex items-start gap-2 font-bold">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>{t.jumpOver600Warn} (+{endJumpKm.toLocaleString()} km)</span>
+              </div>
+              <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmEndJump600}
+                  onChange={(e) => setConfirmEndJump600(e.target.checked)}
+                  className="w-4 h-4 rounded border-amber-400 text-amber-600"
+                />
+                <span>{t.confirmJump600Checkbox}</span>
+              </label>
+            </div>
+          )}
+
+          {/* REQUIRED METER PHOTO */}
+          <CameraPhotoInput
+            label={t.meterPhotoRequired}
+            required
+            value={endMeterPhoto}
+            onChange={(val) => {
+              setEndMeterPhoto(val);
+              setKmError('');
+            }}
+            tapText={t.tapToOpenCamera}
+            retakeText={t.retakePhoto}
+            removeText={t.removePhoto}
+            readyText={t.photoReady}
+          />
+
+          {/* MANDATORY TODAY'S UBER EARNINGS (₹0 ALLOWED ONLY WITH 'NO TRIPS TODAY') */}
           <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5">
             <label className="block text-xs font-black text-slate-800 uppercase tracking-wider">
-              Today&apos;s Uber Earnings (₹) *
+              {t.todayUberEarningsLabel}
             </label>
             <div className="relative">
               <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 font-bold text-sm">₹</span>
               <input
                 type="number"
+                inputMode="decimal"
                 step="0.01"
                 min="0"
                 disabled={noUberEarningsToday}
@@ -916,7 +1377,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                   setKmError('');
                 }}
                 placeholder="e.g. 1850"
-                className="w-full pl-8 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-base focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                className="w-full min-h-[48px] pl-8 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-base focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
                 required={!noUberEarningsToday}
               />
             </div>
@@ -932,9 +1393,46 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
                 }}
                 className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
               />
-              <span>No earnings today (log ₹0)</span>
+              <span>{t.noTripsTodayCheckbox}</span>
             </label>
           </div>
+
+          {/* REQUIRED CASH COLLECTED FROM RIDERS (CAN BE 0) */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-1.5">
+            <label className="block text-xs font-black text-slate-800 uppercase tracking-wider">
+              {t.cashCollectedLabel}
+            </label>
+            <div className="relative">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 font-bold text-sm">₹</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                min="0"
+                value={cashCollectedInput}
+                onChange={(e) => {
+                  setCashCollectedInput(e.target.value);
+                  setKmError('');
+                }}
+                placeholder="0"
+                className="w-full min-h-[48px] pl-8 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-base focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                required
+              />
+            </div>
+            <p className="text-[11px] text-slate-500">{t.cashCollectedHint}</p>
+          </div>
+
+          {/* OPTIONAL UBER SUMMARY SCREENSHOT */}
+          <CameraPhotoInput
+            label={t.uberScreenshotOptional}
+            value={uberSummaryPhoto}
+            onChange={setUberSummaryPhoto}
+            captureMode="gallery"
+            tapText="Upload Screenshot (Optional)"
+            retakeText={t.retakePhoto}
+            removeText={t.removePhoto}
+            readyText={t.photoReady}
+          />
 
           {kmError && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
@@ -943,32 +1441,32 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
             </div>
           )}
 
-          {/* OPTIONAL NOTES */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
-              Notes / Shift Details (Optional)
+              {t.notesOptional}
             </label>
             <input
               type="text"
               value={uberLogoutNotes}
               onChange={(e) => setUberLogoutNotes(e.target.value)}
-              placeholder="e.g. Full day city trips completed"
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              placeholder="e.g. Evening Uber shift complete"
+              className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
             />
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
-            <Button variant="outline" onClick={() => setIsEndUberModalOpen(false)}>
-              Cancel
+            <Button variant="outline" size="lg" onClick={() => setIsEndUberModalOpen(false)}>
+              {t.keepWorking}
             </Button>
             <Button
               variant="success"
+              size="lg"
               onClick={handleEndUberDuty}
               isLoading={isSubmitting}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white"
               leftIcon={<CheckCircle2 className="w-4 h-4" />}
             >
-              Submit Odometer &amp; Logout Uber
+              {t.submitLogoutUber}
             </Button>
           </div>
         </div>

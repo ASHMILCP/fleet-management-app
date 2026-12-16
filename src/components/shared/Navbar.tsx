@@ -23,10 +23,12 @@ import {
   KeyRound,
   Fuel,
   CalendarDays,
+  Languages,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { AdminProfileModal } from '@/components/admin/AdminProfileModal';
 import { NotificationBell, NotificationToastContainer } from '@/components/notifications/NotificationManager';
+import { useDriverLang } from '@/lib/i18n/driver';
 
 export const Navbar: React.FC = () => {
   const pathname = usePathname();
@@ -34,6 +36,7 @@ export const Navbar: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<Profile | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
+  const { lang, toggleLang } = useDriverLang();
 
   useEffect(() => {
     let active = true;
@@ -179,6 +182,19 @@ export const Navbar: React.FC = () => {
             {/* NOTIFICATION BELL FOR ADMIN */}
             {isAdmin && <NotificationBell />}
 
+            {/* LANGUAGE SWITCH FOR DRIVER */}
+            {!isAdmin && (
+              <button
+                type="button"
+                onClick={toggleLang}
+                title="Switch English / Malayalam"
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-xl border border-emerald-200 transition-colors"
+              >
+                <Languages className="w-3.5 h-3.5 text-emerald-700" />
+                <span>{lang === 'en' ? 'മലയാളം' : 'English'}</span>
+              </button>
+            )}
+
             {/* ADMIN CREDENTIALS BUTTON */}
             {isAdmin && (
               <button
@@ -204,6 +220,17 @@ export const Navbar: React.FC = () => {
 
           {/* MOBILE MENU TOGGLE */}
           <div className="flex md:hidden items-center gap-2">
+            {/* MOBILE LANGUAGE SWITCH FOR DRIVER */}
+            {!isAdmin && (
+              <button
+                type="button"
+                onClick={toggleLang}
+                className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg"
+              >
+                <Languages className="w-3.5 h-3.5" />
+                <span>{lang === 'en' ? 'ML' : 'EN'}</span>
+              </button>
+            )}
             {/* MOBILE NOTIFICATION BELL */}
             {isAdmin && <NotificationBell />}
 

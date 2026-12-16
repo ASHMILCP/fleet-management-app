@@ -3,7 +3,18 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { FleetStore } from '@/lib/store';
-import { AdminSummaryMetrics, DutySession, Profile, Vehicle, Company, Trip, DetailedReportItem, DutySessionReportItem } from '@/types';
+import {
+  AdminSummaryMetrics,
+  DutySession,
+  Profile,
+  Vehicle,
+  Company,
+  Trip,
+  DetailedReportItem,
+  DutySessionReportItem,
+  DriverExpense,
+  ServiceIssueReport,
+} from '@/types';
 import { formatTimeIST, formatTripTime, formatCurrencyINR, getTodayDateIST, calculateWorkingHours, formatDurationMinutes } from '@/lib/timezone';
 import { calculateNavyContractRevenue } from '@/lib/store';
 import { deleteTripAction } from '@/actions/trips';
@@ -36,6 +47,7 @@ import {
   CheckCircle,
   Wrench,
   AlertTriangle,
+  Receipt,
 } from 'lucide-react';
 import { AdminProfileModal } from '@/components/admin/AdminProfileModal';
 import { EditTripModal } from '@/components/admin/EditTripModal';
@@ -74,6 +86,9 @@ export default function AdminDashboard() {
   const [isEditDutyOpen, setIsEditDutyOpen] = useState(false);
   const [isServiceDialogOpen, setIsServiceDialogOpen] = useState(false);
   const [serviceVehicleId, setServiceVehicleId] = useState<string | undefined>(undefined);
+  const [pendingExpensesCount, setPendingExpensesCount] = useState<number>(0);
+  const [pendingExpensesTotal, setPendingExpensesTotal] = useState<number>(0);
+  const [openIssuesCount, setOpenIssuesCount] = useState<number>(0);
 
   // Filter states for Trip Entry Logs
   const [tripDateFilter, setTripDateFilter] = useState<'TODAY' | 'YESTERDAY' | 'WEEK' | 'ALL' | 'CUSTOM'>('WEEK');
@@ -96,7 +111,7 @@ export default function AdminDashboard() {
       await FleetStore.syncWithSupabase();
       const today = getTodayDateIST();
       const monthStart = `${today.slice(0, 7)}-01`;
-      const [data, allSessions, tripsList, monthReportItems, allOdoLogs, allFuelLogs] = await Promise.all([
+      const [data, allSessions, tripsList, monthReportItems, allOdoLogs, allFuelLogs, allExpenses, allIssues] = await Promise.all([
         FleetStore.fetchAdminMetricsAsync(),
         FleetStore.fetchDutySessionsAsync(),
         FleetStore.fetchTripsAsync(),
@@ -109,7 +124,14 @@ export default function AdminDashboard() {
         }),
         FleetStore.fetchOdometerLogsAsync(),
         FleetStore.fetchFuelLogsAsync(),
+        FleetStore.fetchDriverExpensesAsync(),
+        FleetStore.fetchServiceIssuesAsync(),
       ]);
+      const pendingExps: DriverExpense[] = allExpenses.filter((e) => e.status === 'PENDING');
+      setPendingExpensesCount(pendingExps.length);
+      setPendingExpensesTotal(pendingExps.reduce((s, e) => s + Number(e.amount || 0), 0));
+      const openIss: ServiceIssueReport[] = allIssues.filter((i) => i.status === 'REPORTED');
+      setOpenIssuesCount(openIss.length);
       setMetrics(data);
       setActiveSessions(allSessions.filter((s) => s.status === 'ACTIVE' || !s.end_time));
 
@@ -455,6 +477,57 @@ export default function AdminDashboard() {
           variant="purple"
         />
       </div>
+
+      {/* PENDING DRIVER EXPENSES & REPORTED SERVICE ISSUES ALERTS */}
+      {(pendingExpensesCount > 0 || openIssuesCount > 0) && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {pendingExpensesCount > 0 && (
+            <div className="p-4 rounded-2xl border border-purple-200 bg-purple-50 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center shrink-0">
+                  <Receipt className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-sm font-bold text-purple-950">
+                    {pendingExpensesCount} Pending Expense Approval(s)
+                  </div>
+                  <div className="text-xs text-purple-800 font-mono">
+                    Total Pending: {formatCurrencyINR(pendingExpensesTotal)} &bull; Review &amp; add to monthly payout
+                  </div>
+                </div>
+              </div>
+              <Link href="/admin/reports?tab=expenses">
+                <Button variant="primary" size="sm" className="bg-purple-700 hover:bg-purple-800">
+                  Review Expenses
+                </Button>
+              </Link>
+            </div>
+          )}
+
+          {openIssuesCount > 0 && (
+            <div className="p-4 rounded-2xl border border-rose-200 bg-rose-50 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                  <Wrench className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-sm font-bold text-rose-950">
+                    {openIssuesCount} Driver Reported Issue(s) / Service
+                  </div>
+                  <div className="text-xs text-rose-800">
+                    Add repair cost &amp; log to vehicle service history
+                  </div>
+                </div>
+              </div>
+              <Link href="/admin/reports?tab=service">
+                <Button variant="primary" size="sm" className="bg-rose-600 hover:bg-rose-700">
+                  Open Service Tab
+                </Button>
+              </Link>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* VEHICLE 20K SERVICE ALERTS & NEXT SCHEDULE */}
       {vehicles.length > 0 && (() => {

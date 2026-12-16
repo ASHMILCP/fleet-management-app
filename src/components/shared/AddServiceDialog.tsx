@@ -7,6 +7,7 @@ import {
   computeNextServiceMilestone,
   computeVehicleServiceStatus,
   DEFAULT_SERVICE_INTERVAL_KM,
+  DEFAULT_20K_SERVICE_COST,
 } from '@/lib/service';
 import { getTodayDateIST } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
@@ -107,7 +108,7 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
     setResetCycle(true);
     setServiceOdometer(curOdo > 0 ? String(curOdo) : '');
     setNextDueOdometer(curOdo > 0 ? String(computeNextServiceMilestone(curOdo, interval)) : String(interval));
-    setBillAmount('');
+    setBillAmount(String(DEFAULT_20K_SERVICE_COST));
     setWorkshopName('');
     setNotes('');
   }, [isOpen, editingLog, defaultVehicleId, driverId, todayStr]);
@@ -135,6 +136,9 @@ export const AddServiceDialog: React.FC<AddServiceDialogProps> = ({
     setServiceType(nextType);
     const shouldReset = nextType === 'PERIODIC_20K' || nextType === 'OIL_FILTER';
     setResetCycle(shouldReset);
+    if (nextType === 'PERIODIC_20K' && !billAmount.trim()) {
+      setBillAmount(String(DEFAULT_20K_SERVICE_COST));
+    }
     if (shouldReset && serviceOdometer && !isNaN(parseFloat(serviceOdometer))) {
       setNextDueOdometer(
         String(computeNextServiceMilestone(parseFloat(serviceOdometer), currentInterval))

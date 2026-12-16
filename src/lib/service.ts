@@ -1,6 +1,7 @@
 import { Vehicle, VehicleServiceStatus } from '@/types';
 
 export const DEFAULT_SERVICE_INTERVAL_KM = 20000;
+export const DEFAULT_20K_SERVICE_COST = 5500;
 export const SERVICE_DUE_SOON_THRESHOLD_KM = 1000;
 
 /**

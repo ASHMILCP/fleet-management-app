@@ -3,10 +3,12 @@
 import React, { useState, useEffect } from 'react';
 import { Vehicle, VehicleOdometerLog } from '@/types';
 import { FleetStore } from '@/lib/store';
+import { uploadPhotoOrDefer } from '@/lib/storage';
 import { PreviousOdometerResult } from '@/lib/odometer';
 import { getTodayDateIST, getYesterdayDateIST, getDateISTFromTimestamp } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
+import { CameraPhotoInput } from '@/components/shared/CameraPhotoInput';
 import { Gauge, Calendar, Car, CheckCircle2, AlertTriangle, ArrowRight } from 'lucide-react';
 
 interface AddOdometerDialogProps {
@@ -35,6 +37,8 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
   const [vehicleId, setVehicleId] = useState<string>('');
   const [logDate, setLogDate] = useState<string>(todayStr);
   const [closingOdometer, setClosingOdometer] = useState<string>('');
+  const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
+  const [confirmLargeJump, setConfirmLargeJump] = useState<boolean>(false);
   const [notes, setNotes] = useState<string>('');
   const [previousOdo, setPreviousOdo] = useState<PreviousOdometerResult | null>(null);
   const [existingSameDayLog, setExistingSameDayLog] = useState<VehicleOdometerLog | null>(null);
@@ -56,7 +60,9 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
       setVehicleId(editingLog.vehicle_id);
       setLogDate(editingLog.log_date);
       setClosingOdometer(String(editingLog.closing_odometer));
+      setPhotoDataUrl(editingLog.closing_photo_url || null);
       setNotes(editingLog.notes || '');
+      setConfirmLargeJump(false);
       return;
     }
 
@@ -73,6 +79,8 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
     setVehicleId(resolvedVehicleId);
     setLogDate(activeDuty?.start_time ? getDateISTFromTimestamp(activeDuty.start_time) : todayStr);
     setClosingOdometer('');
+    setPhotoDataUrl(null);
+    setConfirmLargeJump(false);
     setNotes('');
   }, [isOpen, editingLog, defaultVehicleId, driverId, todayStr]);
 
@@ -117,6 +125,7 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
     hasValidClosing && previousOdo
       ? parseFloat((parsedClosing - previousOdo.reading).toFixed(1))
       : null;
+  const hasLargeJump = calculatedDailyKm !== null && calculatedDailyKm > 600;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -136,16 +145,33 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
       );
       return;
     }
+    if (hasLargeJump && !confirmLargeJump) {
+      setErrorMsg('Odometer jump exceeds 600 km. Please verify and confirm the checkbox below.');
+      return;
+    }
 
     setIsSubmitting(true);
     try {
+      let closingPhotoUrl: string | null = editingLog?.closing_photo_url || null;
+      if (photoDataUrl) {
+        const up = await uploadPhotoOrDefer(photoDataUrl, {
+          driverId: driverId || 'admin',
+          folder: 'meter-end',
+        });
+        closingPhotoUrl = up.url;
+      }
+      const curUser = FleetStore.getCurrentUser();
       await FleetStore.recordVehicleOdometerAsync({
         vehicle_id: vehicleId,
         driver_id: driverId !== undefined ? driverId : editingLog?.driver_id ?? null,
         duty_session_id: editingLog?.duty_session_id ?? null,
         log_date: logDate,
         closing_odometer: parsedClosing,
+        closing_photo_url: closingPhotoUrl,
         source: mode === 'ADMIN' ? 'ADMIN' : 'MANUAL',
+        editorRole: mode,
+        editorId: curUser?.id,
+        editorName: curUser?.full_name,
         notes: notes.trim() || undefined,
       });
 
@@ -286,15 +312,17 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
           <div className="relative">
             <input
               type="number"
+              inputMode="decimal"
               step="0.1"
               min="0.1"
               value={closingOdometer}
               onChange={(e) => {
                 setClosingOdometer(e.target.value);
+                setConfirmLargeJump(false);
                 setErrorMsg('');
               }}
               placeholder={previousOdo ? `Greater than ${previousOdo.reading}` : 'e.g. 48520'}
-              className="w-full px-4 py-3 bg-slate-50 border-2 border-blue-500/30 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+              className="w-full min-h-[48px] px-4 py-3 bg-slate-50 border-2 border-blue-500/30 focus:border-blue-600 rounded-xl text-slate-900 font-mono font-extrabold text-lg focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
               required
               autoFocus
             />
@@ -335,6 +363,30 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
             </div>
           </div>
         )}
+
+        {hasLargeJump && calculatedDailyKm !== null && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs space-y-2">
+            <div className="flex items-start gap-2 font-bold">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>Large odometer jump detected (+{calculatedDailyKm.toFixed(1)} km). Please verify before saving.</span>
+            </div>
+            <label className="flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={confirmLargeJump}
+                onChange={(e) => setConfirmLargeJump(e.target.checked)}
+                className="w-4 h-4 rounded border-amber-400 text-amber-600"
+              />
+              <span>I verified this reading over 600 km jump</span>
+            </label>
+          </div>
+        )}
+
+        <CameraPhotoInput
+          label="Meter Photo (Camera)"
+          value={photoDataUrl}
+          onChange={setPhotoDataUrl}
+        />
 
         {errorMsg && (
           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">

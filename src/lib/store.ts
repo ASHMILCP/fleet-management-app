@@ -15,6 +15,13 @@ import {
   OdometerLogSource,
   VehicleServiceLog,
   ServiceLogType,
+  DriverExpense,
+  ExpenseType,
+  ExpenseStatus,
+  ServiceIssueReport,
+  ServiceIssueType,
+  ServiceIssueStatus,
+  EditHistoryEntry,
   DriverTodaySummary,
   AdminSummaryMetrics,
   DetailedReportItem,
@@ -50,8 +57,20 @@ import {
   recalculateOdometerChain,
   PreviousOdometerResult,
 } from './odometer';
-import { computeNextServiceMilestone, DEFAULT_SERVICE_INTERVAL_KM } from './service';
+import {
+  computeNextServiceMilestone,
+  DEFAULT_SERVICE_INTERVAL_KM,
+  DEFAULT_20K_SERVICE_COST,
+} from './service';
 import { createClient, isLiveSupabaseConfigured } from './supabase/client';
+import { uploadDataUrlToStorage, isOfflineDataUrl } from './storage';
+import {
+  enqueueOfflineAction,
+  getOfflineQueue,
+  removeOfflineAction,
+  updateOfflineActionError,
+  isDeviceOnline,
+} from './offlineQueue';
 
 export const DEFAULT_NAVY_CONTRACT_SETTINGS: NavyContractSettings = {
   baseHours: 10,
@@ -106,6 +125,8 @@ const STORAGE_KEYS = {
   UBER_EARNINGS: 'fleet_uber_earnings_v1',
   ODOMETER_LOGS: 'fleet_odometer_logs_v1',
   SERVICE_LOGS: 'fleet_vehicle_service_logs_v1',
+  DRIVER_EXPENSES: 'fleet_driver_expenses_v1',
+  SERVICE_ISSUES: 'fleet_service_issues_v1',
   CURRENT_USER: 'fleet_current_user_v1',
   INITIALIZED: 'fleet_initialized_v1',
   DELETED_DRIVERS: 'fleet_deleted_drivers_v1',
@@ -120,6 +141,38 @@ const MIGRATION_KEYS = {
   UBER_EARNINGS: 'fleet_migrated_uber_earnings_v1',
   LOGIN_AUDITS: 'fleet_migrated_login_audits_v1',
 };
+
+export const DRIVER_EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export function isWithin24Hours(createdAt?: string | null): boolean {
+  if (!createdAt) return false;
+  const ts = new Date(createdAt).getTime();
+  if (isNaN(ts)) return false;
+  return Date.now() - ts < DRIVER_EDIT_WINDOW_MS;
+}
+
+export function canDriverModifyEntry(
+  createdAt?: string | null,
+  ownerDriverId?: string | null,
+  currentDriverId?: string | null
+): boolean {
+  if (!ownerDriverId || !currentDriverId || ownerDriverId !== currentDriverId) return false;
+  return isWithin24Hours(createdAt);
+}
+
+export function appendEditHistory(
+  existing: EditHistoryEntry[] | undefined,
+  entry: Omit<EditHistoryEntry, 'edited_at'>
+): EditHistoryEntry[] {
+  const base = Array.isArray(existing) ? existing : [];
+  return [
+    ...base,
+    {
+      edited_at: new Date().toISOString(),
+      ...entry,
+    },
+  ];
+}
 
 export function isDailyTotalKmNote(notes?: string | null): boolean {
   return Boolean(notes && String(notes).toLowerCase().includes('daily total km run'));
@@ -368,6 +421,9 @@ export function parseUberTrip(trip: any): UberEarning | null {
   if (!isUberNote && rawNotes.toLowerCase().includes('daily total km run')) return null;
 
   let amount = 0;
+  let cash_collected = 0;
+  let summary_photo_url: string | null = trip.photo_url || null;
+  let no_trips_today = false;
   let rides_count: number | null = null;
   let cleanNotes = rawNotes;
   let category: UberEntryType = 'UBER_EARNINGS';
@@ -378,6 +434,9 @@ export function parseUberTrip(trip: any): UberEarning | null {
       try {
         const parsed = JSON.parse(match[1]);
         amount = Number(parsed.amount || 0);
+        cash_collected = Number(parsed.cash_collected || 0);
+        no_trips_today = Boolean(parsed.no_trips_today);
+        if (parsed.summary_photo_url) summary_photo_url = parsed.summary_photo_url;
         rides_count = parsed.rides !== undefined ? parsed.rides : null;
         cleanNotes = parsed.notes || '';
         if (parsed.category === 'UBER_RENT' || parsed.category === 'UBER_EARNINGS') {
@@ -393,7 +452,7 @@ export function parseUberTrip(trip: any): UberEarning | null {
     category = 'UBER_RENT';
   }
 
-  if (amount <= 0) {
+  if (amount <= 0 && !no_trips_today) {
     amount = Number(trip.earnings || trip.total_km || trip.entered_km || 0);
   }
 
@@ -403,10 +462,14 @@ export function parseUberTrip(trip: any): UberEarning | null {
     vehicle_id: trip.vehicle_id,
     duty_session_id: trip.duty_session_id,
     amount: amount,
+    cash_collected,
+    summary_photo_url,
+    no_trips_today,
     rides_count: rides_count || (Number(trip.entered_km) > 0 ? Number(trip.entered_km) : null),
     category,
     earnings_date: trip.trip_date || (trip.created_at ? trip.created_at.split('T')[0] : getTodayDateIST()),
     notes: cleanNotes || undefined,
+    edit_history: Array.isArray(trip.edit_history) ? trip.edit_history : undefined,
     created_at: trip.created_at || new Date().toISOString(),
   };
 }
@@ -683,10 +746,12 @@ export class FleetStore {
 
   static async syncWithSupabase(): Promise<void> {
     if (typeof window === 'undefined' || !isLiveSupabaseConfigured()) return;
+    if (!isDeviceOnline()) return;
     try {
+      await this.syncOfflineQueueAsync();
       await this.migrateLocalUberAndLoginAuditsOnceAsync();
       const supabase = createClient();
-      const [vRes, cRes, pRes, dRes, tRes, fRes, drvRes, uRes, odoRes, svcRes] = await Promise.all([
+      const [vRes, cRes, pRes, dRes, tRes, fRes, drvRes, uRes, odoRes, svcRes, expRes, issRes] = await Promise.all([
         supabase.from('vehicles').select('*'),
         supabase.from('companies').select('*'),
         supabase.from('profiles').select('*'),
@@ -697,6 +762,8 @@ export class FleetStore {
         supabase.from('uber_earnings').select('*').then((r) => r, () => ({ data: [] })),
         supabase.from('vehicle_odometer_logs').select('*').order('log_date', { ascending: false }).then((r) => r, () => ({ data: null })),
         supabase.from('vehicle_service_logs').select('*').order('service_date', { ascending: false }).then((r) => r, () => ({ data: null })),
+        supabase.from('driver_expenses').select('*').order('expense_date', { ascending: false }).then((r) => r, () => ({ data: null })),
+        supabase.from('service_issues').select('*').order('report_date', { ascending: false }).then((r) => r, () => ({ data: null })),
       ]);
 
       // 1. VEHICLES SYNC
@@ -913,9 +980,14 @@ export class FleetStore {
             end_time: row.end_time || null,
             status: row.end_time ? 'COMPLETED' : 'ACTIVE',
             total_km: row.total_km !== null && row.total_km !== undefined ? Number(row.total_km) : 0,
+            odometer_start:
+              row.odometer_start !== null && row.odometer_start !== undefined ? Number(row.odometer_start) : null,
+            odometer_start_photo_url: row.odometer_start_photo_url || null,
             odometer_end: row.odometer_end !== null && row.odometer_end !== undefined ? Number(row.odometer_end) : null,
+            odometer_end_photo_url: row.odometer_end_photo_url || null,
             total_working_minutes: row.total_working_minutes ? Number(row.total_working_minutes) : undefined,
             notes: row.notes,
+            edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
             created_at: row.created_at || row.start_time || new Date().toISOString(),
           }));
         setItem(STORAGE_KEYS.DUTY_SESSIONS, cloudSessions);
@@ -984,8 +1056,14 @@ export class FleetStore {
             fuel_type: row.fuel_type || 'CNG',
             amount: fAmt,
             liters_or_kg: liters || null,
+            odometer_reading:
+              row.odometer_reading !== null && row.odometer_reading !== undefined
+                ? Number(row.odometer_reading)
+                : null,
+            bill_photo_url: row.bill_photo_url || null,
             log_date: fDate,
             notes: cleanNotes,
+            edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
             created_at: row.created_at || new Date().toISOString(),
           });
         }
@@ -1034,10 +1112,14 @@ export class FleetStore {
               vehicle_id: row.vehicle_id,
               duty_session_id: row.duty_session_id,
               amount: amt,
+              cash_collected: row.cash_collected !== undefined && row.cash_collected !== null ? Number(row.cash_collected) : 0,
+              summary_photo_url: row.summary_photo_url || null,
+              no_trips_today: Boolean(row.no_trips_today),
               rides_count: row.rides_count || null,
               category: cat,
               earnings_date: eDate,
               notes: row.notes,
+              edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
               created_at: row.created_at || new Date().toISOString(),
             });
           }
@@ -1064,8 +1146,11 @@ export class FleetStore {
                 : null,
             closing_odometer: Number(row.closing_odometer || 0),
             daily_km: Number(row.daily_km || 0),
+            opening_photo_url: row.opening_photo_url || null,
+            closing_photo_url: row.closing_photo_url || null,
             source: (row.source as OdometerLogSource) || 'LOGOUT',
             notes: row.notes || undefined,
+            edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
             created_at: row.created_at || new Date().toISOString(),
             updated_at: row.updated_at || undefined,
           }));
@@ -1095,10 +1180,63 @@ export class FleetStore {
             reset_service_cycle: row.reset_service_cycle !== false,
             workshop_name: row.workshop_name || undefined,
             notes: row.notes || undefined,
+            photo_url: row.photo_url || null,
+            edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
             created_at: row.created_at || new Date().toISOString(),
             updated_at: row.updated_at || undefined,
           }));
         setItem(STORAGE_KEYS.SERVICE_LOGS, cloudService);
+      }
+
+      // 10. DRIVER EXPENSES SYNC
+      if (expRes && Array.isArray(expRes.data)) {
+        const cloudExpenses: DriverExpense[] = expRes.data
+          .filter((row: any) => row && row.id && !deletedIds.has(row.id))
+          .map((row: any) => ({
+            id: row.id,
+            driver_id: row.driver_id,
+            vehicle_id: row.vehicle_id || null,
+            duty_session_id: row.duty_session_id || null,
+            expense_date: row.expense_date || getDateISTFromTimestamp(row.created_at),
+            expense_type: (row.expense_type as ExpenseType) || 'OTHER',
+            amount: Number(row.amount || 0),
+            photo_url: row.photo_url || null,
+            note: row.note || null,
+            status: (row.status as ExpenseStatus) || 'PENDING',
+            reviewed_by: row.reviewed_by || null,
+            reviewed_at: row.reviewed_at || null,
+            rejection_reason: row.rejection_reason || null,
+            edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
+            created_at: row.created_at || new Date().toISOString(),
+            updated_at: row.updated_at || undefined,
+          }));
+        setItem(STORAGE_KEYS.DRIVER_EXPENSES, cloudExpenses);
+      }
+
+      // 11. SERVICE ISSUES SYNC
+      if (issRes && Array.isArray(issRes.data)) {
+        const cloudIssues: ServiceIssueReport[] = issRes.data
+          .filter((row: any) => row && row.id && !deletedIds.has(row.id))
+          .map((row: any) => ({
+            id: row.id,
+            vehicle_id: row.vehicle_id,
+            driver_id: row.driver_id,
+            duty_session_id: row.duty_session_id || null,
+            report_date: row.report_date || getDateISTFromTimestamp(row.created_at),
+            issue_type: (row.issue_type as ServiceIssueType) || 'NOISE_PROBLEM',
+            odometer: Number(row.odometer || 0),
+            note: row.note || null,
+            photo_url: row.photo_url || null,
+            status: (row.status as ServiceIssueStatus) || 'REPORTED',
+            cost_amount: row.cost_amount !== null && row.cost_amount !== undefined ? Number(row.cost_amount) : null,
+            linked_service_log_id: row.linked_service_log_id || null,
+            resolved_by: row.resolved_by || null,
+            resolved_at: row.resolved_at || null,
+            edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
+            created_at: row.created_at || new Date().toISOString(),
+            updated_at: row.updated_at || undefined,
+          }));
+        setItem(STORAGE_KEYS.SERVICE_ISSUES, cloudIssues);
       }
 
       setItem(STORAGE_KEYS.INITIALIZED, 'true');
@@ -1799,110 +1937,252 @@ export class FleetStore {
     driverId: string,
     vehicleId?: string,
     notes?: string,
-    dutyType: DutyType = 'NAVY'
+    dutyType: DutyType = 'NAVY',
+    opts?: {
+      odometerStart?: number;
+      odometerStartPhotoUrl?: string | null;
+      navyEndOdometer?: number;
+      navyEndPhotoUrl?: string | null;
+    }
   ): Promise<DutySession> {
     const nowIso = new Date().toISOString();
     const startIstDate = getDateISTFromTimestamp(nowIso);
+    const parsedStartOdo =
+      opts?.odometerStart !== undefined && opts?.odometerStart !== null && !isNaN(Number(opts.odometerStart))
+        ? parseFloat(Number(opts.odometerStart).toFixed(1))
+        : undefined;
+    const parsedNavyEndOdo =
+      opts?.navyEndOdometer !== undefined && opts?.navyEndOdometer !== null && !isNaN(Number(opts.navyEndOdometer))
+        ? parseFloat(Number(opts.navyEndOdometer).toFixed(1))
+        : undefined;
+
+    const driverObj = this.getDrivers().find((d) => d.id === driverId);
+    const resolvedVehId = vehicleId || driverObj?.assigned_vehicle_id;
+
+    // Validate odometer against last closing reading for that vehicle
+    if (resolvedVehId && (parsedStartOdo !== undefined || parsedNavyEndOdo !== undefined)) {
+      const lastPrev = await this.getPreviousVehicleOdometerAsync(resolvedVehId, startIstDate);
+      const activeLocalNow = this.getActiveDutySession(driverId);
+      const sameDayLog = this.getOdometerLogs().find(
+        (l) => l.vehicle_id === resolvedVehId && l.log_date === startIstDate
+      );
+      const minAllowed = Math.max(
+        lastPrev?.reading ?? 0,
+        Number(sameDayLog?.closing_odometer ?? 0),
+        Number(activeLocalNow?.odometer_start ?? 0)
+      );
+      if (parsedNavyEndOdo !== undefined && minAllowed > 0 && parsedNavyEndOdo < minAllowed) {
+        throw new Error(
+          `Navy end odometer (${parsedNavyEndOdo.toLocaleString()} km) cannot be less than previous reading (${minAllowed.toLocaleString()} km)`
+        );
+      }
+      if (parsedStartOdo !== undefined && minAllowed > 0 && parsedStartOdo < minAllowed) {
+        throw new Error(
+          `Start odometer (${parsedStartOdo.toLocaleString()} km) cannot be less than previous reading (${minAllowed.toLocaleString()} km)`
+        );
+      }
+    }
+
+    const effectiveStartOdo = parsedStartOdo !== undefined ? parsedStartOdo : parsedNavyEndOdo;
+    const effectiveStartPhoto = opts?.odometerStartPhotoUrl ?? opts?.navyEndPhotoUrl ?? null;
+
     const newSession: DutySession = {
       id: generateUUID(),
       driver_id: driverId,
-      vehicle_id: vehicleId,
+      vehicle_id: resolvedVehId,
       duty_type: dutyType,
       session_date: startIstDate,
       start_time: nowIso,
       end_time: null,
       status: 'ACTIVE',
       total_km: 0,
+      odometer_start: effectiveStartOdo ?? null,
+      odometer_start_photo_url: effectiveStartPhoto,
       notes: notes || undefined,
       created_at: nowIso,
     };
 
+    const closeOpenNavySession = async (
+      open: { id: string; start_time?: string; notes?: string | null; vehicle_id?: string | null; odometer_start?: number | null },
+      navyEndVal?: number,
+      navyEndPhoto?: string | null
+    ) => {
+      const diffMs = open.start_time ? new Date(nowIso).getTime() - new Date(open.start_time).getTime() : 0;
+      const totalMinutes = Math.max(0, Math.floor(diffMs / (1000 * 60)));
+      const navyStartDate = open.start_time ? getDateISTFromTimestamp(open.start_time) : startIstDate;
+      const targetVeh = open.vehicle_id || resolvedVehId;
+      let navyKm = 0;
+      if (navyEndVal !== undefined && navyEndVal > 0) {
+        let baseStart = open.odometer_start != null && Number(open.odometer_start) > 0
+          ? Number(open.odometer_start)
+          : null;
+        if (baseStart === null && targetVeh) {
+          const prev = await this.getPreviousVehicleOdometerAsync(targetVeh, navyStartDate);
+          baseStart = prev ? prev.reading : null;
+        }
+        navyKm = baseStart !== null ? Math.max(0, parseFloat((navyEndVal - baseStart).toFixed(1))) : 0;
+
+        if (targetVeh) {
+          await this.recordVehicleOdometerAsync({
+            vehicle_id: targetVeh,
+            driver_id: driverId,
+            duty_session_id: open.id,
+            log_date: navyStartDate,
+            closing_odometer: navyEndVal,
+            closing_photo_url: navyEndPhoto || null,
+            source: 'NAVY_END',
+            notes: `Navy End Odometer (Switched to Uber at ${formatTimeIST(nowIso)})`,
+          });
+        }
+      }
+      const navyRev = calculateNavyContractRevenue(totalMinutes, this.getNavyContractSettings());
+      let autoNote = open.notes || '';
+      autoNote = (autoNote ? `${autoNote} | ` : '') + `[Auto-ended: Switched to Uber at ${formatTimeIST(nowIso)}]`;
+      return {
+        totalMinutes,
+        navyKm,
+        navyRev,
+        autoNote,
+        navyEndVal,
+        navyEndPhoto: navyEndPhoto || null,
+      };
+    };
+
+    let queuedOffline = false;
+
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
-      try {
-        const supabase = createClient();
-        // Ensure driver exists in drivers table
-        const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', driverId).maybeSingle();
-        if (!drvCheck) {
-          const { data: drvUserCheck } = await supabase.from('drivers').select('id').eq('user_id', driverId).maybeSingle();
-          if (!drvUserCheck) {
-            await supabase.from('drivers').insert({
-              id: driverId,
-              user_id: driverId,
-              driver_id_code: 'DRV-' + driverId.slice(0, 6).toUpperCase(),
-              status: 'ACTIVE',
-            });
-          }
-        }
-
-        // Fetch any currently active sessions for this driver to guard against duplicates or unclosed Uber shifts
-        const { data: openSessions } = await supabase
-          .from('duty_sessions')
-          .select('id, driver_id, vehicle_id, start_time, duty_type, session_date, notes, created_at')
-          .eq('driver_id', driverId)
-          .is('end_time', null);
-
-        if (openSessions && openSessions.length > 0) {
-          const existingSame = openSessions.find((o: any) => (o.duty_type || 'NAVY') === dutyType);
-          if (existingSame) {
-            return {
-              id: existingSame.id,
-              driver_id: existingSame.driver_id,
-              vehicle_id: existingSame.vehicle_id,
-              duty_type: (existingSame.duty_type as DutyType) || dutyType,
-              session_date: existingSame.session_date || getDateISTFromTimestamp(existingSame.start_time),
-              start_time: existingSame.start_time,
-              end_time: null,
-              status: 'ACTIVE',
-              total_km: 0,
-              notes: existingSame.notes,
-              created_at: existingSame.created_at || existingSame.start_time,
-            };
+      if (!isDeviceOnline()) {
+        queuedOffline = true;
+      } else {
+        try {
+          const supabase = createClient();
+          // Ensure driver exists in drivers table
+          const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', driverId).maybeSingle();
+          if (!drvCheck) {
+            const { data: drvUserCheck } = await supabase.from('drivers').select('id').eq('user_id', driverId).maybeSingle();
+            if (!drvUserCheck) {
+              await supabase.from('drivers').insert({
+                id: driverId,
+                user_id: driverId,
+                driver_id_code: 'DRV-' + driverId.slice(0, 6).toUpperCase(),
+                status: 'ACTIVE',
+              });
+            }
           }
 
-          for (const open of openSessions) {
-            const prevType = open.duty_type || 'NAVY';
-            if (prevType === 'UBER' && dutyType === 'NAVY') {
-              throw new Error('Please logout your active Uber shift with a closing odometer before starting Navy duty.');
-            }
-            const diffMs = open.start_time ? new Date(nowIso).getTime() - new Date(open.start_time).getTime() : 0;
-            const totalMinutes = Math.max(0, Math.floor(diffMs / (1000 * 60)));
-            let autoNote = open.notes || '';
-            if (prevType === 'NAVY' && dutyType === 'UBER') {
-              autoNote = (autoNote ? `${autoNote} | ` : '') + `[Auto-ended: Switched to Uber at ${formatTimeIST(nowIso)}]`;
+          // Fetch any currently active sessions for this driver to guard against duplicates or unclosed Uber shifts
+          const { data: openSessions } = await supabase
+            .from('duty_sessions')
+            .select('id, driver_id, vehicle_id, start_time, duty_type, session_date, odometer_start, notes, created_at')
+            .eq('driver_id', driverId)
+            .is('end_time', null);
+
+          if (openSessions && openSessions.length > 0) {
+            const existingSame = openSessions.find((o: any) => (o.duty_type || 'NAVY') === dutyType);
+            if (existingSame) {
+              return {
+                id: existingSame.id,
+                driver_id: existingSame.driver_id,
+                vehicle_id: existingSame.vehicle_id,
+                duty_type: (existingSame.duty_type as DutyType) || dutyType,
+                session_date: existingSame.session_date || getDateISTFromTimestamp(existingSame.start_time),
+                start_time: existingSame.start_time,
+                end_time: null,
+                status: 'ACTIVE',
+                total_km: 0,
+                odometer_start:
+                  existingSame.odometer_start !== undefined && existingSame.odometer_start !== null
+                    ? Number(existingSame.odometer_start)
+                    : null,
+                notes: existingSame.notes,
+                created_at: existingSame.created_at || existingSame.start_time,
+              };
             }
 
-            await supabase
-              .from('duty_sessions')
-              .update({
+            for (const open of openSessions) {
+              const prevType = open.duty_type || 'NAVY';
+              if (prevType === 'UBER' && dutyType === 'NAVY') {
+                throw new Error('Please logout your active Uber shift with a closing odometer before starting Navy duty.');
+              }
+              const closed = await closeOpenNavySession(open, parsedNavyEndOdo, opts?.navyEndPhotoUrl);
+              const fullClosePayload: Record<string, any> = {
                 end_time: nowIso,
-                total_working_minutes: totalMinutes,
-                notes: autoNote || undefined,
-              })
-              .eq('id', open.id);
+                total_working_minutes: closed.totalMinutes,
+                total_km: closed.navyKm,
+                base_revenue: closed.navyRev.baseRevenue,
+                extra_minutes: closed.navyRev.extraMinutes,
+                extra_revenue: closed.navyRev.extraRevenue,
+                total_revenue: closed.navyRev.totalRevenue,
+                notes: closed.autoNote || undefined,
+              };
+              if (closed.navyEndVal !== undefined) fullClosePayload.odometer_end = closed.navyEndVal;
+              if (closed.navyEndPhoto) fullClosePayload.odometer_end_photo_url = closed.navyEndPhoto;
+
+              const { error: updErr } = await supabase
+                .from('duty_sessions')
+                .update(fullClosePayload)
+                .eq('id', open.id);
+              if (updErr) {
+                await supabase
+                  .from('duty_sessions')
+                  .update({
+                    end_time: nowIso,
+                    total_working_minutes: closed.totalMinutes,
+                    total_km: closed.navyKm,
+                    notes: closed.autoNote || undefined,
+                  })
+                  .eq('id', open.id);
+              }
+            }
           }
-        }
 
-        const { data, error } = await supabase.from('duty_sessions').insert({
-          id: newSession.id,
-          driver_id: newSession.driver_id,
-          vehicle_id: newSession.vehicle_id,
-          duty_type: newSession.duty_type,
-          session_date: startIstDate,
-          start_time: newSession.start_time,
-          end_time: null,
-          notes: newSession.notes,
-        }).select().single();
+          const coreInsert = {
+            id: newSession.id,
+            driver_id: newSession.driver_id,
+            vehicle_id: newSession.vehicle_id,
+            duty_type: newSession.duty_type,
+            session_date: startIstDate,
+            start_time: newSession.start_time,
+            end_time: null,
+            notes: newSession.notes,
+          };
+          const fullInsert: Record<string, any> = {
+            ...coreInsert,
+            ...(effectiveStartOdo !== undefined ? { odometer_start: effectiveStartOdo } : {}),
+            ...(effectiveStartPhoto ? { odometer_start_photo_url: effectiveStartPhoto } : {}),
+          };
 
-        if (error) {
-          console.error('Supabase start duty insert error:', error);
-        } else if (data) {
-          newSession.id = data.id;
+          let { data, error } = await supabase.from('duty_sessions').insert(fullInsert).select().single();
+          if (error) {
+            const retry = await supabase.from('duty_sessions').insert(coreInsert).select().single();
+            data = retry.data;
+            error = retry.error;
+          }
+
+          if (error) {
+            console.error('Supabase start duty insert error:', error);
+            queuedOffline = true;
+          } else if (data) {
+            newSession.id = data.id;
+          }
+
+          if (resolvedVehId && effectiveStartOdo !== undefined && effectiveStartOdo > 0) {
+            const vehObj = this.getVehicles().find((v) => v.id === resolvedVehId);
+            if (vehObj && effectiveStartOdo > Number(vehObj.current_odometer || 0)) {
+              await supabase
+                .from('vehicles')
+                .update({ current_odometer: effectiveStartOdo })
+                .eq('id', resolvedVehId)
+                .then(() => null, () => null);
+            }
+          }
+        } catch (err: any) {
+          if (err?.message?.includes('closing odometer') || err?.message?.includes('cannot be less than previous')) {
+            throw err;
+          }
+          console.error('Supabase startDutyAsync error:', err);
+          queuedOffline = true;
         }
-      } catch (err: any) {
-        if (err?.message?.includes('closing odometer')) {
-          throw err;
-        }
-        console.error('Supabase startDutyAsync error:', err);
       }
     }
 
@@ -1920,18 +2200,72 @@ export class FleetStore {
       throw new Error('Please logout your active Uber shift with a closing odometer before starting Navy duty.');
     }
 
-    sessions.forEach((s) => {
+    for (const s of sessions) {
       if (s.driver_id === driverId && s.status === 'ACTIVE') {
         s.status = 'COMPLETED';
         s.end_time = nowIso;
         const prevType = s.duty_type || 'NAVY';
+        const diffMs = s.start_time ? new Date(nowIso).getTime() - new Date(s.start_time).getTime() : 0;
+        const mins = Math.max(0, Math.floor(diffMs / (1000 * 60)));
+        s.total_working_minutes = mins;
         if (prevType === 'NAVY' && dutyType === 'UBER') {
+          const rev = calculateNavyContractRevenue(mins, this.getNavyContractSettings());
+          s.base_revenue = rev.baseRevenue;
+          s.extra_minutes = rev.extraMinutes;
+          s.extra_revenue = rev.extraRevenue;
+          s.total_revenue = rev.totalRevenue;
+          if (parsedNavyEndOdo !== undefined) {
+            s.odometer_end = parsedNavyEndOdo;
+            s.odometer_end_photo_url = opts?.navyEndPhotoUrl || null;
+            if (s.odometer_start != null) {
+              s.total_km = Math.max(0, parseFloat((parsedNavyEndOdo - Number(s.odometer_start)).toFixed(1)));
+            }
+            if (resolvedVehId && !isLiveSupabaseConfigured()) {
+              await this.recordVehicleOdometerAsync({
+                vehicle_id: resolvedVehId,
+                driver_id: driverId,
+                duty_session_id: s.id,
+                log_date: getDateISTFromTimestamp(s.start_time),
+                closing_odometer: parsedNavyEndOdo,
+                closing_photo_url: opts?.navyEndPhotoUrl || null,
+                source: 'NAVY_END',
+                notes: `Navy End Odometer (Switched to Uber at ${formatTimeIST(nowIso)})`,
+              });
+            }
+          }
           s.notes = (s.notes ? `${s.notes} | ` : '') + `[Auto-ended: Switched to Uber at ${formatTimeIST(nowIso)}]`;
         }
       }
-    });
+    }
+
+    if (resolvedVehId && effectiveStartOdo !== undefined && effectiveStartOdo > 0) {
+      const vehicles = this.getVehicles();
+      const vIdx = vehicles.findIndex((v) => v.id === resolvedVehId);
+      if (vIdx !== -1 && effectiveStartOdo > Number(vehicles[vIdx].current_odometer || 0)) {
+        vehicles[vIdx] = { ...vehicles[vIdx], current_odometer: effectiveStartOdo };
+        setItem(STORAGE_KEYS.VEHICLES, vehicles);
+      }
+    }
+
     sessions.unshift(newSession);
     setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
+
+    if (queuedOffline) {
+      enqueueOfflineAction({
+        id: generateUUID(),
+        kind: 'START_DUTY',
+        localEntityId: newSession.id,
+        driverId,
+        payload: {
+          vehicleId: resolvedVehId,
+          notes,
+          dutyType,
+          startTime: nowIso,
+          sessionDate: startIstDate,
+          opts,
+        },
+      });
+    }
 
     return newSession;
   }
@@ -1962,7 +2296,8 @@ export class FleetStore {
     driverId: string,
     totalKm?: number,
     notes?: string,
-    odometerReading?: number
+    odometerReading?: number,
+    odometerPhotoUrl?: string | null
   ): Promise<DutySession | null> {
     const sessions = this.getDutySessions();
     const active = sessions.find((s) => s.driver_id === driverId && s.status === 'ACTIVE');
@@ -1991,25 +2326,38 @@ export class FleetStore {
 
     // Validation before saving odometer or Uber Daily KM
     const previousOdo = vehicleId ? await this.getPreviousVehicleOdometerAsync(vehicleId, shiftDate) : null;
-    if (previousOdo && parsedOdo !== undefined && parsedOdo < previousOdo.reading) {
-      throw new Error(
-        `Closing odometer (${parsedOdo.toLocaleString()} km) cannot be less than previous reading (${previousOdo.reading.toLocaleString()} km)`
-      );
-    }
+    const activeStartOdo =
+      active?.odometer_start !== undefined && active?.odometer_start !== null && Number(active.odometer_start) > 0
+        ? Number(active.odometer_start)
+        : null;
     const sameDayOdo = vehicleId
       ? this.getOdometerLogs().find((l) => l.vehicle_id === vehicleId && l.log_date === shiftDate)
       : undefined;
-
-    let candidateDailyKm = parsedKm;
-    if (candidateDailyKm === undefined && parsedOdo !== undefined) {
-      candidateDailyKm = previousOdo ? Math.max(0, parseFloat((parsedOdo - previousOdo.reading).toFixed(1))) : 0;
+    const minBaselineReading = Math.max(
+      previousOdo?.reading ?? 0,
+      activeStartOdo ?? 0,
+      Number(sameDayOdo?.closing_odometer ?? 0)
+    );
+    if (minBaselineReading > 0 && parsedOdo !== undefined && parsedOdo < minBaselineReading) {
+      throw new Error(
+        `Closing odometer (${parsedOdo.toLocaleString()} km) cannot be less than previous reading (${minBaselineReading.toLocaleString()} km)`
+      );
     }
 
-    // Rule 1: Block if km > (closing odometer - previous closing odometer)
+    // Separate Navy KM vs evening Uber KM when active shift has its own odometer_start
+    const shiftBaselineForKm = activeStartOdo !== null ? activeStartOdo : (previousOdo ? previousOdo.reading : null);
+    let candidateDailyKm = parsedKm;
+    if (candidateDailyKm === undefined && parsedOdo !== undefined) {
+      candidateDailyKm = shiftBaselineForKm !== null
+        ? Math.max(0, parseFloat((parsedOdo - shiftBaselineForKm).toFixed(1)))
+        : 0;
+    }
+
+    // Rule 1: Block if km > (closing odometer - baseline odometer)
     if (parsedKm !== undefined && parsedKm > 0) {
       let odoDiff: number | null = null;
-      if (parsedOdo !== undefined && previousOdo) {
-        odoDiff = Math.max(0, parseFloat((parsedOdo - previousOdo.reading).toFixed(1)));
+      if (parsedOdo !== undefined && shiftBaselineForKm !== null) {
+        odoDiff = Math.max(0, parseFloat((parsedOdo - shiftBaselineForKm).toFixed(1)));
       } else if (sameDayOdo && sameDayOdo.opening_odometer !== null && sameDayOdo.opening_odometer !== undefined) {
         odoDiff = Math.max(0, parseFloat((Number(sameDayOdo.closing_odometer) - Number(sameDayOdo.opening_odometer)).toFixed(1)));
       }
@@ -2046,7 +2394,7 @@ export class FleetStore {
           `A Daily KM entry already exists for this vehicle on ${shiftDate}. Delete or edit the existing entry instead of logging a second one.`
         );
       }
-      if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      if (typeof window !== 'undefined' && isLiveSupabaseConfigured() && isDeviceOnline()) {
         const supabaseCheck = createClient();
         const { data: existingDailyRows } = await supabaseCheck
           .from('trips')
@@ -2064,7 +2412,8 @@ export class FleetStore {
       }
     }
 
-    // If closing odometer was provided on final logout of the day, record it & calculate Today - Yesterday KM
+    // Record daily vehicle odometer & calculate total day KM (closing - yesterday closing),
+    // while keeping shift-level parsedKm separated for Navy vs Uber!
     if (parsedOdo !== undefined && vehicleId) {
       const odoResult = await this.recordVehicleOdometerAsync({
         vehicle_id: vehicleId,
@@ -2072,54 +2421,70 @@ export class FleetStore {
         duty_session_id: active?.id || null,
         log_date: shiftDate,
         closing_odometer: parsedOdo,
+        opening_photo_url: active?.odometer_start_photo_url || null,
+        closing_photo_url: odometerPhotoUrl || null,
         source: 'LOGOUT',
         notes: notes || `${(active?.duty_type || 'NAVY') === 'UBER' ? 'Uber' : 'Navy'} Final Logout Odometer`,
       });
-      if (odoResult.dailyKm > 0 || parsedKm === undefined) {
-        parsedKm = odoResult.dailyKm;
+      if (parsedKm === undefined) {
+        if (activeStartOdo !== null) {
+          parsedKm = Math.max(0, parseFloat((parsedOdo - activeStartOdo).toFixed(1)));
+        } else if (odoResult.dailyKm > 0) {
+          parsedKm = odoResult.dailyKm;
+        }
       }
     }
 
     const isNavy = (active?.duty_type || 'NAVY') === 'NAVY';
     const navyRev = isNavy ? calculateNavyContractRevenue(totalMinutes, this.getNavyContractSettings()) : null;
+    let queuedOffline = false;
 
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
-      try {
-        const supabase = createClient();
+      if (!isDeviceOnline()) {
+        queuedOffline = true;
+      } else {
+        try {
+          const supabase = createClient();
 
-        const updatedNotes = notes
-          ? (active?.notes ? `${active.notes} | ${notes}` : notes)
-          : active?.notes;
+          const updatedNotes = notes
+            ? (active?.notes ? `${active.notes} | ${notes}` : notes)
+            : active?.notes;
 
-        const corePayload: Record<string, any> = {
-          end_time: nowIso,
-          total_working_minutes: totalMinutes,
-        };
-        if (parsedKm !== undefined) corePayload.total_km = parsedKm;
-        if (updatedNotes) corePayload.notes = updatedNotes;
+          const corePayload: Record<string, any> = {
+            end_time: nowIso,
+            total_working_minutes: totalMinutes,
+          };
+          if (parsedKm !== undefined) corePayload.total_km = parsedKm;
+          if (updatedNotes) corePayload.notes = updatedNotes;
 
-        const fullPayload: Record<string, any> = { ...corePayload };
-        if (parsedOdo !== undefined) fullPayload.odometer_end = parsedOdo;
-        if (navyRev) {
-          fullPayload.base_revenue = navyRev.baseRevenue;
-          fullPayload.extra_minutes = navyRev.extraMinutes;
-          fullPayload.extra_revenue = navyRev.extraRevenue;
-          fullPayload.total_revenue = navyRev.totalRevenue;
-        }
-
-        const runUpdate = async (payload: Record<string, any>) => {
-          if (active?.id) {
-            return supabase.from('duty_sessions').update(payload).eq('id', active.id);
+          const fullPayload: Record<string, any> = { ...corePayload };
+          if (parsedOdo !== undefined) fullPayload.odometer_end = parsedOdo;
+          if (odometerPhotoUrl) fullPayload.odometer_end_photo_url = odometerPhotoUrl;
+          if (navyRev) {
+            fullPayload.base_revenue = navyRev.baseRevenue;
+            fullPayload.extra_minutes = navyRev.extraMinutes;
+            fullPayload.extra_revenue = navyRev.extraRevenue;
+            fullPayload.total_revenue = navyRev.totalRevenue;
           }
-          return supabase.from('duty_sessions').update(payload).eq('driver_id', driverId).is('end_time', null);
-        };
 
-        const { error } = await runUpdate(fullPayload);
-        if (error) {
-          await runUpdate(corePayload);
+          const runUpdate = async (payload: Record<string, any>) => {
+            if (active?.id) {
+              return supabase.from('duty_sessions').update(payload).eq('id', active.id);
+            }
+            return supabase.from('duty_sessions').update(payload).eq('driver_id', driverId).is('end_time', null);
+          };
+
+          const { error } = await runUpdate(fullPayload);
+          if (error) {
+            const retry = await runUpdate(corePayload);
+            if (retry.error) {
+              queuedOffline = true;
+            }
+          }
+        } catch (err) {
+          console.error('Supabase endDutyAsync error:', err);
+          queuedOffline = true;
         }
-      } catch (err) {
-        console.error('Supabase endDutyAsync error:', err);
       }
     }
 
@@ -2135,11 +2500,30 @@ export class FleetStore {
       }
       if (parsedKm !== undefined) active.total_km = parsedKm;
       if (parsedOdo !== undefined) active.odometer_end = parsedOdo;
+      if (odometerPhotoUrl) active.odometer_end_photo_url = odometerPhotoUrl;
       if (notes) active.notes = active.notes ? `${active.notes} | ${notes}` : notes;
       setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
 
-      // If logging out of Uber with calculated Daily KM run today, also record it as an Uber platform trip log
-      // so it populates Daily KM ledgers on both portals without changing odometer totals
+      if (queuedOffline) {
+        enqueueOfflineAction({
+          id: generateUUID(),
+          kind: 'END_DUTY',
+          localEntityId: active.id,
+          driverId,
+          payload: {
+            sessionId: active.id,
+            endTime: nowIso,
+            totalMinutes,
+            totalKm: parsedKm,
+            odometerEnd: parsedOdo,
+            odometerEndPhotoUrl: odometerPhotoUrl || null,
+            notes: active.notes,
+            navyRev,
+          },
+        });
+      }
+
+      // If logging out of Uber with calculated shift KM run, also record it as an Uber platform trip log
       if (active.duty_type === 'UBER' && parsedKm && parsedKm > 0) {
         const companies = this.getCompanies();
         const uberComp = companies.find((c) => (c.name || '').toLowerCase().includes('uber'));
@@ -2157,6 +2541,7 @@ export class FleetStore {
             multiplier: 1,
             total_km: parsedKm,
             trip_date: shiftDate,
+            photo_url: odometerPhotoUrl || null,
             notes: `Daily Total KM Run (Uber Shift: ${formatTimeIST(active.start_time)} - ${formatTimeIST(nowIso)})` + (parsedOdo !== undefined ? ` | Odo: ${parsedOdo}` : '') + (notes ? ` | ${notes}` : ''),
           });
         } catch (err) {
@@ -2793,8 +3178,14 @@ export class FleetStore {
               fuel_type: row.fuel_type || 'CNG',
               amount: Number(row.amount || 0),
               liters_or_kg: liters || null,
+              odometer_reading:
+                row.odometer_reading !== null && row.odometer_reading !== undefined
+                  ? Number(row.odometer_reading)
+                  : null,
+              bill_photo_url: row.bill_photo_url || null,
               log_date: row.expense_date || (row.created_at ? row.created_at.split('T')[0] : getTodayDateIST()),
               notes: cleanNotes,
+              edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
               created_at: row.created_at || new Date().toISOString(),
             };
           });
@@ -2809,54 +3200,94 @@ export class FleetStore {
 
   static async addFuelLogAsync(fuel: Omit<FuelLog, 'id' | 'created_at'> & { created_at?: string }): Promise<FuelLog> {
     const newId = generateUUID();
-    const today = fuel.log_date || getTodayDateIST();
+    const today = fuel.log_date || this.resolveShiftDateIST(fuel.driver_id, fuel.duty_session_id);
+    const parsedOdo =
+      fuel.odometer_reading !== undefined && fuel.odometer_reading !== null && !isNaN(Number(fuel.odometer_reading))
+        ? parseFloat(Number(fuel.odometer_reading).toFixed(1))
+        : null;
+
+    if (parsedOdo !== null && parsedOdo > 0 && fuel.vehicle_id) {
+      const prevOdo = await this.getPreviousVehicleOdometerAsync(fuel.vehicle_id, today);
+      const veh = this.getVehicles().find((v) => v.id === fuel.vehicle_id);
+      const sameDayLog = this.getOdometerLogs().find((l) => l.vehicle_id === fuel.vehicle_id && l.log_date === today);
+      const minReading = Math.max(prevOdo?.reading ?? 0, Number(sameDayLog?.closing_odometer ?? 0), Number(veh?.current_odometer ?? 0));
+      if (minReading > 0 && parsedOdo < minReading) {
+        throw new Error(
+          `Odometer at fill (${parsedOdo.toLocaleString()} km) cannot be less than last reading (${minReading.toLocaleString()} km)`
+        );
+      }
+    }
+
     const newFuel: FuelLog = {
       ...fuel,
       id: newId,
+      odometer_reading: parsedOdo,
+      bill_photo_url: fuel.bill_photo_url || null,
+      edit_history: fuel.edit_history || [],
       log_date: today,
       created_at: fuel.created_at || new Date().toISOString(),
     };
 
+    let queuedOffline = false;
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
-      const supabase = createClient();
+      if (!isDeviceOnline()) {
+        queuedOffline = true;
+      } else {
+        try {
+          const supabase = createClient();
 
-      // Ensure driver exists in drivers table
-      const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', newFuel.driver_id).maybeSingle();
-      if (!drvCheck) {
-        const { data: drvUserCheck } = await supabase.from('drivers').select('id').eq('user_id', newFuel.driver_id).maybeSingle();
-        if (!drvUserCheck) {
-          await supabase.from('drivers').insert({
-            id: newFuel.driver_id,
-            user_id: newFuel.driver_id,
-            driver_id_code: 'DRV-' + newFuel.driver_id.slice(0, 6).toUpperCase(),
-            status: 'ACTIVE',
-          });
+          // Ensure driver exists in drivers table
+          const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', newFuel.driver_id).maybeSingle();
+          if (!drvCheck) {
+            const { data: drvUserCheck } = await supabase.from('drivers').select('id').eq('user_id', newFuel.driver_id).maybeSingle();
+            if (!drvUserCheck) {
+              await supabase.from('drivers').insert({
+                id: newFuel.driver_id,
+                user_id: newFuel.driver_id,
+                driver_id_code: 'DRV-' + newFuel.driver_id.slice(0, 6).toUpperCase(),
+                status: 'ACTIVE',
+              });
+            }
+          }
+
+          const cleanNotes = newFuel.liters_or_kg
+            ? (newFuel.notes ? `${newFuel.liters_or_kg} L/Kg | ${newFuel.notes}` : `${newFuel.liters_or_kg} L/Kg`)
+            : (newFuel.notes || null);
+
+          const coreInsert = {
+            id: newFuel.id,
+            driver_id: newFuel.driver_id,
+            vehicle_id: newFuel.vehicle_id || null,
+            fuel_type: newFuel.fuel_type || 'CNG',
+            amount: newFuel.amount,
+            expense_date: today,
+            created_at: newFuel.created_at,
+            notes: cleanNotes,
+          };
+          const fullInsert: Record<string, any> = {
+            ...coreInsert,
+            ...(parsedOdo !== null ? { odometer_reading: parsedOdo } : {}),
+            ...(newFuel.bill_photo_url ? { bill_photo_url: newFuel.bill_photo_url } : {}),
+          };
+
+          let { data, error } = await supabase.from('fuel_expenses').insert(fullInsert).select().single();
+          if (error) {
+            const retry = await supabase.from('fuel_expenses').insert(coreInsert).select().single();
+            data = retry.data;
+            error = retry.error;
+          }
+
+          if (error) {
+            console.error('Supabase direct fuel insert error:', error);
+            queuedOffline = true;
+          } else if (data) {
+            newFuel.id = data.id;
+            newFuel.created_at = data.created_at || newFuel.created_at;
+          }
+        } catch (err) {
+          console.warn('Supabase addFuelLogAsync offline fallback:', err);
+          queuedOffline = true;
         }
-      }
-
-      const cleanNotes = newFuel.liters_or_kg
-        ? (newFuel.notes ? `${newFuel.liters_or_kg} L/Kg | ${newFuel.notes}` : `${newFuel.liters_or_kg} L/Kg`)
-        : (newFuel.notes || null);
-
-      const { data, error } = await supabase.from('fuel_expenses').insert({
-        id: newFuel.id,
-        driver_id: newFuel.driver_id,
-        vehicle_id: newFuel.vehicle_id || null,
-        fuel_type: newFuel.fuel_type || 'CNG',
-        amount: newFuel.amount,
-        expense_date: today,
-        created_at: newFuel.created_at,
-        notes: cleanNotes,
-      }).select().single();
-
-      if (error) {
-        console.error('Supabase direct fuel insert error:', error);
-        throw new Error(error.message || 'Failed to save fuel expense to cloud database');
-      }
-
-      if (data) {
-        newFuel.id = data.id;
-        newFuel.created_at = data.created_at || newFuel.created_at;
       }
     }
 
@@ -2864,7 +3295,82 @@ export class FleetStore {
     fuelLogs.unshift(newFuel);
     setItem(STORAGE_KEYS.FUEL_LOGS, fuelLogs);
 
+    if (queuedOffline) {
+      enqueueOfflineAction({
+        id: generateUUID(),
+        kind: 'ADD_FUEL',
+        localEntityId: newFuel.id,
+        driverId: newFuel.driver_id,
+        payload: { fuel: newFuel },
+      });
+    }
+
     return newFuel;
+  }
+
+  static async updateFuelLogAsync(
+    id: string,
+    updates: Partial<FuelLog>,
+    editor?: { id: string; name?: string; role: 'ADMIN' | 'DRIVER' }
+  ): Promise<FuelLog | null> {
+    const cleanId = id.startsWith('fuel-') ? id.replace('fuel-', '') : id;
+    const all = this.getFuelLogs();
+    const idx = all.findIndex((f) => f.id === cleanId || f.id === id);
+    if (idx === -1) return null;
+    const existing = all[idx];
+
+    if (editor?.role === 'DRIVER' && !canDriverModifyEntry(existing.created_at, existing.driver_id, editor.id)) {
+      throw new Error('Entries older than 24 hours are read-only for drivers.');
+    }
+
+    const nextHistory = appendEditHistory(existing.edit_history, {
+      edited_by: editor?.id || existing.driver_id,
+      edited_by_name: editor?.name,
+      edited_by_role: editor?.role || 'DRIVER',
+      summary: `Updated fuel (${updates.fuel_type ?? existing.fuel_type}, ₹${updates.amount ?? existing.amount})`,
+      previous: {
+        fuel_type: existing.fuel_type,
+        amount: existing.amount,
+        liters_or_kg: existing.liters_or_kg,
+        odometer_reading: existing.odometer_reading,
+      },
+    });
+
+    const updated: FuelLog = {
+      ...existing,
+      ...updates,
+      edit_history: nextHistory,
+    };
+    all[idx] = updated;
+    setItem(STORAGE_KEYS.FUEL_LOGS, all);
+
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured() && isDeviceOnline()) {
+      try {
+        const supabase = createClient();
+        const cleanNotes = updated.liters_or_kg
+          ? (updated.notes ? `${updated.liters_or_kg} L/Kg | ${updated.notes}` : `${updated.liters_or_kg} L/Kg`)
+          : (updated.notes || null);
+        const corePayload = {
+          fuel_type: updated.fuel_type,
+          amount: updated.amount,
+          expense_date: updated.log_date,
+          notes: cleanNotes,
+        };
+        const fullPayload = {
+          ...corePayload,
+          odometer_reading: updated.odometer_reading ?? null,
+          bill_photo_url: updated.bill_photo_url ?? null,
+          edit_history: nextHistory,
+        };
+        const { error } = await supabase.from('fuel_expenses').update(fullPayload).eq('id', cleanId);
+        if (error) {
+          await supabase.from('fuel_expenses').update(corePayload).eq('id', cleanId);
+        }
+      } catch (err) {
+        console.warn('Supabase updateFuelLogAsync warning:', err);
+      }
+    }
+    return updated;
   }
 
   static addFuelLog(fuel: Omit<FuelLog, 'id' | 'created_at'> & { created_at?: string }): FuelLog {
@@ -3030,9 +3536,14 @@ export class FleetStore {
     duty_session_id?: string | null;
     log_date?: string;
     closing_odometer: number;
+    opening_photo_url?: string | null;
+    closing_photo_url?: string | null;
     source?: OdometerLogSource;
     notes?: string;
     rejectDuplicate?: boolean;
+    editorRole?: 'ADMIN' | 'DRIVER';
+    editorId?: string;
+    editorName?: string;
   }): Promise<{ log: VehicleOdometerLog; dailyKm: number; previousOdometer: number | null }> {
     const logDate = params.log_date || this.resolveShiftDateIST(params.driver_id, params.duty_session_id);
     const closingOdo = parseFloat(Number(params.closing_odometer).toFixed(1));
@@ -3056,9 +3567,28 @@ export class FleetStore {
         `An odometer / Daily KM entry already exists for this vehicle on ${logDate}. Edit the existing entry instead.`
       );
     }
+    if (
+      existingForDate &&
+      params.source === 'MANUAL' &&
+      params.editorRole === 'DRIVER' &&
+      !isWithin24Hours(existingForDate.created_at)
+    ) {
+      throw new Error('Entries older than 24 hours are read-only for drivers.');
+    }
+
     const openingOdo = previous ? parseFloat(Number(previous.reading).toFixed(1)) : null;
     const dailyKm = computeDailyKmFromOdometer(closingOdo, openingOdo);
     const nowIso = new Date().toISOString();
+
+    const nextEditHistory = existingForDate
+      ? appendEditHistory(existingForDate.edit_history, {
+          edited_by: params.editorId || params.driver_id || 'system',
+          edited_by_name: params.editorName,
+          edited_by_role: params.editorRole || (params.source === 'ADMIN' ? 'ADMIN' : 'DRIVER'),
+          summary: `Updated odometer to ${closingOdo.toLocaleString()} km`,
+          previous: { closing_odometer: existingForDate.closing_odometer, daily_km: existingForDate.daily_km },
+        })
+      : [];
 
     const targetLog: VehicleOdometerLog = {
       id: existingForDate?.id || generateUUID(),
@@ -3072,8 +3602,13 @@ export class FleetStore {
       opening_odometer: openingOdo,
       closing_odometer: closingOdo,
       daily_km: dailyKm,
+      opening_photo_url:
+        params.opening_photo_url !== undefined ? params.opening_photo_url : existingForDate?.opening_photo_url || null,
+      closing_photo_url:
+        params.closing_photo_url !== undefined ? params.closing_photo_url : existingForDate?.closing_photo_url || null,
       source: params.source || existingForDate?.source || 'MANUAL',
       notes: params.notes !== undefined ? params.notes : existingForDate?.notes,
+      edit_history: nextEditHistory,
       created_at: existingForDate?.created_at || nowIso,
       updated_at: nowIso,
     };
@@ -3097,67 +3632,95 @@ export class FleetStore {
       setItem(STORAGE_KEYS.VEHICLES, vehicles);
     }
 
+    let queuedOffline = false;
+
     // Sync target log, any affected subsequent days, and vehicle current_odometer to Supabase
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
-      try {
-        const supabase = createClient();
-        const logsToSyncMap = new Map<string, VehicleOdometerLog>();
-        logsToSyncMap.set(finalTargetLog.id, finalTargetLog);
-        for (const c of chain.changedLogs) {
-          logsToSyncMap.set(c.id, c);
-        }
+      if (!isDeviceOnline()) {
+        queuedOffline = true;
+      } else {
+        try {
+          const supabase = createClient();
+          const logsToSyncMap = new Map<string, VehicleOdometerLog>();
+          logsToSyncMap.set(finalTargetLog.id, finalTargetLog);
+          for (const c of chain.changedLogs) {
+            logsToSyncMap.set(c.id, c);
+          }
 
-        const upsertRows = Array.from(logsToSyncMap.values()).map((l) => ({
-          id: l.id,
-          vehicle_id: l.vehicle_id,
-          driver_id: l.driver_id || null,
-          duty_session_id: l.duty_session_id || null,
-          log_date: l.log_date,
-          opening_odometer: l.opening_odometer ?? null,
-          closing_odometer: l.closing_odometer,
-          daily_km: l.daily_km,
-          source: l.source || 'MANUAL',
-          notes: l.notes || null,
-          created_at: l.created_at,
-          updated_at: l.updated_at || nowIso,
-        }));
+          const coreUpsertRows = Array.from(logsToSyncMap.values()).map((l) => ({
+            id: l.id,
+            vehicle_id: l.vehicle_id,
+            driver_id: l.driver_id || null,
+            duty_session_id: l.duty_session_id || null,
+            log_date: l.log_date,
+            opening_odometer: l.opening_odometer ?? null,
+            closing_odometer: l.closing_odometer,
+            daily_km: l.daily_km,
+            source: l.source || 'MANUAL',
+            notes: l.notes || null,
+            created_at: l.created_at,
+            updated_at: l.updated_at || nowIso,
+          }));
+          const fullUpsertRows = Array.from(logsToSyncMap.values()).map((l, idx) => ({
+            ...coreUpsertRows[idx],
+            opening_photo_url: l.opening_photo_url || null,
+            closing_photo_url: l.closing_photo_url || null,
+            edit_history: l.edit_history || [],
+          }));
 
-        await supabase
-          .from('vehicle_odometer_logs')
-          .upsert(upsertRows, { onConflict: 'vehicle_id,log_date' })
-          .then(({ error }) => {
-            if (error) console.warn('Supabase vehicle_odometer_logs upsert skipped/error:', error.message);
-          });
+          const { error: upErr } = await supabase
+            .from('vehicle_odometer_logs')
+            .upsert(fullUpsertRows, { onConflict: 'vehicle_id,log_date' });
+          if (upErr) {
+            const retry = await supabase
+              .from('vehicle_odometer_logs')
+              .upsert(coreUpsertRows, { onConflict: 'vehicle_id,log_date' });
+            if (retry.error) {
+              console.warn('Supabase vehicle_odometer_logs upsert skipped/error:', retry.error.message);
+            }
+          }
 
-        if (chain.latestClosingOdometer !== null) {
-          await supabase
-            .from('vehicles')
-            .update({ current_odometer: chain.latestClosingOdometer })
-            .eq('id', params.vehicle_id)
-            .then(() => null, () => null);
-        }
-
-        if (params.source !== 'LOGOUT' && params.driver_id) {
-          if (finalTargetLog.duty_session_id) {
+          if (chain.latestClosingOdometer !== null) {
             await supabase
-              .from('duty_sessions')
-              .update({ odometer_end: finalTargetLog.closing_odometer, total_km: finalTargetLog.daily_km })
-              .eq('id', finalTargetLog.duty_session_id)
-              .then(() => null, () => null);
-          } else {
-            await supabase
-              .from('duty_sessions')
-              .update({ odometer_end: finalTargetLog.closing_odometer, total_km: finalTargetLog.daily_km })
-              .eq('driver_id', params.driver_id)
-              .eq('session_date', logDate)
-              .eq('duty_type', 'UBER')
-              .gte('total_working_minutes', 10)
+              .from('vehicles')
+              .update({ current_odometer: chain.latestClosingOdometer })
+              .eq('id', params.vehicle_id)
               .then(() => null, () => null);
           }
+
+          if (params.source !== 'LOGOUT' && params.source !== 'NAVY_END' && params.driver_id) {
+            if (finalTargetLog.duty_session_id) {
+              await supabase
+                .from('duty_sessions')
+                .update({ odometer_end: finalTargetLog.closing_odometer, total_km: finalTargetLog.daily_km })
+                .eq('id', finalTargetLog.duty_session_id)
+                .then(() => null, () => null);
+            } else {
+              await supabase
+                .from('duty_sessions')
+                .update({ odometer_end: finalTargetLog.closing_odometer, total_km: finalTargetLog.daily_km })
+                .eq('driver_id', params.driver_id)
+                .eq('session_date', logDate)
+                .eq('duty_type', 'UBER')
+                .gte('total_working_minutes', 10)
+                .then(() => null, () => null);
+            }
+          }
+        } catch (err) {
+          console.warn('Supabase recordVehicleOdometerAsync cloud sync warning:', err);
+          queuedOffline = true;
         }
-      } catch (err) {
-        console.warn('Supabase recordVehicleOdometerAsync cloud sync warning:', err);
       }
+    }
+
+    if (queuedOffline) {
+      enqueueOfflineAction({
+        id: generateUUID(),
+        kind: 'ADD_ODOMETER',
+        localEntityId: finalTargetLog.id,
+        driverId: params.driver_id || '',
+        payload: { log: finalTargetLog },
+      });
     }
 
     return {
@@ -3581,98 +4144,130 @@ export class FleetStore {
     const newId = generateUUID();
     const today = earning.earnings_date || this.resolveShiftDateIST(earning.driver_id, earning.duty_session_id);
     const category: UberEntryType = earning.category || 'UBER_EARNINGS';
+    const cashCollected = parseFloat(Number(earning.cash_collected || 0).toFixed(2));
+    const noTripsToday = Boolean(earning.no_trips_today);
     const newUber: UberEarning = {
       ...earning,
       id: newId,
+      cash_collected: cashCollected,
+      summary_photo_url: earning.summary_photo_url || null,
+      no_trips_today: noTripsToday,
+      edit_history: earning.edit_history || [],
       category,
       earnings_date: today,
       created_at: new Date().toISOString(),
     };
 
     let uberCompanyId = '9047dffb-994d-459f-a221-334cb5296a38';
+    const encodedNotes = `[UBER_EARNINGS:${JSON.stringify({
+      amount: newUber.amount,
+      cash_collected: cashCollected,
+      no_trips_today: noTripsToday,
+      rides: newUber.rides_count || (noTripsToday ? 0 : 1),
+      category: newUber.category,
+      notes: newUber.notes || (newUber.category === 'UBER_RENT' ? 'Uber Rent' : noTripsToday ? 'No trips today (₹0)' : 'Uber Earnings'),
+    })}]`;
+
+    let queuedOffline = false;
 
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
-      try {
-        const supabase = createClient();
+      if (!isDeviceOnline()) {
+        queuedOffline = true;
+      } else {
+        try {
+          const supabase = createClient();
 
-        // Ensure driver exists in drivers table to avoid foreign key violation
-        if (newUber.driver_id) {
-          const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', newUber.driver_id).maybeSingle();
-          if (!drvCheck) {
-            const { data: drvUserCheck } = await supabase.from('drivers').select('id').eq('user_id', newUber.driver_id).maybeSingle();
-            if (!drvUserCheck) {
-              await supabase.from('drivers').insert({
-                id: newUber.driver_id,
-                user_id: newUber.driver_id,
-                driver_id_code: 'DRV-' + newUber.driver_id.slice(0, 6).toUpperCase(),
-                status: 'ACTIVE',
-              }).then(() => null, () => null);
+          // Ensure driver exists in drivers table to avoid foreign key violation
+          if (newUber.driver_id) {
+            const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', newUber.driver_id).maybeSingle();
+            if (!drvCheck) {
+              const { data: drvUserCheck } = await supabase.from('drivers').select('id').eq('user_id', newUber.driver_id).maybeSingle();
+              if (!drvUserCheck) {
+                await supabase.from('drivers').insert({
+                  id: newUber.driver_id,
+                  user_id: newUber.driver_id,
+                  driver_id_code: 'DRV-' + newUber.driver_id.slice(0, 6).toUpperCase(),
+                  status: 'ACTIVE',
+                }).then(() => null, () => null);
+              }
             }
           }
+
+          // Ensure Uber Platform company exists in Supabase
+          const { data: compList } = await supabase.from('companies').select('id, company_name').ilike('company_name', '%uber%').limit(1);
+          if (compList && compList.length > 0) {
+            uberCompanyId = compList[0].id;
+          } else {
+            const { data: newComp } = await supabase.from('companies').insert({
+              id: uberCompanyId,
+              company_name: 'Uber Platform',
+              status: 'ACTIVE',
+              notes: 'UBER_PLATFORM',
+            }).select().single();
+            if (newComp) uberCompanyId = newComp.id;
+          }
+
+          // 1. Persist to trips table in Supabase WITHOUT duty_session_id (immediate cloud visibility across all devices)
+          const coreTripPayload = {
+            id: newUber.id,
+            driver_id: newUber.driver_id,
+            company_id: uberCompanyId,
+            vehicle_id: newUber.vehicle_id || null,
+            trip_date: today,
+            trip_time: getCurrentTimeIST(),
+            created_at: newUber.created_at,
+            entered_km: newUber.rides_count && newUber.rides_count > 0 ? newUber.rides_count : 1,
+            trip_type: 'TWO_SIDE',
+            km_multiplier: 1,
+            total_km: newUber.amount,
+            notes: encodedNotes,
+          };
+          const fullTripPayload = {
+            ...coreTripPayload,
+            ...(newUber.summary_photo_url ? { photo_url: newUber.summary_photo_url } : {}),
+          };
+
+          let { error: tripError } = await supabase.from('trips').upsert(fullTripPayload);
+          if (tripError) {
+            const retry = await supabase.from('trips').upsert(coreTripPayload);
+            tripError = retry.error;
+          }
+          if (tripError) {
+            console.error('Supabase trips uber insert error:', tripError.message);
+            queuedOffline = true;
+          }
+
+          // 2. Also persist directly into dedicated uber_earnings table
+          const coreUberPayload = {
+            id: newUber.id,
+            driver_id: newUber.driver_id,
+            vehicle_id: newUber.vehicle_id || null,
+            duty_session_id: newUber.duty_session_id || null,
+            amount: newUber.amount,
+            rides_count: newUber.rides_count || null,
+            category: newUber.category,
+            earnings_date: today,
+            notes: encodedNotes,
+          };
+          const fullUberPayload = {
+            ...coreUberPayload,
+            cash_collected: cashCollected,
+            no_trips_today: noTripsToday,
+            ...(newUber.summary_photo_url ? { summary_photo_url: newUber.summary_photo_url } : {}),
+          };
+
+          let { error: uberErr } = await supabase.from('uber_earnings').upsert(fullUberPayload, { onConflict: 'id' });
+          if (uberErr && uberErr.code !== 'PGRST205' && uberErr.code !== '42P01') {
+            const retryU = await supabase.from('uber_earnings').upsert(coreUberPayload, { onConflict: 'id' });
+            uberErr = retryU.error;
+          }
+          if (uberErr && uberErr.code !== 'PGRST205' && uberErr.code !== '42P01') {
+            console.warn('Supabase uber_earnings upsert warning:', uberErr.message);
+          }
+        } catch (cloudErr) {
+          console.warn('Supabase addUberEarningAsync offline fallback:', cloudErr);
+          queuedOffline = true;
         }
-
-        // Ensure Uber Platform company exists in Supabase
-        const { data: compList } = await supabase.from('companies').select('id, company_name').ilike('company_name', '%uber%').limit(1);
-        if (compList && compList.length > 0) {
-          uberCompanyId = compList[0].id;
-        } else {
-          const { data: newComp } = await supabase.from('companies').insert({
-            id: uberCompanyId,
-            company_name: 'Uber Platform',
-            status: 'ACTIVE',
-            notes: 'UBER_PLATFORM',
-          }).select().single();
-          if (newComp) uberCompanyId = newComp.id;
-        }
-
-        // 1. Persist to trips table in Supabase WITHOUT duty_session_id (immediate cloud visibility across all devices)
-        const encodedNotes = `[UBER_EARNINGS:${JSON.stringify({
-          amount: newUber.amount,
-          rides: newUber.rides_count || 1,
-          category: newUber.category,
-          notes: newUber.notes || (newUber.category === 'UBER_RENT' ? 'Uber Rent' : 'Uber Earnings'),
-        })}]`;
-
-        const uberTripPayload = {
-          id: newUber.id,
-          driver_id: newUber.driver_id,
-          company_id: uberCompanyId,
-          vehicle_id: newUber.vehicle_id || null,
-          trip_date: today,
-          trip_time: getCurrentTimeIST(),
-          created_at: new Date().toISOString(),
-          entered_km: newUber.rides_count && newUber.rides_count > 0 ? newUber.rides_count : 1,
-          trip_type: 'TWO_SIDE',
-          km_multiplier: 1,
-          total_km: newUber.amount,
-          notes: encodedNotes,
-        };
-
-        const { error: tripError } = await supabase.from('trips').upsert(uberTripPayload);
-        if (tripError) {
-          console.error('Supabase trips uber insert error:', tripError.message);
-          throw new Error(tripError.message || 'Failed to save Uber record to cloud');
-        }
-
-        // 2. Also persist directly into dedicated uber_earnings table
-        const { error: uberErr } = await supabase.from('uber_earnings').upsert({
-          id: newUber.id,
-          driver_id: newUber.driver_id,
-          vehicle_id: newUber.vehicle_id || null,
-          duty_session_id: newUber.duty_session_id || null,
-          amount: newUber.amount,
-          rides_count: newUber.rides_count || null,
-          category: newUber.category,
-          earnings_date: today,
-          notes: encodedNotes,
-        }, { onConflict: 'id' });
-        if (uberErr && uberErr.code !== 'PGRST205' && uberErr.code !== '42P01') {
-          console.warn('Supabase uber_earnings upsert warning:', uberErr.message);
-        }
-
-      } catch (cloudErr) {
-        console.error('Supabase addUberEarningAsync cloud exception:', cloudErr);
-        throw cloudErr;
       }
     }
 
@@ -3694,16 +4289,22 @@ export class FleetStore {
       multiplier: 1,
       total_km: newUber.amount,
       trip_date: today,
-      notes: `[UBER_EARNINGS:${JSON.stringify({
-        amount: newUber.amount,
-        rides: newUber.rides_count || 1,
-        category: newUber.category,
-        notes: newUber.notes || (newUber.category === 'UBER_RENT' ? 'Uber Rent' : 'Uber Earnings'),
-      })}]`,
+      photo_url: newUber.summary_photo_url || null,
+      notes: encodedNotes,
       created_at: newUber.created_at,
     };
     trips.unshift(uberTrip);
     setItem(STORAGE_KEYS.TRIPS, trips);
+
+    if (queuedOffline) {
+      enqueueOfflineAction({
+        id: generateUUID(),
+        kind: 'ADD_UBER_EARNING',
+        localEntityId: newUber.id,
+        driverId: newUber.driver_id,
+        payload: { earning: newUber, uberCompanyId },
+      });
+    }
 
     return newUber;
   }
@@ -3729,23 +4330,49 @@ export class FleetStore {
       vehicle_id?: string | null;
       earnings_date?: string;
       amount?: number;
+      cash_collected?: number;
+      summary_photo_url?: string | null;
+      no_trips_today?: boolean;
       rides_count?: number | null;
       category?: UberEntryType;
       notes?: string | null;
-    }
+    },
+    editor?: { id: string; name?: string; role: 'ADMIN' | 'DRIVER' }
   ): Promise<UberEarning | null> {
     const cleanId = id.startsWith('uber-') ? id.replace('uber-', '') : id;
     const all = this.getUberEarnings();
     const idx = all.findIndex((u) => u.id === cleanId || u.id === id);
     let updated: UberEarning | null = null;
     if (idx !== -1) {
+      const existing = all[idx];
+      if (editor?.role === 'DRIVER' && !canDriverModifyEntry(existing.created_at, existing.driver_id, editor.id)) {
+        throw new Error('Entries older than 24 hours are read-only for drivers.');
+      }
+      const nextHistory = appendEditHistory(existing.edit_history, {
+        edited_by: editor?.id || existing.driver_id,
+        edited_by_name: editor?.name,
+        edited_by_role: editor?.role || 'DRIVER',
+        summary: `Updated Uber ${updates.category || existing.category || 'UBER_EARNINGS'} (₹${updates.amount ?? existing.amount})`,
+        previous: {
+          amount: existing.amount,
+          cash_collected: existing.cash_collected ?? 0,
+          earnings_date: existing.earnings_date,
+        },
+      });
       updated = {
-        ...all[idx],
+        ...existing,
         ...updates,
-        amount: updates.amount !== undefined ? updates.amount : all[idx].amount,
-        category: updates.category || all[idx].category || 'UBER_EARNINGS',
-        vehicle_id: updates.vehicle_id !== undefined ? (updates.vehicle_id || undefined) : all[idx].vehicle_id,
-        notes: updates.notes !== undefined ? (updates.notes || undefined) : all[idx].notes,
+        amount: updates.amount !== undefined ? updates.amount : existing.amount,
+        cash_collected:
+          updates.cash_collected !== undefined ? updates.cash_collected : existing.cash_collected ?? 0,
+        summary_photo_url:
+          updates.summary_photo_url !== undefined ? updates.summary_photo_url : existing.summary_photo_url || null,
+        no_trips_today:
+          updates.no_trips_today !== undefined ? updates.no_trips_today : Boolean(existing.no_trips_today),
+        category: updates.category || existing.category || 'UBER_EARNINGS',
+        vehicle_id: updates.vehicle_id !== undefined ? (updates.vehicle_id || undefined) : existing.vehicle_id,
+        notes: updates.notes !== undefined ? (updates.notes || undefined) : existing.notes,
+        edit_history: nextHistory,
       };
       all[idx] = updated;
       setItem(STORAGE_KEYS.UBER_EARNINGS, all);
@@ -3753,6 +4380,8 @@ export class FleetStore {
 
     const encodedNotes = `[UBER_EARNINGS:${JSON.stringify({
       amount: updates.amount ?? updated?.amount,
+      cash_collected: updates.cash_collected ?? updated?.cash_collected ?? 0,
+      no_trips_today: updates.no_trips_today ?? updated?.no_trips_today ?? false,
       rides: updates.rides_count ?? updated?.rides_count,
       category: updates.category ?? updated?.category ?? 'UBER_EARNINGS',
       notes: updates.notes ?? updated?.notes,
@@ -5566,6 +6195,858 @@ export class FleetStore {
       const tB = new Date(b.login_time).getTime();
       return tB - tA;
     });
+  }
+
+  // ============================================================================
+  // DRIVER EXPENSES (TOLL, PARKING, CAR WASH, SMALL REPAIR, OTHER) & REIMBURSEMENTS
+  // ============================================================================
+  static getDriverExpenses(): DriverExpense[] {
+    const deletedIds = getDeletedEntityIds();
+    const raw = getItem<DriverExpense[]>(STORAGE_KEYS.DRIVER_EXPENSES, []);
+    const seen = new Set<string>();
+    return raw
+      .filter((e) => {
+        if (!e || !e.id || deletedIds.has(e.id)) return false;
+        if (seen.has(e.id)) return false;
+        seen.add(e.id);
+        return true;
+      })
+      .sort((a, b) =>
+        b.expense_date !== a.expense_date
+          ? b.expense_date > a.expense_date
+            ? 1
+            : -1
+          : (b.created_at || '').localeCompare(a.created_at || '')
+      );
+  }
+
+  static async fetchDriverExpensesAsync(): Promise<DriverExpense[]> {
+    if (typeof window === 'undefined' || !isLiveSupabaseConfigured() || !isDeviceOnline()) {
+      return this.getDriverExpenses();
+    }
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase
+        .from('driver_expenses')
+        .select('*')
+        .order('expense_date', { ascending: false });
+      if (!error && Array.isArray(data)) {
+        const deletedIds = getDeletedEntityIds();
+        const mapped: DriverExpense[] = data
+          .filter((r: any) => r && r.id && !deletedIds.has(r.id))
+          .map((r: any) => ({
+            id: r.id,
+            driver_id: r.driver_id,
+            vehicle_id: r.vehicle_id || null,
+            duty_session_id: r.duty_session_id || null,
+            expense_date: r.expense_date || getDateISTFromTimestamp(r.created_at),
+            expense_type: (r.expense_type as ExpenseType) || 'OTHER',
+            amount: Number(r.amount || 0),
+            photo_url: r.photo_url || null,
+            note: r.note || null,
+            status: (r.status as ExpenseStatus) || 'PENDING',
+            reviewed_by: r.reviewed_by || null,
+            reviewed_at: r.reviewed_at || null,
+            rejection_reason: r.rejection_reason || null,
+            edit_history: Array.isArray(r.edit_history) ? r.edit_history : undefined,
+            created_at: r.created_at || new Date().toISOString(),
+            updated_at: r.updated_at || undefined,
+          }));
+        setItem(STORAGE_KEYS.DRIVER_EXPENSES, mapped);
+        return mapped;
+      }
+    } catch (err) {
+      console.warn('Supabase fetchDriverExpensesAsync fallback:', err);
+    }
+    return this.getDriverExpenses();
+  }
+
+  static async addDriverExpenseAsync(params: {
+    driver_id: string;
+    vehicle_id?: string | null;
+    duty_session_id?: string | null;
+    expense_date?: string;
+    expense_type: ExpenseType;
+    amount: number;
+    photo_url?: string | null;
+    note?: string | null;
+  }): Promise<DriverExpense> {
+    const parsedAmt = parseFloat(Number(params.amount).toFixed(2));
+    if (isNaN(parsedAmt) || parsedAmt <= 0) {
+      throw new Error('Please enter a valid expense amount greater than ₹0');
+    }
+    const nowIso = new Date().toISOString();
+    const expenseDate = params.expense_date || this.resolveShiftDateIST(params.driver_id, params.duty_session_id);
+    const activeDuty = params.duty_session_id
+      ? this.getDutySessions().find((s) => s.id === params.duty_session_id)
+      : this.getActiveDutySession(params.driver_id);
+
+    const record: DriverExpense = {
+      id: generateUUID(),
+      driver_id: params.driver_id,
+      vehicle_id: params.vehicle_id !== undefined ? params.vehicle_id : activeDuty?.vehicle_id || null,
+      duty_session_id: params.duty_session_id !== undefined ? params.duty_session_id : activeDuty?.id || null,
+      expense_date: expenseDate,
+      expense_type: params.expense_type,
+      amount: parsedAmt,
+      photo_url: params.photo_url || null,
+      note: params.note?.trim() || null,
+      status: 'PENDING',
+      edit_history: [],
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    let queuedOffline = false;
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      if (!isDeviceOnline()) {
+        queuedOffline = true;
+      } else {
+        try {
+          const supabase = createClient();
+          const { data, error } = await supabase
+            .from('driver_expenses')
+            .insert({
+              id: record.id,
+              driver_id: record.driver_id,
+              vehicle_id: record.vehicle_id,
+              duty_session_id: record.duty_session_id,
+              expense_date: record.expense_date,
+              expense_type: record.expense_type,
+              amount: record.amount,
+              photo_url: record.photo_url,
+              note: record.note,
+              status: 'PENDING',
+              created_at: record.created_at,
+              updated_at: record.updated_at,
+            })
+            .select()
+            .single();
+          if (error) {
+            console.warn('Supabase driver_expenses insert fallback/error:', error.message);
+            queuedOffline = true;
+          } else if (data) {
+            record.id = data.id;
+            record.created_at = data.created_at || record.created_at;
+          }
+        } catch (err) {
+          console.warn('Supabase addDriverExpenseAsync offline fallback:', err);
+          queuedOffline = true;
+        }
+      }
+    }
+
+    const list = [record, ...this.getDriverExpenses().filter((e) => e.id !== record.id)];
+    setItem(STORAGE_KEYS.DRIVER_EXPENSES, list);
+
+    if (queuedOffline) {
+      enqueueOfflineAction({
+        id: generateUUID(),
+        kind: 'ADD_EXPENSE',
+        localEntityId: record.id,
+        driverId: record.driver_id,
+        payload: { expense: record },
+      });
+    }
+
+    return record;
+  }
+
+  static async updateDriverExpenseAsync(
+    id: string,
+    updates: Partial<Pick<DriverExpense, 'expense_type' | 'amount' | 'note' | 'photo_url' | 'expense_date' | 'status'>>,
+    editor: { id: string; name?: string; role: 'ADMIN' | 'DRIVER' }
+  ): Promise<DriverExpense | null> {
+    const list = this.getDriverExpenses();
+    const idx = list.findIndex((e) => e.id === id);
+    if (idx === -1) return null;
+    const existing = list[idx];
+
+    if (editor.role === 'DRIVER') {
+      if (existing.status !== 'PENDING') {
+        throw new Error('Reviewed expenses cannot be edited by drivers.');
+      }
+      if (!canDriverModifyEntry(existing.created_at, existing.driver_id, editor.id)) {
+        throw new Error('Entries older than 24 hours are read-only for drivers.');
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextHistory = appendEditHistory(existing.edit_history, {
+      edited_by: editor.id,
+      edited_by_name: editor.name,
+      edited_by_role: editor.role,
+      summary: `Edited expense (${updates.expense_type ?? existing.expense_type}, ₹${updates.amount ?? existing.amount})`,
+      previous: {
+        expense_type: existing.expense_type,
+        amount: existing.amount,
+        note: existing.note,
+        status: existing.status,
+      },
+    });
+
+    const updated: DriverExpense = {
+      ...existing,
+      ...updates,
+      edit_history: nextHistory,
+      updated_at: nowIso,
+    };
+    list[idx] = updated;
+    setItem(STORAGE_KEYS.DRIVER_EXPENSES, list);
+
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured() && isDeviceOnline()) {
+      try {
+        const supabase = createClient();
+        await supabase
+          .from('driver_expenses')
+          .update({
+            expense_type: updated.expense_type,
+            amount: updated.amount,
+            note: updated.note,
+            photo_url: updated.photo_url,
+            expense_date: updated.expense_date,
+            status: updated.status,
+            edit_history: nextHistory,
+            updated_at: nowIso,
+          })
+          .eq('id', id);
+      } catch (err) {
+        console.warn('Supabase updateDriverExpenseAsync warning:', err);
+      }
+    }
+    return updated;
+  }
+
+  static async reviewDriverExpenseAsync(
+    id: string,
+    decision: 'APPROVED' | 'REJECTED',
+    reviewer: { id: string; name?: string },
+    rejectionReason?: string
+  ): Promise<DriverExpense | null> {
+    const list = this.getDriverExpenses();
+    const idx = list.findIndex((e) => e.id === id);
+    if (idx === -1) return null;
+    const existing = list[idx];
+    const nowIso = new Date().toISOString();
+
+    const nextHistory = appendEditHistory(existing.edit_history, {
+      edited_by: reviewer.id,
+      edited_by_name: reviewer.name || 'Admin',
+      edited_by_role: 'ADMIN',
+      summary: `${decision === 'APPROVED' ? 'Approved' : 'Rejected'} expense${rejectionReason ? `: ${rejectionReason}` : ''}`,
+      previous: { status: existing.status },
+    });
+
+    const updated: DriverExpense = {
+      ...existing,
+      status: decision,
+      reviewed_by: reviewer.id,
+      reviewed_at: nowIso,
+      rejection_reason: decision === 'REJECTED' ? (rejectionReason?.trim() || 'Rejected by admin') : null,
+      edit_history: nextHistory,
+      updated_at: nowIso,
+    };
+    list[idx] = updated;
+    setItem(STORAGE_KEYS.DRIVER_EXPENSES, list);
+
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured() && isDeviceOnline()) {
+      try {
+        const supabase = createClient();
+        await supabase
+          .from('driver_expenses')
+          .update({
+            status: decision,
+            reviewed_by: reviewer.id,
+            reviewed_at: nowIso,
+            rejection_reason: updated.rejection_reason,
+            edit_history: nextHistory,
+            updated_at: nowIso,
+          })
+          .eq('id', id);
+      } catch (err) {
+        console.warn('Supabase reviewDriverExpenseAsync warning:', err);
+      }
+    }
+    return updated;
+  }
+
+  static async deleteDriverExpenseAsync(id: string): Promise<boolean> {
+    markEntityDeleted(id);
+    setItem(
+      STORAGE_KEYS.DRIVER_EXPENSES,
+      this.getDriverExpenses().filter((e) => e.id !== id)
+    );
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured() && isDeviceOnline()) {
+      try {
+        const supabase = createClient();
+        await supabase.from('driver_expenses').delete().eq('id', id);
+      } catch {
+        // ignore offline delete warning
+      }
+    }
+    return true;
+  }
+
+  static getMonthlyApprovedReimbursements(
+    monthPrefix: string,
+    driverId: string = 'ALL'
+  ): { totalApproved: number; totalPending: number; byDriver: Map<string, number> } {
+    const byDriver = new Map<string, number>();
+    let totalApproved = 0;
+    let totalPending = 0;
+    for (const e of this.getDriverExpenses()) {
+      if (!e.expense_date || !e.expense_date.startsWith(monthPrefix)) continue;
+      if (driverId !== 'ALL' && e.driver_id !== driverId) continue;
+      if (e.status === 'APPROVED') {
+        const amt = Number(e.amount || 0);
+        totalApproved += amt;
+        byDriver.set(e.driver_id, (byDriver.get(e.driver_id) || 0) + amt);
+      } else if (e.status === 'PENDING') {
+        totalPending += Number(e.amount || 0);
+      }
+    }
+    return {
+      totalApproved: parseFloat(totalApproved.toFixed(2)),
+      totalPending: parseFloat(totalPending.toFixed(2)),
+      byDriver,
+    };
+  }
+
+  // ============================================================================
+  // SERVICE & ISSUE REPORTS (SERVICE DONE ₹5,500/20K, TYRE, BATTERY, NOISE, ACCIDENT)
+  // ============================================================================
+  static getServiceIssues(): ServiceIssueReport[] {
+    const deletedIds = getDeletedEntityIds();
+    const raw = getItem<ServiceIssueReport[]>(STORAGE_KEYS.SERVICE_ISSUES, []);
+    const seen = new Set<string>();
+    return raw
+      .filter((i) => {
+        if (!i || !i.id || deletedIds.has(i.id)) return false;
+        if (seen.has(i.id)) return false;
+        seen.add(i.id);
+        return true;
+      })
+      .sort((a, b) =>
+        b.report_date !== a.report_date
+          ? b.report_date > a.report_date
+            ? 1
+            : -1
+          : (b.created_at || '').localeCompare(a.created_at || '')
+      );
+  }
+
+  static async fetchServiceIssuesAsync(): Promise<ServiceIssueReport[]> {
+    if (typeof window === 'undefined' || !isLiveSupabaseConfigured() || !isDeviceOnline()) {
+      return this.getServiceIssues();
+    }
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase
+        .from('service_issues')
+        .select('*')
+        .order('report_date', { ascending: false });
+      if (!error && Array.isArray(data)) {
+        const deletedIds = getDeletedEntityIds();
+        const mapped: ServiceIssueReport[] = data
+          .filter((r: any) => r && r.id && !deletedIds.has(r.id))
+          .map((r: any) => ({
+            id: r.id,
+            vehicle_id: r.vehicle_id,
+            driver_id: r.driver_id,
+            duty_session_id: r.duty_session_id || null,
+            report_date: r.report_date || getDateISTFromTimestamp(r.created_at),
+            issue_type: (r.issue_type as ServiceIssueType) || 'NOISE_PROBLEM',
+            odometer: Number(r.odometer || 0),
+            note: r.note || null,
+            photo_url: r.photo_url || null,
+            status: (r.status as ServiceIssueStatus) || 'REPORTED',
+            cost_amount: r.cost_amount !== null && r.cost_amount !== undefined ? Number(r.cost_amount) : null,
+            linked_service_log_id: r.linked_service_log_id || null,
+            resolved_by: r.resolved_by || null,
+            resolved_at: r.resolved_at || null,
+            edit_history: Array.isArray(r.edit_history) ? r.edit_history : undefined,
+            created_at: r.created_at || new Date().toISOString(),
+            updated_at: r.updated_at || undefined,
+          }));
+        setItem(STORAGE_KEYS.SERVICE_ISSUES, mapped);
+        return mapped;
+      }
+    } catch (err) {
+      console.warn('Supabase fetchServiceIssuesAsync fallback:', err);
+    }
+    return this.getServiceIssues();
+  }
+
+  static async reportServiceIssueAsync(params: {
+    vehicle_id: string;
+    driver_id: string;
+    duty_session_id?: string | null;
+    report_date?: string;
+    issue_type: ServiceIssueType;
+    odometer: number;
+    note?: string | null;
+    photo_url?: string | null;
+  }): Promise<ServiceIssueReport> {
+    const parsedOdo = parseFloat(Number(params.odometer).toFixed(1));
+    if (isNaN(parsedOdo) || parsedOdo <= 0) {
+      throw new Error('Please enter a valid odometer reading');
+    }
+    const reportDate = params.report_date || this.resolveShiftDateIST(params.driver_id, params.duty_session_id);
+    const prevOdo = await this.getPreviousVehicleOdometerAsync(params.vehicle_id, reportDate);
+    const veh = this.getVehicles().find((v) => v.id === params.vehicle_id);
+    const minReading = Math.max(prevOdo?.reading ?? 0, Number(veh?.current_odometer ?? 0));
+    if (minReading > 0 && parsedOdo < minReading) {
+      throw new Error(
+        `Odometer (${parsedOdo.toLocaleString()} km) cannot be less than last reading (${minReading.toLocaleString()} km)`
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const activeDuty = params.duty_session_id
+      ? this.getDutySessions().find((s) => s.id === params.duty_session_id)
+      : this.getActiveDutySession(params.driver_id);
+
+    const record: ServiceIssueReport = {
+      id: generateUUID(),
+      vehicle_id: params.vehicle_id,
+      driver_id: params.driver_id,
+      duty_session_id: params.duty_session_id !== undefined ? params.duty_session_id : activeDuty?.id || null,
+      report_date: reportDate,
+      issue_type: params.issue_type,
+      odometer: parsedOdo,
+      note: params.note?.trim() || null,
+      photo_url: params.photo_url || null,
+      status: 'REPORTED',
+      edit_history: [],
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    let queuedOffline = false;
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      if (!isDeviceOnline()) {
+        queuedOffline = true;
+      } else {
+        try {
+          const supabase = createClient();
+          const { data, error } = await supabase
+            .from('service_issues')
+            .insert({
+              id: record.id,
+              vehicle_id: record.vehicle_id,
+              driver_id: record.driver_id,
+              duty_session_id: record.duty_session_id,
+              report_date: record.report_date,
+              issue_type: record.issue_type,
+              odometer: record.odometer,
+              note: record.note,
+              photo_url: record.photo_url,
+              status: 'REPORTED',
+              created_at: record.created_at,
+              updated_at: record.updated_at,
+            })
+            .select()
+            .single();
+          if (error) {
+            console.warn('Supabase service_issues insert fallback/error:', error.message);
+            queuedOffline = true;
+          } else if (data) {
+            record.id = data.id;
+            record.created_at = data.created_at || record.created_at;
+          }
+        } catch (err) {
+          console.warn('Supabase reportServiceIssueAsync offline fallback:', err);
+          queuedOffline = true;
+        }
+      }
+    }
+
+    const list = [record, ...this.getServiceIssues().filter((i) => i.id !== record.id)];
+    setItem(STORAGE_KEYS.SERVICE_ISSUES, list);
+
+    if (queuedOffline) {
+      enqueueOfflineAction({
+        id: generateUUID(),
+        kind: 'ADD_SERVICE_ISSUE',
+        localEntityId: record.id,
+        driverId: record.driver_id,
+        payload: { issue: record },
+      });
+    }
+
+    return record;
+  }
+
+  static async resolveServiceIssueAsync(params: {
+    issueId: string;
+    costAmount?: number;
+    workshopName?: string;
+    notes?: string;
+    adminId: string;
+    adminName?: string;
+  }): Promise<{ issue: ServiceIssueReport; serviceLog: VehicleServiceLog } | null> {
+    const list = this.getServiceIssues();
+    const idx = list.findIndex((i) => i.id === params.issueId);
+    if (idx === -1) return null;
+    const issue = list[idx];
+
+    const defaultCost = issue.issue_type === 'SERVICE_DONE' ? DEFAULT_20K_SERVICE_COST : 0;
+    const costAmt = parseFloat(
+      Number(params.costAmount !== undefined ? params.costAmount : defaultCost).toFixed(2)
+    );
+    if (isNaN(costAmt) || costAmt < 0) {
+      throw new Error('Please enter a valid cost amount');
+    }
+
+    const mappedServiceType: ServiceLogType =
+      issue.issue_type === 'SERVICE_DONE'
+        ? 'PERIODIC_20K'
+        : issue.issue_type === 'TYRE'
+          ? 'BRAKES_TIRES'
+          : issue.issue_type === 'BATTERY' || issue.issue_type === 'ACCIDENT' || issue.issue_type === 'NOISE_PROBLEM'
+            ? 'REPAIR'
+            : 'OTHER';
+
+    const serviceLog = await this.recordVehicleServiceAsync({
+      id: issue.linked_service_log_id || undefined,
+      vehicle_id: issue.vehicle_id,
+      driver_id: issue.driver_id,
+      logged_by_id: params.adminId,
+      logged_by_name: params.adminName || 'Admin',
+      logged_by_role: 'ADMIN',
+      service_date: issue.report_date,
+      service_odometer: issue.odometer,
+      bill_amount: costAmt,
+      service_type: mappedServiceType,
+      reset_service_cycle: issue.issue_type === 'SERVICE_DONE',
+      workshop_name: params.workshopName?.trim() || `Driver Report (${issue.issue_type.replace('_', ' ')})`,
+      notes: params.notes?.trim() || issue.note || undefined,
+    });
+
+    const nowIso = new Date().toISOString();
+    const nextHistory = appendEditHistory(issue.edit_history, {
+      edited_by: params.adminId,
+      edited_by_name: params.adminName || 'Admin',
+      edited_by_role: 'ADMIN',
+      summary: `Resolved with cost ₹${costAmt.toLocaleString()} and updated vehicle service log`,
+      previous: { status: issue.status, cost_amount: issue.cost_amount ?? null },
+    });
+
+    const updatedIssue: ServiceIssueReport = {
+      ...issue,
+      status: 'RESOLVED',
+      cost_amount: costAmt,
+      linked_service_log_id: serviceLog.id,
+      resolved_by: params.adminId,
+      resolved_at: nowIso,
+      edit_history: nextHistory,
+      updated_at: nowIso,
+    };
+
+    list[idx] = updatedIssue;
+    setItem(STORAGE_KEYS.SERVICE_ISSUES, list);
+
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured() && isDeviceOnline()) {
+      try {
+        const supabase = createClient();
+        await supabase
+          .from('service_issues')
+          .update({
+            status: 'RESOLVED',
+            cost_amount: costAmt,
+            linked_service_log_id: serviceLog.id,
+            resolved_by: params.adminId,
+            resolved_at: nowIso,
+            edit_history: nextHistory,
+            updated_at: nowIso,
+          })
+          .eq('id', issue.id);
+      } catch (err) {
+        console.warn('Supabase resolveServiceIssueAsync warning:', err);
+      }
+    }
+
+    return { issue: updatedIssue, serviceLog };
+  }
+
+  static async deleteServiceIssueAsync(id: string): Promise<boolean> {
+    markEntityDeleted(id);
+    setItem(
+      STORAGE_KEYS.SERVICE_ISSUES,
+      this.getServiceIssues().filter((i) => i.id !== id)
+    );
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured() && isDeviceOnline()) {
+      try {
+        const supabase = createClient();
+        await supabase.from('service_issues').delete().eq('id', id);
+      } catch {
+        // ignore offline delete warning
+      }
+    }
+    return true;
+  }
+
+  // ============================================================================
+  // OFFLINE QUEUE REPLAY (UPLOAD QUEUED PHOTOS & ENTRIES WHEN BACK ONLINE)
+  // ============================================================================
+  static async syncOfflineQueueAsync(): Promise<{ synced: number; remaining: number }> {
+    if (typeof window === 'undefined' || !isLiveSupabaseConfigured() || !isDeviceOnline()) {
+      return { synced: 0, remaining: getOfflineQueue().length };
+    }
+    const queue = getOfflineQueue();
+    if (queue.length === 0) return { synced: 0, remaining: 0 };
+
+    const supabase = createClient();
+    let synced = 0;
+
+    for (const item of queue) {
+      try {
+        if (item.kind === 'START_DUTY') {
+          const p = item.payload || {};
+          const opts = { ...(p.opts || {}) };
+          if (isOfflineDataUrl(opts.odometerStartPhotoUrl)) {
+            const uploaded = await uploadDataUrlToStorage(opts.odometerStartPhotoUrl, {
+              driverId: item.driverId,
+              folder: 'meter-start',
+            });
+            if (uploaded) opts.odometerStartPhotoUrl = uploaded;
+          }
+          if (isOfflineDataUrl(opts.navyEndPhotoUrl)) {
+            const uploaded = await uploadDataUrlToStorage(opts.navyEndPhotoUrl, {
+              driverId: item.driverId,
+              folder: 'navy-end',
+            });
+            if (uploaded) opts.navyEndPhotoUrl = uploaded;
+          }
+          const coreInsert = {
+            id: item.localEntityId,
+            driver_id: item.driverId,
+            vehicle_id: p.vehicleId || null,
+            duty_type: p.dutyType || 'NAVY',
+            session_date: p.sessionDate || getDateISTFromTimestamp(p.startTime),
+            start_time: p.startTime,
+            end_time: null,
+            notes: p.notes || null,
+          };
+          const fullInsert = {
+            ...coreInsert,
+            ...(opts.odometerStart !== undefined ? { odometer_start: opts.odometerStart } : {}),
+            ...(opts.odometerStartPhotoUrl ? { odometer_start_photo_url: opts.odometerStartPhotoUrl } : {}),
+          };
+          let { error } = await supabase.from('duty_sessions').upsert(fullInsert, { onConflict: 'id' });
+          if (error) {
+            const retry = await supabase.from('duty_sessions').upsert(coreInsert, { onConflict: 'id' });
+            error = retry.error;
+          }
+          if (error) throw new Error(error.message);
+        } else if (item.kind === 'END_DUTY') {
+          const p = item.payload || {};
+          let endPhoto = p.odometerEndPhotoUrl;
+          if (isOfflineDataUrl(endPhoto)) {
+            const uploaded = await uploadDataUrlToStorage(endPhoto, {
+              driverId: item.driverId,
+              folder: 'meter-end',
+            });
+            if (uploaded) endPhoto = uploaded;
+          }
+          const coreUpd: Record<string, any> = {
+            end_time: p.endTime,
+            total_working_minutes: p.totalMinutes || 0,
+            ...(p.totalKm !== undefined ? { total_km: p.totalKm } : {}),
+            ...(p.notes ? { notes: p.notes } : {}),
+          };
+          const fullUpd: Record<string, any> = {
+            ...coreUpd,
+            ...(p.odometerEnd !== undefined ? { odometer_end: p.odometerEnd } : {}),
+            ...(endPhoto ? { odometer_end_photo_url: endPhoto } : {}),
+            ...(p.navyRev
+              ? {
+                  base_revenue: p.navyRev.baseRevenue,
+                  extra_minutes: p.navyRev.extraMinutes,
+                  extra_revenue: p.navyRev.extraRevenue,
+                  total_revenue: p.navyRev.totalRevenue,
+                }
+              : {}),
+          };
+          let { error } = await supabase.from('duty_sessions').update(fullUpd).eq('id', p.sessionId);
+          if (error) {
+            const retry = await supabase.from('duty_sessions').update(coreUpd).eq('id', p.sessionId);
+            error = retry.error;
+          }
+          if (error) throw new Error(error.message);
+        } else if (item.kind === 'ADD_FUEL') {
+          const fuel: FuelLog = item.payload.fuel;
+          let photoUrl = fuel.bill_photo_url;
+          if (isOfflineDataUrl(photoUrl)) {
+            const uploaded = await uploadDataUrlToStorage(photoUrl!, {
+              driverId: item.driverId,
+              folder: 'fuel',
+            });
+            if (uploaded) photoUrl = uploaded;
+          }
+          const cleanNotes = fuel.liters_or_kg
+            ? (fuel.notes ? `${fuel.liters_or_kg} L/Kg | ${fuel.notes}` : `${fuel.liters_or_kg} L/Kg`)
+            : (fuel.notes || null);
+          const coreFuel = {
+            id: fuel.id,
+            driver_id: fuel.driver_id,
+            vehicle_id: fuel.vehicle_id || null,
+            fuel_type: fuel.fuel_type || 'CNG',
+            amount: fuel.amount,
+            expense_date: fuel.log_date,
+            created_at: fuel.created_at,
+            notes: cleanNotes,
+          };
+          const fullFuel = {
+            ...coreFuel,
+            ...(fuel.odometer_reading != null ? { odometer_reading: fuel.odometer_reading } : {}),
+            ...(photoUrl ? { bill_photo_url: photoUrl } : {}),
+          };
+          let { error } = await supabase.from('fuel_expenses').upsert(fullFuel, { onConflict: 'id' });
+          if (error) {
+            const retry = await supabase.from('fuel_expenses').upsert(coreFuel, { onConflict: 'id' });
+            error = retry.error;
+          }
+          if (error) throw new Error(error.message);
+        } else if (item.kind === 'ADD_ODOMETER') {
+          const l: VehicleOdometerLog = item.payload.log;
+          let openPhoto = l.opening_photo_url;
+          let closePhoto = l.closing_photo_url;
+          if (isOfflineDataUrl(openPhoto)) {
+            const u = await uploadDataUrlToStorage(openPhoto!, { driverId: item.driverId || l.driver_id || 'shared', folder: 'meter-start' });
+            if (u) openPhoto = u;
+          }
+          if (isOfflineDataUrl(closePhoto)) {
+            const u = await uploadDataUrlToStorage(closePhoto!, { driverId: item.driverId || l.driver_id || 'shared', folder: 'meter-end' });
+            if (u) closePhoto = u;
+          }
+          const coreRow = {
+            id: l.id,
+            vehicle_id: l.vehicle_id,
+            driver_id: l.driver_id || null,
+            duty_session_id: l.duty_session_id || null,
+            log_date: l.log_date,
+            opening_odometer: l.opening_odometer ?? null,
+            closing_odometer: l.closing_odometer,
+            daily_km: l.daily_km,
+            source: l.source || 'MANUAL',
+            notes: l.notes || null,
+            created_at: l.created_at,
+            updated_at: l.updated_at || new Date().toISOString(),
+          };
+          const fullRow = {
+            ...coreRow,
+            opening_photo_url: openPhoto || null,
+            closing_photo_url: closePhoto || null,
+          };
+          let { error } = await supabase.from('vehicle_odometer_logs').upsert(fullRow, { onConflict: 'vehicle_id,log_date' });
+          if (error) {
+            const retry = await supabase.from('vehicle_odometer_logs').upsert(coreRow, { onConflict: 'vehicle_id,log_date' });
+            error = retry.error;
+          }
+          if (error) throw new Error(error.message);
+        } else if (item.kind === 'ADD_UBER_EARNING') {
+          const u: UberEarning = item.payload.earning;
+          const compId = item.payload.uberCompanyId || '9047dffb-994d-459f-a221-334cb5296a38';
+          let summaryUrl = u.summary_photo_url;
+          if (isOfflineDataUrl(summaryUrl)) {
+            const uploaded = await uploadDataUrlToStorage(summaryUrl!, { driverId: item.driverId, folder: 'uber-summary' });
+            if (uploaded) summaryUrl = uploaded;
+          }
+          const encodedNotes = `[UBER_EARNINGS:${JSON.stringify({
+            amount: u.amount,
+            cash_collected: u.cash_collected || 0,
+            no_trips_today: Boolean(u.no_trips_today),
+            rides: u.rides_count || (u.no_trips_today ? 0 : 1),
+            category: u.category,
+            notes: u.notes || (u.category === 'UBER_RENT' ? 'Uber Rent' : 'Uber Earnings'),
+          })}]`;
+          const { error: tErr } = await supabase.from('trips').upsert({
+            id: u.id,
+            driver_id: u.driver_id,
+            company_id: compId,
+            vehicle_id: u.vehicle_id || null,
+            trip_date: u.earnings_date,
+            trip_time: getCurrentTimeIST(),
+            created_at: u.created_at,
+            entered_km: u.rides_count && u.rides_count > 0 ? u.rides_count : 1,
+            trip_type: 'TWO_SIDE',
+            km_multiplier: 1,
+            total_km: u.amount,
+            notes: encodedNotes,
+          });
+          if (tErr) throw new Error(tErr.message);
+          await supabase
+            .from('uber_earnings')
+            .upsert({
+              id: u.id,
+              driver_id: u.driver_id,
+              vehicle_id: u.vehicle_id || null,
+              duty_session_id: u.duty_session_id || null,
+              amount: u.amount,
+              cash_collected: u.cash_collected || 0,
+              no_trips_today: Boolean(u.no_trips_today),
+              summary_photo_url: summaryUrl || null,
+              rides_count: u.rides_count || null,
+              category: u.category,
+              earnings_date: u.earnings_date,
+              notes: encodedNotes,
+            }, { onConflict: 'id' })
+            .then(() => null, () => null);
+        } else if (item.kind === 'ADD_EXPENSE') {
+          const e: DriverExpense = item.payload.expense;
+          let photoUrl = e.photo_url;
+          if (isOfflineDataUrl(photoUrl)) {
+            const uploaded = await uploadDataUrlToStorage(photoUrl!, { driverId: item.driverId, folder: 'expense' });
+            if (uploaded) photoUrl = uploaded;
+          }
+          const { error } = await supabase.from('driver_expenses').upsert({
+            id: e.id,
+            driver_id: e.driver_id,
+            vehicle_id: e.vehicle_id || null,
+            duty_session_id: e.duty_session_id || null,
+            expense_date: e.expense_date,
+            expense_type: e.expense_type,
+            amount: e.amount,
+            photo_url: photoUrl || null,
+            note: e.note || null,
+            status: e.status,
+            created_at: e.created_at,
+            updated_at: e.updated_at || new Date().toISOString(),
+          }, { onConflict: 'id' });
+          if (error) throw new Error(error.message);
+        } else if (item.kind === 'ADD_SERVICE_ISSUE') {
+          const iss: ServiceIssueReport = item.payload.issue;
+          let photoUrl = iss.photo_url;
+          if (isOfflineDataUrl(photoUrl)) {
+            const uploaded = await uploadDataUrlToStorage(photoUrl!, { driverId: item.driverId, folder: 'service' });
+            if (uploaded) photoUrl = uploaded;
+          }
+          const { error } = await supabase.from('service_issues').upsert({
+            id: iss.id,
+            vehicle_id: iss.vehicle_id,
+            driver_id: iss.driver_id,
+            duty_session_id: iss.duty_session_id || null,
+            report_date: iss.report_date,
+            issue_type: iss.issue_type,
+            odometer: iss.odometer,
+            note: iss.note || null,
+            photo_url: photoUrl || null,
+            status: iss.status,
+            created_at: iss.created_at,
+            updated_at: iss.updated_at || new Date().toISOString(),
+          }, { onConflict: 'id' });
+          if (error) throw new Error(error.message);
+        }
+
+        removeOfflineAction(item.id);
+        synced += 1;
+      } catch (err: any) {
+        updateOfflineActionError(item.id, err?.message || 'Sync error');
+      }
+    }
+
+    return { synced, remaining: getOfflineQueue().length };
   }
 }
 

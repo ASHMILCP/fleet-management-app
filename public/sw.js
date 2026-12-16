@@ -1,6 +1,10 @@
-const CACHE_NAME = 'fleetpro-pwa-v2';
+const CACHE_NAME = 'fleetpro-pwa-v3';
 const STATIC_ASSETS = [
   '/',
+  '/driver',
+  '/driver/fuel-history',
+  '/driver/history',
+  '/driver/navy-calendar',
   '/manifest.json',
   '/icons/icon-192x192.png',
   '/icons/icon-512x512.png',
@@ -44,7 +48,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Handle static asset requests with cache fallback
-  if (url.pathname.startsWith('/icons/') || url.pathname === '/manifest.json') {
+  if (url.pathname.startsWith('/icons/') || url.pathname.startsWith('/_next/static/') || url.pathname === '/manifest.json') {
     event.respondWith(
       caches.match(request).then((cachedResponse) => {
         return cachedResponse || fetch(request).then((networkResponse) => {
@@ -59,12 +63,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // For navigational requests, fetch from network first
+  // For navigational requests, network-first and cache on success for offline use
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request).catch(() => {
-        return caches.match('/');
-      })
+      fetch(request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const clone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
+          return networkResponse;
+        })
+        .catch(() => {
+          return caches.match(request).then((cached) => cached || caches.match('/driver') || caches.match('/'));
+        })
     );
     return;
   }

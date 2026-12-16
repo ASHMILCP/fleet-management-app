@@ -11,6 +11,9 @@ import {
   VehicleServiceLog,
   ServiceLogType,
   ServiceReportRow,
+  DriverExpense,
+  ExpenseStatus,
+  ServiceIssueReport,
   FuelLog,
   Vehicle,
   Profile,
@@ -18,7 +21,7 @@ import {
   ReportFilterCriteria,
 } from '@/types';
 import { getTodayDateIST, formatDateIST, formatTimeIST, formatDateTimeIST, formatCurrencyINR } from '@/lib/timezone';
-import { computeVehicleServiceStatus } from '@/lib/service';
+import { computeVehicleServiceStatus, DEFAULT_20K_SERVICE_COST } from '@/lib/service';
 import {
   exportToExcel,
   exportWorkingHoursToExcel,
@@ -80,6 +83,10 @@ import {
   CalendarDays,
   Gauge,
   Wrench,
+  Receipt,
+  Check,
+  X,
+  Image as ImageIcon,
 } from 'lucide-react';
 
 export default function AdminReportsPage() {
@@ -89,8 +96,14 @@ export default function AdminReportsPage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [displayMode, setDisplayMode] = useState<'auto' | 'cards' | 'table'>('auto');
 
-  // Active Report Tab: 'trips' | 'hours' | 'odometer' | 'service' | 'calendar' | 'logins'
-  const [activeTab, setActiveTab] = useState<'trips' | 'hours' | 'odometer' | 'service' | 'calendar' | 'logins'>('trips');
+  // Active Report Tab: 'trips' | 'hours' | 'odometer' | 'service' | 'expenses' | 'calendar' | 'logins'
+  const [activeTab, setActiveTab] = useState<'trips' | 'hours' | 'odometer' | 'service' | 'expenses' | 'calendar' | 'logins'>('trips');
+  const [expenseStatusFilter, setExpenseStatusFilter] = useState<'ALL' | ExpenseStatus>('ALL');
+  const [resolvingIssue, setResolvingIssue] = useState<ServiceIssueReport | null>(null);
+  const [resolveCostInput, setResolveCostInput] = useState<string>(String(DEFAULT_20K_SERVICE_COST));
+  const [resolveWorkshopInput, setResolveWorkshopInput] = useState<string>('');
+  const [resolveNotesInput, setResolveNotesInput] = useState<string>('');
+  const [isResolvingIssue, setIsResolvingIssue] = useState<boolean>(false);
 
   // Filter state
   const today = getTodayDateIST();
@@ -124,6 +137,8 @@ export default function AdminReportsPage() {
   const [rawOdometerLogs, setRawOdometerLogs] = useState<VehicleOdometerLog[]>([]);
   const [rawFuelLogs, setRawFuelLogs] = useState<FuelLog[]>([]);
   const [rawServiceLogs, setRawServiceLogs] = useState<VehicleServiceLog[]>([]);
+  const [rawExpenses, setRawExpenses] = useState<DriverExpense[]>([]);
+  const [rawServiceIssues, setRawServiceIssues] = useState<ServiceIssueReport[]>([]);
   const [loginAuditItems, setLoginAuditItems] = useState<LoginAuditItem[]>([]);
 
   // Selected driver object if specific driver is selected
@@ -152,13 +167,15 @@ export default function AdminReportsPage() {
       setDrivers(currentDrivers);
       setCompanies(currentCompanies);
 
-      const [tripData, hoursData, loginsData, allOdoLogs, allFuelLogs, allServiceLogs] = await Promise.all([
+      const [tripData, hoursData, loginsData, allOdoLogs, allFuelLogs, allServiceLogs, allExpenses, allIssues] = await Promise.all([
         FleetStore.fetchDetailedReportsAsync(filterCriteria),
         FleetStore.fetchWorkingHoursReportsAsync(filterCriteria),
         FleetStore.fetchLoginAuditsAsync(filterCriteria),
         FleetStore.fetchOdometerLogsAsync(),
         FleetStore.fetchFuelLogsAsync(),
         FleetStore.fetchServiceLogsAsync(),
+        FleetStore.fetchDriverExpensesAsync(),
+        FleetStore.fetchServiceIssuesAsync(),
       ]);
 
       const currentVehicles = FleetStore.getVehicles();
@@ -168,6 +185,8 @@ export default function AdminReportsPage() {
       setRawOdometerLogs(allOdoLogs);
       setRawFuelLogs(allFuelLogs);
       setRawServiceLogs(allServiceLogs);
+      setRawExpenses(allExpenses);
+      setRawServiceIssues(allIssues);
       setLoginAuditItems(loginsData);
     } catch (err) {
       console.error('Error refreshing report data:', err);
@@ -175,6 +194,24 @@ export default function AdminReportsPage() {
       setIsRefreshing(false);
     }
   };
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      const tabParam = sp.get('tab');
+      if (
+        tabParam === 'trips' ||
+        tabParam === 'hours' ||
+        tabParam === 'odometer' ||
+        tabParam === 'service' ||
+        tabParam === 'expenses' ||
+        tabParam === 'calendar' ||
+        tabParam === 'logins'
+      ) {
+        setActiveTab(tabParam);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     refreshReportData();
@@ -600,6 +637,148 @@ export default function AdminReportsPage() {
     [vehicles]
   );
 
+  const filteredExpenses = useMemo(() => {
+    return rawExpenses.filter((e) => {
+      if (startDate && e.expense_date < startDate) return false;
+      if (endDate && e.expense_date > endDate) return false;
+      if (selectedDriverId !== 'ALL' && e.driver_id !== selectedDriverId) return false;
+      if (selectedVehicleId !== 'ALL' && e.vehicle_id !== selectedVehicleId) return false;
+      if (expenseStatusFilter !== 'ALL' && e.status !== expenseStatusFilter) return false;
+      return true;
+    });
+  }, [rawExpenses, startDate, endDate, selectedDriverId, selectedVehicleId, expenseStatusFilter]);
+
+  const expenseKpis = useMemo(() => {
+    let pendingCount = 0;
+    let pendingAmount = 0;
+    let approvedAmount = 0;
+    let rejectedCount = 0;
+    for (const e of rawExpenses) {
+      if (startDate && e.expense_date < startDate) continue;
+      if (endDate && e.expense_date > endDate) continue;
+      if (selectedDriverId !== 'ALL' && e.driver_id !== selectedDriverId) continue;
+      if (selectedVehicleId !== 'ALL' && e.vehicle_id !== selectedVehicleId) continue;
+      if (e.status === 'PENDING') {
+        pendingCount += 1;
+        pendingAmount += Number(e.amount || 0);
+      } else if (e.status === 'APPROVED') {
+        approvedAmount += Number(e.amount || 0);
+      } else if (e.status === 'REJECTED') {
+        rejectedCount += 1;
+      }
+    }
+    return {
+      pendingCount,
+      pendingAmount: parseFloat(pendingAmount.toFixed(2)),
+      approvedAmount: parseFloat(approvedAmount.toFixed(2)),
+      rejectedCount,
+    };
+  }, [rawExpenses, startDate, endDate, selectedDriverId, selectedVehicleId]);
+
+  const driverMonthlyPayouts = useMemo(() => {
+    const byDriver = new Map<
+      string,
+      { driverId: string; driverName: string; navyRevenue: number; reimbursement: number; totalPayout: number }
+    >();
+    const driverMap = new Map(drivers.map((d) => [d.id, d.full_name]));
+    for (const h of workingHoursItems) {
+      if (h.duty_type !== 'NAVY') continue;
+      const cur = byDriver.get(h.driver_id) || {
+        driverId: h.driver_id,
+        driverName: h.driver_name || driverMap.get(h.driver_id) || 'Driver',
+        navyRevenue: 0,
+        reimbursement: 0,
+        totalPayout: 0,
+      };
+      cur.navyRevenue = parseFloat((cur.navyRevenue + Number(h.navy_revenue || 0)).toFixed(2));
+      cur.totalPayout = parseFloat((cur.navyRevenue + cur.reimbursement).toFixed(2));
+      byDriver.set(h.driver_id, cur);
+    }
+    for (const e of rawExpenses) {
+      if (e.status !== 'APPROVED') continue;
+      if (startDate && e.expense_date < startDate) continue;
+      if (endDate && e.expense_date > endDate) continue;
+      if (selectedDriverId !== 'ALL' && e.driver_id !== selectedDriverId) continue;
+      const cur = byDriver.get(e.driver_id) || {
+        driverId: e.driver_id,
+        driverName: driverMap.get(e.driver_id) || 'Driver',
+        navyRevenue: 0,
+        reimbursement: 0,
+        totalPayout: 0,
+      };
+      cur.reimbursement = parseFloat((cur.reimbursement + Number(e.amount || 0)).toFixed(2));
+      cur.totalPayout = parseFloat((cur.navyRevenue + cur.reimbursement).toFixed(2));
+      byDriver.set(e.driver_id, cur);
+    }
+    return Array.from(byDriver.values());
+  }, [workingHoursItems, rawExpenses, drivers, startDate, endDate, selectedDriverId]);
+
+  const filteredIssues = useMemo(() => {
+    return rawServiceIssues.filter((i) => {
+      if (startDate && i.report_date < startDate) return false;
+      if (endDate && i.report_date > endDate) return false;
+      if (selectedDriverId !== 'ALL' && i.driver_id !== selectedDriverId) return false;
+      if (selectedVehicleId !== 'ALL' && i.vehicle_id !== selectedVehicleId) return false;
+      return true;
+    });
+  }, [rawServiceIssues, startDate, endDate, selectedDriverId, selectedVehicleId]);
+
+  const handleReviewExpense = async (expense: DriverExpense, decision: 'APPROVED' | 'REJECTED') => {
+    let reason: string | undefined;
+    if (decision === 'REJECTED') {
+      const promptReason = window.prompt('Rejection reason (optional):', '');
+      if (promptReason === null) return;
+      reason = promptReason || undefined;
+    }
+    const admin = FleetStore.getCurrentUser() || FleetStore.getAdminProfile();
+    await FleetStore.reviewDriverExpenseAsync(
+      expense.id,
+      decision,
+      { id: admin.id, name: admin.full_name },
+      reason
+    );
+    await refreshReportData();
+  };
+
+  const handleOpenResolveIssue = (issue: ServiceIssueReport) => {
+    setResolvingIssue(issue);
+    setResolveCostInput(
+      issue.cost_amount != null
+        ? String(issue.cost_amount)
+        : issue.issue_type === 'SERVICE_DONE'
+        ? String(DEFAULT_20K_SERVICE_COST)
+        : ''
+    );
+    setResolveWorkshopInput('');
+    setResolveNotesInput(issue.note || '');
+  };
+
+  const handleConfirmResolveIssue = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resolvingIssue) return;
+    const costVal = parseFloat(resolveCostInput || '0');
+    if (isNaN(costVal) || costVal < 0) {
+      alert('Please enter a valid cost amount');
+      return;
+    }
+    setIsResolvingIssue(true);
+    try {
+      const admin = FleetStore.getCurrentUser() || FleetStore.getAdminProfile();
+      await FleetStore.resolveServiceIssueAsync({
+        issueId: resolvingIssue.id,
+        costAmount: costVal,
+        workshopName: resolveWorkshopInput.trim() || undefined,
+        notes: resolveNotesInput.trim() || undefined,
+        adminId: admin.id,
+        adminName: admin.full_name,
+      });
+      setResolvingIssue(null);
+      await refreshReportData();
+    } finally {
+      setIsResolvingIssue(false);
+    }
+  };
+
   const handleDeleteServiceRow = async (row: ServiceReportRow) => {
     if (!window.confirm(`Delete service record (${row.vehicle_reg} on ${row.service_date})?`)) return;
     await FleetStore.deleteServiceLogAsync(row.id);
@@ -875,6 +1054,29 @@ export default function AdminReportsPage() {
               }`}
             >
               {serviceRows.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('expenses')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
+              activeTab === 'expenses'
+                ? 'bg-purple-700 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <Receipt className="w-4 h-4" />
+            <span>Expenses</span>
+            <span
+              className={`text-xs px-2 py-0.5 rounded-full ${
+                activeTab === 'expenses'
+                  ? 'bg-purple-900 text-purple-100'
+                  : expenseKpis.pendingCount > 0
+                  ? 'bg-amber-200 text-amber-900'
+                  : 'bg-slate-200/70 text-slate-600'
+              }`}
+            >
+              {expenseKpis.pendingCount > 0 ? `${expenseKpis.pendingCount} pending` : filteredExpenses.length}
             </span>
           </button>
 
@@ -2530,6 +2732,92 @@ export default function AdminReportsPage() {
 
       {activeTab === 'service' && (
         <div className="space-y-6">
+          {/* DRIVER REPORTED ISSUES & 20K SERVICE SUBMISSIONS */}
+          {filteredIssues.length > 0 && (
+            <Card
+              title={
+                <div className="flex items-center gap-2">
+                  <Wrench className="w-5 h-5 text-rose-600" />
+                  <span className="font-bold text-slate-800 text-sm sm:text-base">
+                    Driver Reported Service &amp; Issues ({filteredIssues.length})
+                  </span>
+                </div>
+              }
+              subtitle="Add repair / 20K service cost (₹5,500 per 20,000 km service) to automatically update vehicle service history"
+            >
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 text-slate-600 text-xs uppercase font-bold tracking-wider border-b border-slate-200">
+                    <tr>
+                      <th className="py-3 px-4">Date</th>
+                      <th className="py-3 px-4">Vehicle / Driver</th>
+                      <th className="py-3 px-4">Issue / Type</th>
+                      <th className="py-3 px-4 text-right">Odometer</th>
+                      <th className="py-3 px-4">Note / Photo</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4 text-right">Cost / Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredIssues.map((iss) => {
+                      const v = vehicles.find((vh) => vh.id === iss.vehicle_id);
+                      const d = drivers.find((dr) => dr.id === iss.driver_id);
+                      return (
+                        <tr key={iss.id} className="hover:bg-slate-50/60">
+                          <td className="py-3 px-4 font-mono text-xs font-bold text-slate-900 whitespace-nowrap">
+                            {iss.report_date}
+                          </td>
+                          <td className="py-3 px-4 text-xs">
+                            <div className="font-mono font-bold text-slate-900">{v?.registration_number || 'Vehicle'}</div>
+                            <div className="text-slate-500">{d?.full_name || 'Driver'}</div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <Badge variant={iss.issue_type === 'ACCIDENT' ? 'danger' : iss.issue_type === 'SERVICE_DONE' ? 'success' : 'warning'} size="sm">
+                              {iss.issue_type.replace('_', ' ')}
+                            </Badge>
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono text-xs font-bold text-slate-800">
+                            {iss.odometer.toLocaleString()} km
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-600 max-w-xs">
+                            <div className="truncate">{iss.note || '-'}</div>
+                            {iss.photo_url && (
+                              <a href={iss.photo_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-blue-600 hover:underline mt-0.5 font-semibold">
+                                <ImageIcon className="w-3 h-3" />
+                                <span>View Photo</span>
+                              </a>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <Badge variant={iss.status === 'RESOLVED' ? 'success' : 'warning'} size="sm">
+                              {iss.status}
+                            </Badge>
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            {iss.status === 'RESOLVED' && iss.cost_amount != null ? (
+                              <span className="font-mono font-black text-emerald-700">
+                                {formatCurrencyINR(iss.cost_amount)}
+                              </span>
+                            ) : (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="primary"
+                                onClick={() => handleOpenResolveIssue(iss)}
+                              >
+                                Add Cost &amp; Log
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
+
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="bg-gradient-to-br from-teal-600 to-emerald-700 p-4 sm:p-5 rounded-2xl text-white shadow-md">
               <span className="text-xs font-semibold text-emerald-100 uppercase tracking-wider">
@@ -2708,6 +2996,201 @@ export default function AdminReportsPage() {
                       <td colSpan={3}></td>
                     </tr>
                   </tfoot>
+                </table>
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {activeTab === 'expenses' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-amber-50 border border-amber-200 p-4 rounded-2xl">
+              <span className="text-xs font-bold text-amber-800 uppercase">Pending Approval</span>
+              <div className="text-2xl font-black text-amber-950 font-mono mt-1">
+                {formatCurrencyINR(expenseKpis.pendingAmount)}
+              </div>
+              <span className="text-[11px] text-amber-700">{expenseKpis.pendingCount} item(s)</span>
+            </div>
+
+            <div className="bg-emerald-50 border border-emerald-200 p-4 rounded-2xl">
+              <span className="text-xs font-bold text-emerald-800 uppercase">Approved Reimbursement</span>
+              <div className="text-2xl font-black text-emerald-950 font-mono mt-1">
+                {formatCurrencyINR(expenseKpis.approvedAmount)}
+              </div>
+              <span className="text-[11px] text-emerald-700">Added to driver monthly payout</span>
+            </div>
+
+            <div className="bg-white border border-slate-200 p-4 rounded-2xl">
+              <span className="text-xs font-bold text-slate-600 uppercase">Rejected Expenses</span>
+              <div className="text-2xl font-black text-rose-700 font-mono mt-1">
+                {expenseKpis.rejectedCount}
+              </div>
+              <span className="text-[11px] text-slate-400">Excluded from payout</span>
+            </div>
+
+            <div className="bg-gradient-to-br from-purple-700 to-indigo-800 text-white p-4 rounded-2xl shadow-md">
+              <span className="text-xs font-bold text-purple-100 uppercase">Total Driver Payouts</span>
+              <div className="text-2xl font-black font-mono mt-1">
+                {formatCurrencyINR(driverMonthlyPayouts.reduce((s, d) => s + d.totalPayout, 0))}
+              </div>
+              <span className="text-[11px] text-purple-200">Navy Duty + Reimbursements</span>
+            </div>
+          </div>
+
+          {/* MONTHLY PAYOUT + REIMBURSEMENT SUMMARY */}
+          {driverMonthlyPayouts.length > 0 && (
+            <Card
+              title="Driver Monthly Payout Summary (with Reimbursement)"
+              subtitle="Approved driver expenses added directly to driver payout in period"
+            >
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 text-slate-600 text-xs uppercase font-bold border-b border-slate-200">
+                    <tr>
+                      <th className="py-3 px-4">Driver</th>
+                      <th className="py-3 px-4 text-right">Navy Contract Revenue</th>
+                      <th className="py-3 px-4 text-right">Approved Reimbursement</th>
+                      <th className="py-3 px-4 text-right">Total Monthly Payout</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {driverMonthlyPayouts.map((row) => (
+                      <tr key={row.driverId} className="hover:bg-slate-50/50">
+                        <td className="py-3 px-4 font-bold text-slate-900">{row.driverName}</td>
+                        <td className="py-3 px-4 text-right font-mono font-semibold text-slate-700">
+                          {formatCurrencyINR(row.navyRevenue)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700">
+                          +{formatCurrencyINR(row.reimbursement)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-black text-slate-950">
+                          {formatCurrencyINR(row.totalPayout)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
+
+          {/* EXPENSE APPROVAL QUEUE & LEDGER */}
+          <Card
+            title={`Driver Expenses & Receipts (${filteredExpenses.length})`}
+            subtitle="Approve or reject driver Toll, Parking, Car Wash, Small Repair & Other claims"
+            action={
+              <div className="flex items-center gap-1.5">
+                {(['ALL', 'PENDING', 'APPROVED', 'REJECTED'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setExpenseStatusFilter(st)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                      expenseStatusFilter === st
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+            }
+          >
+            {filteredExpenses.length === 0 ? (
+              <div className="text-center py-10 text-slate-400 text-sm font-medium">
+                No driver expense claims match the selected filters
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 text-slate-600 text-xs uppercase font-bold border-b border-slate-200">
+                    <tr>
+                      <th className="py-3 px-4">Date</th>
+                      <th className="py-3 px-4">Driver</th>
+                      <th className="py-3 px-4">Type</th>
+                      <th className="py-3 px-4 text-right">Amount</th>
+                      <th className="py-3 px-4">Note / Receipt</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4 text-right">Approval</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredExpenses.map((exp) => {
+                      const d = drivers.find((dr) => dr.id === exp.driver_id);
+                      return (
+                        <tr key={exp.id} className="hover:bg-slate-50/50">
+                          <td className="py-3 px-4 font-mono text-xs font-bold text-slate-900 whitespace-nowrap">
+                            <div>{exp.expense_date}</div>
+                            <div className="text-[11px] font-normal text-slate-400">{formatTimeIST(exp.created_at)}</div>
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-slate-900">{d?.full_name || 'Driver'}</td>
+                          <td className="py-3 px-4">
+                            <Badge variant="neutral" size="sm">
+                              {exp.expense_type.replace('_', ' ')}
+                            </Badge>
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-black text-slate-900">
+                            {formatCurrencyINR(exp.amount)}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-600 max-w-xs">
+                            <div className="truncate">{exp.note || '-'}</div>
+                            {exp.photo_url && (
+                              <a href={exp.photo_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-blue-600 hover:underline mt-0.5 font-semibold">
+                                <ImageIcon className="w-3 h-3" />
+                                <span>View Photo</span>
+                              </a>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <Badge
+                              variant={exp.status === 'APPROVED' ? 'success' : exp.status === 'REJECTED' ? 'danger' : 'warning'}
+                              size="sm"
+                            >
+                              {exp.status}
+                            </Badge>
+                            {exp.status === 'APPROVED' && (
+                              <span className="block text-[10px] font-bold text-emerald-700 mt-0.5">
+                                Reimbursement
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            {exp.status === 'PENDING' ? (
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleReviewExpense(exp, 'APPROVED')}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Approve</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleReviewExpense(exp, 'REJECTED')}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold inline-flex items-center gap-1"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                  <span>Reject</span>
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleReviewExpense(exp, exp.status === 'APPROVED' ? 'REJECTED' : 'APPROVED')}
+                                className="text-xs font-semibold text-slate-500 hover:text-slate-800 underline"
+                              >
+                                Change
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
                 </table>
               </div>
             )}
@@ -2927,6 +3410,74 @@ export default function AdminReportsPage() {
         }}
         onSaved={refreshReportData}
       />
+
+      {/* RESOLVE DRIVER REPORTED SERVICE / ISSUE MODAL */}
+      <Modal
+        isOpen={Boolean(resolvingIssue)}
+        onClose={() => setResolvingIssue(null)}
+        title="Add Cost & Update Vehicle Service Log"
+        subtitle={
+          resolvingIssue
+            ? `${resolvingIssue.issue_type.replace('_', ' ')} at ${resolvingIssue.odometer.toLocaleString()} km`
+            : ''
+        }
+      >
+        <form onSubmit={handleConfirmResolveIssue} className="space-y-4">
+          {resolvingIssue?.issue_type === 'SERVICE_DONE' && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-semibold">
+              20,000 km periodic service standard cost is pre-filled at ₹{DEFAULT_20K_SERVICE_COST.toLocaleString()}.
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 uppercase mb-1.5">
+              Service / Repair Cost (₹) *
+            </label>
+            <input
+              type="number"
+              inputMode="decimal"
+              step="0.01"
+              min="0"
+              value={resolveCostInput}
+              onChange={(e) => setResolveCostInput(e.target.value)}
+              placeholder="e.g. 5500"
+              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-lg focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              required
+              autoFocus
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 uppercase mb-1.5">
+              Workshop / Garage Name (Optional)
+            </label>
+            <input
+              type="text"
+              value={resolveWorkshopInput}
+              onChange={(e) => setResolveWorkshopInput(e.target.value)}
+              placeholder="e.g. Authorized Maruti Service"
+              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 uppercase mb-1.5">
+              Service Log Notes
+            </label>
+            <textarea
+              rows={2}
+              value={resolveNotesInput}
+              onChange={(e) => setResolveNotesInput(e.target.value)}
+              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
+            <Button type="button" variant="outline" onClick={() => setResolvingIssue(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" isLoading={isResolvingIssue}>
+              Save Cost &amp; Log Service
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* RESET DRIVER PASSWORD MODAL */}
       <ResetPasswordModal
