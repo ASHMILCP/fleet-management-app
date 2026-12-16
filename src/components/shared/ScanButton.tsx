@@ -42,7 +42,10 @@ export function ScanButton<T extends ScanFormType = ScanFormType>({
   secondaryScan,
   onFallbackToManual,
 }: ScanButtonProps<T>) {
-  const [mode, setMode] = useState<'manual' | 'scan'>('manual');
+  // AI scan is the default way to enter data; manual is the fallback (offline, scan failed, or driver's choice)
+  const defaultMode = (): 'manual' | 'scan' =>
+    typeof navigator !== 'undefined' && navigator.onLine === false ? 'manual' : 'scan';
+  const [mode, setMode] = useState<'manual' | 'scan'>(defaultMode);
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string>('');
 
@@ -51,7 +54,7 @@ export function ScanButton<T extends ScanFormType = ScanFormType>({
   const secondaryCameraInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setMode('manual');
+    setMode(defaultMode());
     setIsScanning(false);
     setScanError('');
   }, [resetKey]);
@@ -112,23 +115,8 @@ export function ScanButton<T extends ScanFormType = ScanFormType>({
 
   return (
     <div className="space-y-2.5">
-      {/* Top 2-way selector: Enter manually (default) vs Scan with AI */}
+      {/* Top 2-way selector: Scan with AI (default) vs Enter manually */}
       <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-100 border border-slate-200">
-        <button
-          type="button"
-          onClick={() => {
-            setMode('manual');
-            setScanError('');
-          }}
-          className={`min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
-            mode === 'manual'
-              ? 'bg-white text-slate-900 shadow-sm border border-slate-200'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <span>✏️ Enter manually</span>
-        </button>
-
         <button
           type="button"
           onClick={() => {
@@ -142,6 +130,21 @@ export function ScanButton<T extends ScanFormType = ScanFormType>({
           }`}
         >
           <span>📷 Scan with AI</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setMode('manual');
+            setScanError('');
+          }}
+          className={`min-h-[42px] px-3 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
+            mode === 'manual'
+              ? 'bg-white text-slate-900 shadow-sm border border-slate-200'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <span>✏️ Enter manually</span>
         </button>
       </div>
 
