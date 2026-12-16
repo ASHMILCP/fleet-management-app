@@ -22,6 +22,7 @@ import {
 } from '@/types';
 import { getTodayDateIST, formatDateIST, formatTimeIST, formatDateTimeIST, formatCurrencyINR } from '@/lib/timezone';
 import { computeVehicleServiceStatus, DEFAULT_20K_SERVICE_COST } from '@/lib/service';
+import { fuelPerKmWindow } from '@/lib/fuelEfficiency';
 import {
   exportToExcel,
   exportWorkingHoursToExcel,
@@ -624,21 +625,41 @@ export default function AdminReportsPage() {
       : selectedFuelType === 'PETROL'
       ? periodFuelBreakdown.petrolTotal
       : periodFuelBreakdown.combinedTotal;
-  const odometerAvgCostPerKm =
-    odometerTotalKm > 0 ? parseFloat((activePeriodFuelTotal / odometerTotalKm).toFixed(2)) : 0;
-
-  // Use the same Odometer KM source (closing - previous closing) for Reports Fuel Cost / KM
-  // so Reports KPI & Odometer tab show the exact same number
-  const avgCostPerKm = useMemo(() => {
-    if (odometerTotalKm > 0) {
-      const fuelNumerator =
-        selectedCompanyId === 'ALL' && selectedDutyType === 'ALL'
-          ? periodFuelBreakdown.combinedTotal
-          : totalFuel;
-      return parseFloat((fuelNumerator / odometerTotalKm).toFixed(2));
-    }
-    return totalKm > 0 ? parseFloat((totalFuel / totalKm).toFixed(2)) : 0;
-  }, [odometerTotalKm, selectedCompanyId, selectedDutyType, periodFuelBreakdown.combinedTotal, totalFuel, totalKm]);
+  // Fuel per km, measured fairly: only fuel bought between the first and last odometer reading
+  // counts (fuel bought before the first reading fed km that were never measured). See lib/fuelEfficiency.
+  const fuelWindowFor = (fuelType: 'ALL' | 'CNG' | 'PETROL') => {
+    const firstDate = odometerRows.length ? odometerRows.reduce((m, r) => (r.log_date < m ? r.log_date : m), odometerRows[0].log_date) : null;
+    const prev = firstDate
+      ? rawOdometerLogs
+          .filter(
+            (o) =>
+              o.log_date < firstDate &&
+              (selectedVehicleId === 'ALL' || o.vehicle_id === selectedVehicleId)
+          )
+          .sort((a, b) => (a.log_date < b.log_date ? 1 : -1))[0]
+      : undefined;
+    return fuelPerKmWindow({
+      periodReadings: odometerRows.map((r) => ({ log_date: r.log_date, daily_km: r.daily_km, opening_odometer: r.opening_odometer })),
+      previousReadingDate: prev?.log_date || null,
+      fuel: periodFuelLogsAllTypes
+        .filter((f) => fuelType === 'ALL' || f.fuel_type === fuelType)
+        .map((f) => ({ date: f.log_date, amount: Number(f.amount || 0) })),
+      periodStart: startDate,
+      periodEnd: endDate,
+    });
+  };
+  const fuelWindowAll = useMemo(
+    () => fuelWindowFor('ALL'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [odometerRows, rawOdometerLogs, periodFuelLogsAllTypes, startDate, endDate, selectedVehicleId]
+  );
+  const fuelWindowSelected = useMemo(
+    () => (selectedFuelType === 'ALL' ? fuelWindowAll : fuelWindowFor(selectedFuelType)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [selectedFuelType, fuelWindowAll, odometerRows, rawOdometerLogs, periodFuelLogsAllTypes, startDate, endDate, selectedVehicleId]
+  );
+  const odometerAvgCostPerKm = fuelWindowSelected.perKm;
+  const avgCostPerKm = fuelWindowAll.perKm;
 
   const handleDeleteFuelSlip = async (fuelId: string) => {
     if (!window.confirm('Are you sure you want to delete this fuel entry?')) return;
@@ -1475,8 +1496,12 @@ export default function AdminReportsPage() {
           },
           {
             label: 'Fuel cost per km',
-            value: odoKm > 0 ? formatCurrencyINR(periodFuelBreakdown.combinedTotal / odoKm) : '—',
-            note: odoKm > 0 ? 'Fuel bought ÷ odometer km' : 'Needs odometer readings',
+            value: odoKm > 0 && fuelWindowAll.perKm > 0 ? formatCurrencyINR(fuelWindowAll.perKm) : '—',
+            note:
+              odoKm > 0
+                ? `${formatCurrencyINR(fuelWindowAll.fuelInWindow)} fuel between readings ÷ ${fuelWindowAll.km.toFixed(0)} km` +
+                  (fuelWindowAll.fuelOutside > 0 ? ` · ${formatCurrencyINR(fuelWindowAll.fuelOutside)} outside not counted` : '')
+                : 'Needs odometer readings',
           },
         ];
         return (
@@ -2520,7 +2545,8 @@ export default function AdminReportsPage() {
                 ₹{odometerAvgCostPerKm.toFixed(2)} <span className="text-xs font-bold text-slate-500">/KM</span>
               </div>
               <span className="text-[11px] text-slate-500">
-                {formatCurrencyINR(activePeriodFuelTotal)} &divide; {odometerTotalKm.toFixed(1)} km
+                {formatCurrencyINR(fuelWindowSelected.fuelInWindow)} bought between readings &divide; {odometerTotalKm.toFixed(1)} km
+                {fuelWindowSelected.fuelOutside > 0 ? ` · ${formatCurrencyINR(fuelWindowSelected.fuelOutside)} bought outside readings not counted` : ''}
               </span>
             </div>
           </div>

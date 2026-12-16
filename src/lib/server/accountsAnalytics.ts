@@ -1,3 +1,4 @@
+import { fuelPerKmWindow } from '@/lib/fuelEfficiency';
 import { normProfile, normVehicle } from '@/lib/server/rowNormalize';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getDateISTFromTimestamp, getTodayDateIST } from '@/lib/timezone';
@@ -474,6 +475,7 @@ export async function computeAccountsDashboard(params: {
   let totalIncome = 0;
   let operatingExpense = 0;
   let fuelExpense = 0;
+  const fuelEntries: Array<{ date: string; amount: number }> = [];
   let actualServiceExpense = 0;
   let navyIncome = 0;
   let uberIncome = 0;
@@ -533,6 +535,7 @@ export async function computeAccountsDashboard(params: {
 
       if (catName === 'CNG' || catName === 'Petrol' || catGroup === 'Fuel') {
         fuelExpense = round2(fuelExpense + amt);
+        fuelEntries.push({ date: t.txn_date, amount: amt });
       }
       if (
         catName === 'Service' ||
@@ -569,7 +572,31 @@ export async function computeAccountsDashboard(params: {
 
   const profitPerKm = odometerKm > 0 ? round2(netProfit / odometerKm) : 0;
   const incomePerKm = odometerKm > 0 ? round2(totalIncome / odometerKm) : 0;
-  const fuelPerKm = odometerKm > 0 ? round2(fuelExpense / odometerKm) : 0;
+  // Fuel per km: only fuel bought between the first and last odometer reading counts (see lib/fuelEfficiency)
+  const periodReadings = (odoLogs as any[]).filter(
+    (o) =>
+      o.log_date >= bounds.monthStart &&
+      o.log_date <= bounds.monthEnd &&
+      (vehicleId === 'ALL' || o.vehicle_id === vehicleId)
+  );
+  const prevReading = (odoLogs as any[])
+    .filter((o) => o.log_date < bounds.monthStart && (vehicleId === 'ALL' || o.vehicle_id === vehicleId))
+    .sort((a, b) => (a.log_date < b.log_date ? 1 : -1))[0];
+  const fuelWindow = fuelPerKmWindow({
+    periodReadings: periodReadings.map((o) => ({
+      log_date: o.log_date,
+      opening_odometer: o.opening_odometer,
+      daily_km:
+        o.opening_odometer !== null && o.opening_odometer !== undefined
+          ? Math.max(0, Number(o.closing_odometer || 0) - Number(o.opening_odometer))
+          : 0,
+    })),
+    previousReadingDate: prevReading?.log_date || null,
+    fuel: fuelEntries,
+    periodStart: bounds.monthStart,
+    periodEnd: bounds.monthEnd,
+  });
+  const fuelPerKm = fuelWindow.perKm;
   const serviceActualPerKm = odometerKm > 0 ? round2(actualServiceExpense / odometerKm) : 0;
   const driverCostPerWorkingDay =
     totalWorkingDays > 0 ? round2(payrollExpense / totalWorkingDays) : 0;
@@ -940,6 +967,8 @@ export async function computeAccountsDashboard(params: {
       incomePerKm,
       fuelPerKm,
       fuelExpense,
+      fuelMeasured: fuelWindow.fuelInWindow,
+      fuelOutsideReadings: fuelWindow.fuelOutside,
       serviceReservePerKm: 0.275, // ₹5,500 / 20,000 km
       serviceActualPerKm,
       actualServiceExpense,

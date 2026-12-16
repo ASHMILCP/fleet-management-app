@@ -287,11 +287,11 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
                 <span className="text-lg font-bold">{inr(share?.uber)}</span>
               </div>
               <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
-                <span className="text-xs text-fp-heroLabel">Fuel &amp; running costs (cost)</span>
+                <span className="text-xs text-fp-heroLabel">Fuel &amp; running costs</span>
                 <span className="text-lg font-bold">{inr(top.operatingExpense)}</span>
               </div>
               <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
-                <span className="text-xs text-fp-heroLabel">Driver pay to date (cost)</span>
+                <span className="text-xs text-fp-heroLabel">Driver pay to date</span>
                 <span className="text-lg font-bold">{payReady ? inr(payToDate) : '…'}</span>
               </div>
             </div>

@@ -67,6 +67,8 @@ interface DashboardData {
   perUnit: {
     incomePerKm: number;
     fuelPerKm: number;
+    fuelMeasured?: number;
+    fuelOutsideReadings?: number;
     fuelExpense: number;
     serviceReservePerKm: number;
     serviceActualPerKm: number;
@@ -879,7 +881,13 @@ export const AccountsDashboardTab: React.FC = () => {
                     <span className="text-xs font-semibold text-slate-400"> / km</span>
                   </p>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    Total fuel {formatCurrencyINR(unit.fuelExpense)}
+                    {unit.fuelMeasured !== undefined
+                      ? `${formatCurrencyINR(unit.fuelMeasured)} fuel between odometer readings${
+                          (unit.fuelOutsideReadings || 0) > 0
+                            ? ` · ${formatCurrencyINR(unit.fuelOutsideReadings || 0)} bought outside them not counted`
+                            : ''
+                        }`
+                      : `Total fuel ${formatCurrencyINR(unit.fuelExpense)}`}
                   </p>
                 </div>
 
