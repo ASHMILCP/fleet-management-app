@@ -822,7 +822,9 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
             const lopDays = days.filter((d: any) => d.day_type === 'LOP').length;
             const uberIncome = days.reduce((acc: number, d: any) => acc + Number(d.uber_earnings || 0), 0);
             const totals = statusData?.totals || {};
-            const payToDate = Number(totals.salary_earned || 0) + Number(totals.incentives || 0) + Number(totals.reimbursements || 0);
+            const earnedSoFar = Number(totals.earned_so_far ?? Number(totals.salary_earned || 0) + Number(totals.incentives || 0));
+            // Driver sees exactly his "earned so far"; admin also sees reimbursements owed to him
+            const payToDate = isAdmin ? earnedSoFar + Number(totals.reimbursements || 0) : earnedSoFar;
             let pendingReq = 0;
             let missing = 0;
             dayInfoByDate.forEach((v, d) => {

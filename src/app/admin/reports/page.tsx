@@ -421,9 +421,7 @@ export default function AdminReportsPage() {
         .filter((j: any) => !j?.plan?.effective_from || String(j.plan.effective_from) <= payMonthLastDay)
         .map(
           (j: any) =>
-            Number(j.totals.salary_earned || 0) +
-            Number(j.totals.incentives || 0) +
-            Number(j.totals.bonus_amount || 0) +
+            Number(j.totals.earned_so_far ?? Number(j.totals.salary_earned || 0) + Number(j.totals.incentives || 0)) +
             Number(j.totals.reimbursements || 0)
         );
       setPeriodDriverPay(vals.length ? parseFloat(vals.reduce((x, y) => x + y, 0).toFixed(2)) : null);
@@ -1469,7 +1467,7 @@ export default function AdminReportsPage() {
             value: periodDriverPay !== null ? formatCurrencyINR(periodDriverPay) : '—',
             note:
               periodDriverPay !== null
-                ? 'Salary + incentives + bonus + reimbursements'
+                ? 'Same as driver app (salary + incentive) + reimbursements'
                 : !showsAll
                 ? 'Shown for Navy and Uber together'
                 : isWholeMonth && payLoading

@@ -71,9 +71,9 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
       );
       const sums = results.map(({ j }) =>
         j?.totals
-          ? Number(j.totals.salary_earned || 0) +
-            Number(j.totals.incentives || 0) +
-            Number(j.totals.bonus_amount || 0) +
+          ? // Same figure the driver sees ("earned so far": salary + incentive, bonus once payroll is approved)
+            // plus reimbursements owed to him, which are a cost to you
+            Number(j.totals.earned_so_far ?? Number(j.totals.salary_earned || 0) + Number(j.totals.incentives || 0)) +
             Number(j.totals.reimbursements ?? j.reimbursements ?? 0)
           : null
       );
