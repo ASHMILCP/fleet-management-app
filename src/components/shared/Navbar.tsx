@@ -24,6 +24,9 @@ import {
   Fuel,
   CalendarDays,
   Languages,
+  Wallet,
+  ClipboardCheck,
+  User,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { AdminProfileModal } from '@/components/admin/AdminProfileModal';
@@ -36,6 +39,7 @@ export const Navbar: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<Profile | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
+  const [pendingRequestsCount, setPendingRequestsCount] = useState<number>(0);
   const { lang, toggleLang } = useDriverLang();
 
   useEffect(() => {
@@ -83,6 +87,29 @@ export const Navbar: React.FC = () => {
 
   const isAdmin = currentUser?.role === 'ADMIN' || pathname.startsWith('/admin');
 
+  useEffect(() => {
+    if (!isAdmin) return;
+    let active = true;
+    const fetchCounts = async () => {
+      try {
+        const res = await fetch('/api/accounts/pending-counts');
+        if (!res.ok) return;
+        const json = await res.json();
+        if (active && typeof json.total_pending === 'number') {
+          setPendingRequestsCount(json.total_pending);
+        }
+      } catch {
+        // ignore offline
+      }
+    };
+    fetchCounts();
+    window.addEventListener('fleetpro-pending-updated', fetchCounts);
+    return () => {
+      active = false;
+      window.removeEventListener('fleetpro-pending-updated', fetchCounts);
+    };
+  }, [isAdmin, pathname]);
+
   const handleLogout = async () => {
     FleetStore.logout();
     setCurrentUser(null);
@@ -98,19 +125,23 @@ export const Navbar: React.FC = () => {
   };
 
   const adminNavItems = [
-    { label: 'Overview', href: '/admin', icon: <Gauge className="w-4 h-4" /> },
-    { label: 'Navy Calendar', href: '/admin/navy-calendar', icon: <CalendarDays className="w-4 h-4" /> },
-    { label: 'Drivers', href: '/admin/drivers', icon: <Users className="w-4 h-4" /> },
-    { label: 'Vehicles', href: '/admin/vehicles', icon: <Truck className="w-4 h-4" /> },
-    { label: 'Contracts', href: '/admin/companies', icon: <Building2 className="w-4 h-4" /> },
-    { label: 'Reports', href: '/admin/reports', icon: <FileSpreadsheet className="w-4 h-4" /> },
+    { label: 'Overview', href: '/admin', icon: <Gauge className="w-4 h-4" />, badge: 0 },
+    { label: 'Navy Calendar', href: '/admin/navy-calendar', icon: <CalendarDays className="w-4 h-4" />, badge: 0 },
+    { label: 'Drivers', href: '/admin/drivers', icon: <Users className="w-4 h-4" />, badge: 0 },
+    { label: 'Vehicles', href: '/admin/vehicles', icon: <Truck className="w-4 h-4" />, badge: 0 },
+    { label: 'Contracts', href: '/admin/companies', icon: <Building2 className="w-4 h-4" />, badge: 0 },
+    { label: 'Reports', href: '/admin/reports', icon: <FileSpreadsheet className="w-4 h-4" />, badge: 0 },
+    { label: 'Accounts', href: '/admin/accounts', icon: <Wallet className="w-4 h-4" />, badge: 0 },
+    { label: 'Requests', href: '/admin/requests', icon: <ClipboardCheck className="w-4 h-4" />, badge: pendingRequestsCount },
   ];
 
   const driverNavItems = [
-    { label: 'Driver Dashboard', href: '/driver', icon: <Compass className="w-4 h-4" /> },
-    { label: 'Navy Calendar', href: '/driver/navy-calendar', icon: <CalendarDays className="w-4 h-4" /> },
-    { label: 'Fuel History', href: '/driver/fuel-history', icon: <Fuel className="w-4 h-4" /> },
-    { label: 'Trip History', href: '/driver/history', icon: <FileSpreadsheet className="w-4 h-4" /> },
+    { label: 'Driver Dashboard', href: '/driver', icon: <Compass className="w-4 h-4" />, badge: 0 },
+    { label: 'My Earnings', href: '/driver/earnings', icon: <Wallet className="w-4 h-4" />, badge: 0 },
+    { label: 'Navy Calendar', href: '/driver/navy-calendar', icon: <CalendarDays className="w-4 h-4" />, badge: 0 },
+    { label: 'Fuel History', href: '/driver/fuel-history', icon: <Fuel className="w-4 h-4" />, badge: 0 },
+    { label: 'Trip History', href: '/driver/history', icon: <FileSpreadsheet className="w-4 h-4" />, badge: 0 },
+    { label: 'Profile', href: '/driver/profile', icon: <User className="w-4 h-4" />, badge: 0 },
   ];
 
   const navItems = isAdmin ? adminNavItems : driverNavItems;
@@ -151,6 +182,11 @@ export const Navbar: React.FC = () => {
                   >
                     {item.icon}
                     <span>{item.label}</span>
+                    {item.badge > 0 && (
+                      <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none">
+                        {item.badge}
+                      </span>
+                    )}
                   </Link>
                 );
               })}
@@ -269,6 +305,11 @@ export const Navbar: React.FC = () => {
               >
                 {item.icon}
                 <span>{item.label}</span>
+                {item.badge > 0 && (
+                  <span className="ml-auto px-2 py-0.5 rounded-full bg-rose-600 text-white text-[11px] font-black">
+                    {item.badge}
+                  </span>
+                )}
               </Link>
             ))}
             {isAdmin && (

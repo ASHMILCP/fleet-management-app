@@ -271,3 +271,25 @@ export function formatCurrencyINR(amount: number): string {
     maximumFractionDigits: 2,
   }).format(amount);
 }
+
+/**
+ * Returns every YYYY-MM-DD calendar date between fromDate and toDate inclusive (max 90 days).
+ */
+export function enumerateDatesInclusive(fromDate: string, toDate: string): string[] {
+  const out: string[] = [];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+    return out;
+  }
+  const cur = new Date(`${fromDate}T00:00:00.000Z`);
+  const end = new Date(`${toDate}T00:00:00.000Z`);
+  if (Number.isNaN(cur.getTime()) || Number.isNaN(end.getTime()) || cur > end) {
+    return out;
+  }
+  let guard = 0;
+  while (cur <= end && guard < 90) {
+    out.push(cur.toISOString().slice(0, 10));
+    cur.setUTCDate(cur.getUTCDate() + 1);
+    guard += 1;
+  }
+  return out;
+}

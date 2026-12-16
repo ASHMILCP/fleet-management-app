@@ -286,7 +286,16 @@ export default function DriverHistoryPage() {
                   return (
                     <tr key={trip.id} className="hover:bg-slate-50/60 transition-colors">
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="font-semibold text-slate-900">{formatDateIST(trip.trip_date)}</div>
+                        <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-1.5">
+                          <span>{formatDateIST(trip.trip_date)}</span>
+                          {(trip.source === 'regularised' ||
+                            Boolean(trip.regularisation_request_id) ||
+                            String(trip.notes || '').includes('Regularised')) && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                              Regularised
+                            </span>
+                          )}
+                        </div>
                         <div className="text-xs text-slate-400 font-mono">{formatTripTime(trip)}</div>
                       </td>
                       <td className="py-3.5 px-4">

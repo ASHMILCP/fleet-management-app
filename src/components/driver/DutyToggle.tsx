@@ -11,6 +11,7 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { ScanButton } from '@/components/shared/ScanButton';
+import { RegulariseDayDialog } from '@/components/driver/RegulariseDayDialog';
 import {
   Play,
   Square,
@@ -26,9 +27,14 @@ import { broadcastDutyNotification } from '@/lib/notifications';
 interface DutyToggleProps {
   driverId: string;
   onDutyChanged?: () => void;
+  onCloseYesterdayShift?: (session: DutySession) => void;
 }
 
-export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged }) => {
+export const DutyToggle: React.FC<DutyToggleProps> = ({
+  driverId,
+  onDutyChanged,
+  onCloseYesterdayShift,
+}) => {
   const { t } = useDriverLang();
   const [activeSession, setActiveSession] = useState<DutySession | null>(null);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
@@ -62,6 +68,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
 
   const [elapsedTime, setElapsedTime] = useState<string>('00:00:00');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [isCloseYesterdayModalOpen, setIsCloseYesterdayModalOpen] = useState<boolean>(false);
 
   // AI scan highlights & sources
   const [startAiFields, setStartAiFields] = useState<Set<string>>(new Set());
@@ -621,8 +628,59 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
     }
   };
 
+  const activeShiftStartIST = activeSession?.start_time
+    ? getDateISTFromTimestamp(activeSession.start_time)
+    : null;
+  const isYesterdayShiftStillOpen = Boolean(
+    activeSession && activeShiftStartIST && activeShiftStartIST < getTodayDateIST()
+  );
+
   return (
     <div className="w-full space-y-4">
+      {/* FORGOT LOGOUT BANNER: Open shift from yesterday or earlier */}
+      {isYesterdayShiftStillOpen && activeSession && (
+        <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-bold">
+                Forgot logout? Your {activeSession.duty_type} shift from {activeShiftStartIST} is still open
+              </p>
+              <p className="text-xs text-amber-800 mt-0.5">
+                Submit end time & odometer as a regularisation request so yesterday counts as worked instead of LOP.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (onCloseYesterdayShift) {
+                onCloseYesterdayShift(activeSession);
+              } else {
+                setIsCloseYesterdayModalOpen(true);
+              }
+            }}
+            className="shrink-0 min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-sm active:scale-95 transition-all"
+          >
+            Close yesterday&apos;s shift
+          </button>
+        </div>
+      )}
+
+      {!onCloseYesterdayShift && (
+        <RegulariseDayDialog
+          isOpen={isCloseYesterdayModalOpen}
+          onClose={() => setIsCloseYesterdayModalOpen(false)}
+          driverId={driverId}
+          prefillSession={activeSession}
+          defaultVehicleId={selectedVehicleId}
+          onSubmitted={() => {
+            loadDutyState();
+            if (onDutyChanged) onDutyChanged();
+          }}
+        />
+      )}
+
       {/* 1. ON NAVY DUTY STATE */}
       {isNavyActive && (
         <div className="relative overflow-hidden bg-gradient-to-r from-blue-700 via-indigo-700 to-sky-700 rounded-3xl p-5 sm:p-8 text-white shadow-xl shadow-blue-700/20">

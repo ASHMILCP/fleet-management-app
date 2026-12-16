@@ -1708,6 +1708,11 @@ export default function AdminReportsPage() {
                               AI Scan
                             </span>
                           )}
+                          {item.is_regularised && (
+                            <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                              Regularised
+                            </span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4">
                           {item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
@@ -1873,6 +1878,11 @@ export default function AdminReportsPage() {
                           <span>{formatDateIST(item.trip_date)}</span>
                           <span className="text-slate-300">&bull;</span>
                           <span className="text-blue-700 truncate">{item.driver_name}</span>
+                          {item.is_regularised && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                              Regularised
+                            </span>
+                          )}
                         </div>
                         {item.driver_phone && (
                           <div className="text-[11px] text-slate-400 font-mono">{item.driver_phone}</div>

@@ -15,6 +15,7 @@ import {
   DriverExpense,
   ServiceIssueReport,
   DriverTodaySummary,
+  DutySession,
 } from '@/types';
 import { computeVehicleServiceStatus } from '@/lib/service';
 import {
@@ -30,6 +31,8 @@ import { AddUberEarningsDialog } from '@/components/driver/AddUberEarningsDialog
 import { AddOdometerDialog } from '@/components/driver/AddOdometerDialog';
 import { AddExpenseDialog } from '@/components/driver/AddExpenseDialog';
 import { ReportServiceIssueDialog } from '@/components/driver/ReportServiceIssueDialog';
+import { ApplyLeaveDialog } from '@/components/driver/ApplyLeaveDialog';
+import { RegulariseDayDialog } from '@/components/driver/RegulariseDayDialog';
 import { AddServiceDialog, SERVICE_TYPE_LABELS } from '@/components/shared/AddServiceDialog';
 import { TodaySummaryCard } from '@/components/driver/TodaySummaryCard';
 import { deleteTripAction } from '@/actions/trips';
@@ -56,6 +59,8 @@ import {
   WifiOff,
   RefreshCw,
   Languages,
+  CalendarOff,
+  Clock,
 } from 'lucide-react';
 
 export default function DriverDashboard() {
@@ -68,6 +73,9 @@ export default function DriverDashboard() {
   const [isServiceDialogOpen, setIsServiceDialogOpen] = useState(false);
   const [isExpenseDialogOpen, setIsExpenseDialogOpen] = useState(false);
   const [isIssueDialogOpen, setIsIssueDialogOpen] = useState(false);
+  const [isLeaveDialogOpen, setIsLeaveDialogOpen] = useState(false);
+  const [isRegulariseDialogOpen, setIsRegulariseDialogOpen] = useState(false);
+  const [regularisePrefillSession, setRegularisePrefillSession] = useState<DutySession | null>(null);
 
   const [editingFuel, setEditingFuel] = useState<FuelLog | null>(null);
   const [editingUber, setEditingUber] = useState<UberEarning | null>(null);
@@ -403,7 +411,7 @@ export default function DriverDashboard() {
         </div>
 
         {/* MOBILE-FIRST BIG ACTION BUTTONS */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
           <button
             type="button"
             onClick={() => {
@@ -469,6 +477,27 @@ export default function DriverDashboard() {
             <CalendarDays className="w-4 h-4 text-blue-600 shrink-0" />
             <span className="truncate">{t.navyCalendar}</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setIsLeaveDialogOpen(true)}
+            className="min-h-[54px] px-3 py-3 rounded-2xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-950 font-bold text-xs flex items-center justify-center gap-2 active:scale-95 transition-all"
+          >
+            <CalendarOff className="w-4 h-4 text-orange-600 shrink-0" />
+            <span className="truncate">Apply leave</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setRegularisePrefillSession(null);
+              setIsRegulariseDialogOpen(true);
+            }}
+            className="min-h-[54px] px-3 py-3 rounded-2xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-950 font-bold text-xs flex items-center justify-center gap-2 active:scale-95 transition-all"
+          >
+            <Clock className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span className="truncate">Regularise a day</span>
+          </button>
         </div>
       </div>
 
@@ -477,6 +506,10 @@ export default function DriverDashboard() {
         <DutyToggle
           driverId={currentUser.id}
           onDutyChanged={handleStateChange}
+          onCloseYesterdayShift={(sess) => {
+            setRegularisePrefillSession(sess);
+            setIsRegulariseDialogOpen(true);
+          }}
         />
       )}
 
@@ -1291,6 +1324,23 @@ export default function DriverDashboard() {
               setEditingService(null);
             }}
             onSaved={handleStateChange}
+          />
+          <ApplyLeaveDialog
+            driverId={currentUser.id}
+            isOpen={isLeaveDialogOpen}
+            onClose={() => setIsLeaveDialogOpen(false)}
+            onSubmitted={handleStateChange}
+          />
+          <RegulariseDayDialog
+            driverId={currentUser.id}
+            prefillSession={regularisePrefillSession}
+            defaultVehicleId={driverVehicle?.id || todaySummary?.dutySession?.vehicle_id || currentUser.assigned_vehicle_id}
+            isOpen={isRegulariseDialogOpen}
+            onClose={() => {
+              setIsRegulariseDialogOpen(false);
+              setRegularisePrefillSession(null);
+            }}
+            onSubmitted={handleStateChange}
           />
         </>
       )}

@@ -1,0 +1,755 @@
+import { createAdminClient } from '@/lib/supabase/admin';
+import {
+  enumerateDatesInclusive,
+  getDateISTFromTimestamp,
+  getTodayDateIST,
+} from '@/lib/timezone';
+export { enumerateDatesInclusive };
+
+export interface UberDaySlab {
+  from: number;
+  to: number | null;
+  pct: number;
+}
+
+export interface NavyEveningRules {
+  below_min: number;
+  mid_to: number;
+  mid_pct: number;
+  high_from: number;
+  high_first_cap: number;
+  high_first_pct: number;
+  high_mid_to: number;
+  high_mid_pct: number;
+  high_above_pct: number;
+}
+
+export interface DriverPayPlan {
+  id: string;
+  driver_id: string;
+  effective_from: string;
+  monthly_salary: number;
+  paid_leaves: number;
+  lop_per_day: number;
+  carry_over_leave: boolean;
+  monthly_reg_limit: number;
+  uber_day_slabs: UberDaySlab[];
+  navy_evening_rules: NavyEveningRules;
+  monthly_bonus: number;
+  notes?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface DriverAdvance {
+  id: string;
+  driver_id: string;
+  advance_date: string;
+  amount: number;
+  note?: string | null;
+  created_by?: string | null;
+  created_at?: string;
+}
+
+export type PayDayType = 'NAVY' | 'UBER' | 'PAID_LEAVE' | 'LOP' | 'TODAY';
+
+export interface MonthlyPayDayRow {
+  date: string;
+  day_type: PayDayType;
+  uber_earnings: number;
+  incentive: number;
+  is_regularised?: boolean;
+  has_override?: boolean;
+  override_reason?: string | null;
+  has_approved_leave?: boolean;
+}
+
+export interface MonthlyPayTotals {
+  days_worked: number;
+  paid_leave_days: number;
+  lop_days: number;
+  leave_days: number;
+  paid_leaves_allowed: number;
+  paid_leaves_remaining: number;
+  lop_per_day: number;
+  lop_deduction: number;
+  salary_base: number;
+  salary_earned: number;
+  incentives: number;
+  bonus_status: 'ELIGIBLE' | 'FORFEITED';
+  bonus_amount: number;
+  reimbursements: number;
+  advances: number;
+  total: number;
+}
+
+export interface DriverMonthlyPaySummary {
+  driver_id: string;
+  month: string;
+  view_mode: 'admin' | 'driver_mtd';
+  days_in_month: number;
+  evaluated_days: number;
+  plan: DriverPayPlan;
+  days: MonthlyPayDayRow[];
+  totals: MonthlyPayTotals;
+}
+
+export const DEFAULT_UBER_DAY_SLABS: UberDaySlab[] = [
+  { from: 2000, to: 2500, pct: 20 },
+  { from: 2500, to: 3000, pct: 30 },
+  { from: 3000, to: null, pct: 40 },
+];
+
+export const DEFAULT_NAVY_EVENING_RULES: NavyEveningRules = {
+  below_min: 500,
+  mid_to: 1000,
+  mid_pct: 20,
+  high_from: 1000,
+  high_first_cap: 1250,
+  high_first_pct: 25,
+  high_mid_to: 1500,
+  high_mid_pct: 40,
+  high_above_pct: 50,
+};
+
+export function buildDefaultPayPlan(driverId: string, effectiveFrom = '2026-12-01'): DriverPayPlan {
+  return {
+    id: `default-${driverId}`,
+    driver_id: driverId,
+    effective_from: effectiveFrom,
+    monthly_salary: 15000,
+    paid_leaves: 3,
+    lop_per_day: 500,
+    carry_over_leave: false,
+    monthly_reg_limit: 5,
+    uber_day_slabs: DEFAULT_UBER_DAY_SLABS.map((s) => ({ ...s })),
+    navy_evening_rules: { ...DEFAULT_NAVY_EVENING_RULES },
+    monthly_bonus: 1000,
+    notes: 'Default standard fleet pay plan',
+  };
+}
+
+function round2(n: number): number {
+  return parseFloat(n.toFixed(2));
+}
+
+/**
+ * Pure Uber day incentive calculation (% only on the part inside each slab).
+ */
+export function computeUberDayIncentive(
+  uberEarnings: number,
+  slabs: UberDaySlab[] = DEFAULT_UBER_DAY_SLABS
+): number {
+  const amt = Number(uberEarnings || 0);
+  if (!Number.isFinite(amt) || amt <= 0) return 0;
+
+  let total = 0;
+  for (const slab of slabs) {
+    const fromVal = Number(slab.from ?? 0);
+    const toVal = slab.to === null || slab.to === undefined ? null : Number(slab.to);
+    const pct = Number(slab.pct ?? 0);
+    if (amt > fromVal && pct > 0) {
+      const slice = toVal === null ? amt - fromVal : Math.max(0, Math.min(amt, toVal) - fromVal);
+      total += slice * (pct / 100);
+    }
+  }
+  return round2(total);
+}
+
+/**
+ * Navy evening Uber incentive rules:
+ * - below 500 -> 0
+ * - 500 to <1000 -> 20% of total
+ * - 1000+ -> 25% of first 1250 + 40% of 1250-1500 + 50% above 1500
+ */
+export function computeNavyEveningIncentive(
+  eveningUberEarnings: number,
+  rules: NavyEveningRules = DEFAULT_NAVY_EVENING_RULES
+): number {
+  const amt = Number(eveningUberEarnings || 0);
+  if (!Number.isFinite(amt) || amt < rules.below_min) return 0;
+
+  if (amt < rules.high_from) {
+    return round2(amt * (rules.mid_pct / 100));
+  }
+
+  const firstPart = Math.min(amt, rules.high_first_cap) * (rules.high_first_pct / 100);
+  const midPart =
+    Math.max(0, Math.min(amt, rules.high_mid_to) - rules.high_first_cap) *
+    (rules.high_mid_pct / 100);
+  const abovePart = Math.max(0, amt - rules.high_mid_to) * (rules.high_above_pct / 100);
+
+  return round2(firstPart + midPart + abovePart);
+}
+
+export interface RawPayDutySession {
+  id: string;
+  driver_id: string;
+  duty_type?: string | null;
+  start_time: string;
+  end_time?: string | null;
+  source?: string | null;
+}
+
+export interface RawPayUberEarning {
+  id: string;
+  driver_id: string;
+  duty_session_id?: string | null;
+  earnings_date?: string | null;
+  amount: number;
+  category?: string | null;
+  source?: string | null;
+  created_at?: string | null;
+}
+
+export interface RawPayExpense {
+  id: string;
+  driver_id: string;
+  expense_date: string;
+  amount: number;
+  status: string;
+}
+
+export interface RawPayAdvance {
+  id: string;
+  driver_id: string;
+  advance_date: string;
+  amount: number;
+}
+
+export interface RawPayLeaveRequest {
+  id: string;
+  driver_id: string;
+  from_date: string;
+  to_date: string;
+  status: string;
+}
+
+export interface RawPayDayLeaveOverride {
+  driver_id: string;
+  leave_date: string;
+  leave_type: 'paid' | 'lop';
+  reason?: string | null;
+}
+
+export interface RawPayRegularisationRequest {
+  id: string;
+  driver_id: string;
+  work_date: string;
+  duty_type: 'navy' | 'uber';
+  uber_earnings?: number | null;
+  status: string;
+}
+
+/**
+ * Pure server-side monthly pay & incentive calculator using shift START date in Asia/Kolkata.
+ */
+export function calculateMonthlyPayFromRows(params: {
+  driverId: string;
+  month: string; // YYYY-MM
+  plan: DriverPayPlan;
+  dutySessions: RawPayDutySession[];
+  uberEarnings: RawPayUberEarning[];
+  approvedExpenses: RawPayExpense[];
+  advances: RawPayAdvance[];
+  leaveRequests?: RawPayLeaveRequest[];
+  dayLeaveOverrides?: RawPayDayLeaveOverride[];
+  approvedRegularisations?: RawPayRegularisationRequest[];
+  viewMode?: 'admin' | 'driver_mtd';
+  todayIST?: string;
+}): DriverMonthlyPaySummary {
+  const {
+    driverId,
+    month,
+    plan,
+    dutySessions,
+    uberEarnings,
+    approvedExpenses,
+    advances,
+    leaveRequests = [],
+    dayLeaveOverrides = [],
+    approvedRegularisations = [],
+    viewMode = 'admin',
+  } = params;
+
+  if (!/^\d{4}-\d{2}$/.test(month)) {
+    throw new Error('Invalid month format (expected YYYY-MM)');
+  }
+
+  const [yearStr, monStr] = month.split('-');
+  const year = Number(yearStr);
+  const mon = Number(monStr);
+  const daysInMonth = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+  const monthStart = `${month}-01`;
+  const monthEnd = `${month}-${String(daysInMonth).padStart(2, '0')}`;
+  const todayIST = params.todayIST || getTodayDateIST();
+
+  const isCurrentMonth = todayIST >= monthStart && todayIST <= monthEnd;
+  let evaluatedDays = daysInMonth;
+  if (todayIST < monthStart) {
+    evaluatedDays = 0;
+  } else if (isCurrentMonth) {
+    evaluatedDays = Number(todayIST.slice(8, 10));
+  }
+
+  // Index closed duty sessions by shift START date in Asia/Kolkata
+  const sessionDateById = new Map<string, string>();
+  const navyDates = new Set<string>();
+  const uberSessionDates = new Set<string>();
+  const regularisedDates = new Set<string>();
+
+  for (const s of dutySessions) {
+    if (!s || s.driver_id !== driverId || !s.start_time) continue;
+    const startIstDate = getDateISTFromTimestamp(s.start_time);
+    sessionDateById.set(s.id, startIstDate);
+
+    // Explicitly unclosed sessions (end_time === null) do not count as worked shifts
+    if (s.end_time === null) continue;
+    if (startIstDate < monthStart || startIstDate > monthEnd) continue;
+
+    if ((s.duty_type || 'NAVY') === 'NAVY') {
+      navyDates.add(startIstDate);
+    } else if (s.duty_type === 'UBER') {
+      uberSessionDates.add(startIstDate);
+    }
+    if (s.source === 'regularised') {
+      regularisedDates.add(startIstDate);
+    }
+  }
+
+  // Also include approved regularisations in case session record has not been synced/created yet in tests
+  const regUberBonusByDate = new Map<string, number>();
+  for (const reg of approvedRegularisations) {
+    if (!reg || reg.driver_id !== driverId || reg.status !== 'approved') continue;
+    if (reg.work_date < monthStart || reg.work_date > monthEnd) continue;
+    regularisedDates.add(reg.work_date);
+    if (reg.duty_type === 'navy') {
+      navyDates.add(reg.work_date);
+    } else {
+      uberSessionDates.add(reg.work_date);
+    }
+    if (Number(reg.uber_earnings || 0) > 0) {
+      regUberBonusByDate.set(reg.work_date, Number(reg.uber_earnings || 0));
+    }
+  }
+
+  // Deduplicate Uber earnings by row id and anchor to shift START date IST
+  const dedupUberById = new Map<string, { date: string; amount: number; regularised: boolean }>();
+  for (const u of uberEarnings) {
+    if (!u || !u.id || u.driver_id !== driverId) continue;
+    if ((u.category || 'UBER_EARNINGS') !== 'UBER_EARNINGS') continue;
+
+    const linkedStartDate = u.duty_session_id ? sessionDateById.get(u.duty_session_id) : undefined;
+    const istDate =
+      linkedStartDate ||
+      u.earnings_date ||
+      (u.created_at ? getDateISTFromTimestamp(u.created_at) : '');
+
+    if (!istDate || istDate < monthStart || istDate > monthEnd) continue;
+    if (u.source === 'regularised') {
+      regularisedDates.add(istDate);
+    }
+    dedupUberById.set(u.id, {
+      date: istDate,
+      amount: Number(u.amount || 0),
+      regularised: u.source === 'regularised',
+    });
+  }
+
+  const uberByDate = new Map<string, number>();
+  for (const row of dedupUberById.values()) {
+    uberByDate.set(row.date, round2((uberByDate.get(row.date) || 0) + row.amount));
+  }
+  for (const [dateKey, regAmt] of regUberBonusByDate.entries()) {
+    if ((uberByDate.get(dateKey) || 0) <= 0 && regAmt > 0) {
+      uberByDate.set(dateKey, round2(regAmt));
+    }
+  }
+
+  // Index approved leave dates and admin day overrides for this month
+  const approvedLeaveDates = new Set<string>();
+  for (const lr of leaveRequests) {
+    if (!lr || lr.driver_id !== driverId || lr.status !== 'approved') continue;
+    for (const dStr of enumerateDatesInclusive(lr.from_date, lr.to_date)) {
+      if (dStr >= monthStart && dStr <= monthEnd) {
+        approvedLeaveDates.add(dStr);
+      }
+    }
+  }
+
+  const overrideByDate = new Map<string, RawPayDayLeaveOverride>();
+  for (const ov of dayLeaveOverrides) {
+    if (!ov || ov.driver_id !== driverId) continue;
+    if (ov.leave_date >= monthStart && ov.leave_date <= monthEnd) {
+      overrideByDate.set(ov.leave_date, ov);
+    }
+  }
+
+  const paidLeavesAllowed = Math.max(0, Math.round(Number(plan.paid_leaves ?? 3)));
+  const monthlySalary = Math.max(0, Number(plan.monthly_salary ?? 15000));
+  const lopPerDay = Math.max(0, Number(plan.lop_per_day ?? 500));
+  const monthlyBonus = Math.max(0, Number(plan.monthly_bonus ?? 1000));
+
+  const days: MonthlyPayDayRow[] = [];
+  let daysWorked = 0;
+  let paidLeaveDays = 0;
+  let lopDays = 0;
+  let totalIncentives = 0;
+
+  for (let d = 1; d <= evaluatedDays; d++) {
+    const dateStr = `${month}-${String(d).padStart(2, '0')}`;
+    const hasNavy = navyDates.has(dateStr);
+    const hasUberSess = uberSessionDates.has(dateStr);
+    const uberAmt = round2(uberByDate.get(dateStr) || 0);
+    const isReg = regularisedDates.has(dateStr);
+    const override = overrideByDate.get(dateStr);
+    const hasApprovedLeave = approvedLeaveDates.has(dateStr);
+
+    let dayType: PayDayType;
+    if (hasNavy) {
+      dayType = 'NAVY';
+      daysWorked += 1;
+    } else if (hasUberSess || uberAmt > 0) {
+      dayType = 'UBER';
+      daysWorked += 1;
+    } else if (dateStr === todayIST && !override && !hasApprovedLeave) {
+      dayType = 'TODAY';
+    } else if (override?.leave_type === 'paid') {
+      dayType = 'PAID_LEAVE';
+      paidLeaveDays += 1;
+    } else if (override?.leave_type === 'lop') {
+      dayType = 'LOP';
+      lopDays += 1;
+    } else if (hasApprovedLeave && paidLeaveDays < paidLeavesAllowed) {
+      dayType = 'PAID_LEAVE';
+      paidLeaveDays += 1;
+    } else {
+      // Past day with no closed shift, no approved leave (or beyond paid quota), no regularisation -> LOP
+      dayType = 'LOP';
+      lopDays += 1;
+    }
+
+    let incentive = 0;
+    if (dayType === 'NAVY') {
+      incentive = computeNavyEveningIncentive(uberAmt, plan.navy_evening_rules);
+    } else if (dayType === 'UBER') {
+      incentive = computeUberDayIncentive(uberAmt, plan.uber_day_slabs);
+    }
+
+    totalIncentives = round2(totalIncentives + incentive);
+
+    days.push({
+      date: dateStr,
+      day_type: dayType,
+      uber_earnings: uberAmt,
+      incentive,
+      is_regularised: isReg,
+      has_override: Boolean(override),
+      override_reason: override?.reason || null,
+      has_approved_leave: hasApprovedLeave,
+    });
+  }
+
+  const lopDeduction = round2(lopDays * lopPerDay);
+
+  // Driver MTD view: monthly_salary / days_in_month * days_passed - LOP so far
+  // Admin / completed-month view: monthly_salary - (lop_days * lop_per_day)
+  const salaryBase =
+    viewMode === 'driver_mtd' && isCurrentMonth
+      ? round2((monthlySalary / daysInMonth) * evaluatedDays)
+      : round2(monthlySalary);
+
+  const salaryEarned = Math.max(0, round2(salaryBase - lopDeduction));
+
+  // Monthly bonus (₹1,000): only condition is zero LOP days in the month
+  const bonusEligible = evaluatedDays > 0 && lopDays === 0;
+  const bonusAmount = bonusEligible ? round2(monthlyBonus) : 0;
+
+  const reimbursements = round2(
+    approvedExpenses
+      .filter(
+        (e) =>
+          e.driver_id === driverId &&
+          e.status === 'APPROVED' &&
+          e.expense_date >= monthStart &&
+          e.expense_date <= monthEnd
+      )
+      .reduce((sum, e) => sum + Number(e.amount || 0), 0)
+  );
+
+  const totalAdvances = round2(
+    advances
+      .filter(
+        (a) =>
+          a.driver_id === driverId &&
+          a.advance_date >= monthStart &&
+          a.advance_date <= monthEnd
+      )
+      .reduce((sum, a) => sum + Number(a.amount || 0), 0)
+  );
+
+  const total = round2(
+    salaryEarned + totalIncentives + bonusAmount + reimbursements - totalAdvances
+  );
+
+  return {
+    driver_id: driverId,
+    month,
+    view_mode: viewMode,
+    days_in_month: daysInMonth,
+    evaluated_days: evaluatedDays,
+    plan,
+    days,
+    totals: {
+      days_worked: daysWorked,
+      paid_leave_days: paidLeaveDays,
+      lop_days: lopDays,
+      leave_days: paidLeaveDays + lopDays,
+      paid_leaves_allowed: paidLeavesAllowed,
+      paid_leaves_remaining: Math.max(0, paidLeavesAllowed - paidLeaveDays),
+      lop_per_day: lopPerDay,
+      lop_deduction: lopDeduction,
+      salary_base: salaryBase,
+      salary_earned: salaryEarned,
+      incentives: totalIncentives,
+      bonus_status: bonusEligible ? 'ELIGIBLE' : 'FORFEITED',
+      bonus_amount: bonusAmount,
+      reimbursements,
+      advances: totalAdvances,
+      total,
+    },
+  };
+}
+
+/**
+ * Computes how many paid days vs LOP days are currently committed in `month` for approved leaves,
+ * used to warn drivers before submitting new leave applications.
+ */
+export function computePaidLeavesUsedInMonth(params: {
+  month: string;
+  paidLeavesAllowed: number;
+  approvedLeaveRequests: RawPayLeaveRequest[];
+  dayLeaveOverrides?: RawPayDayLeaveOverride[];
+  includePendingRequests?: RawPayLeaveRequest[];
+}): {
+  approvedPaidDates: Set<string>;
+  approvedLopDates: Set<string>;
+  remainingPaidLeaves: number;
+} {
+  const { month, paidLeavesAllowed, approvedLeaveRequests, dayLeaveOverrides = [] } = params;
+  const [yStr, mStr] = month.split('-');
+  const daysInMonth = new Date(Date.UTC(Number(yStr), Number(mStr), 0)).getUTCDate();
+  const monthStart = `${month}-01`;
+  const monthEnd = `${month}-${String(daysInMonth).padStart(2, '0')}`;
+
+  const overrideMap = new Map<string, 'paid' | 'lop'>();
+  for (const ov of dayLeaveOverrides) {
+    if (ov.leave_date >= monthStart && ov.leave_date <= monthEnd) {
+      overrideMap.set(ov.leave_date, ov.leave_type);
+    }
+  }
+
+  const uniqueApprovedDates = new Set<string>();
+  for (const req of approvedLeaveRequests) {
+    if (req.status !== 'approved') continue;
+    for (const d of enumerateDatesInclusive(req.from_date, req.to_date)) {
+      if (d >= monthStart && d <= monthEnd) {
+        uniqueApprovedDates.add(d);
+      }
+    }
+  }
+
+  // Overrides can explicitly designate extra paid/lop dates
+  for (const [d, typ] of overrideMap.entries()) {
+    if (typ === 'paid') uniqueApprovedDates.add(d);
+  }
+
+  const sortedDates = Array.from(uniqueApprovedDates).sort();
+  const approvedPaidDates = new Set<string>();
+  const approvedLopDates = new Set<string>();
+
+  for (const d of sortedDates) {
+    const ov = overrideMap.get(d);
+    if (ov === 'paid') {
+      approvedPaidDates.add(d);
+    } else if (ov === 'lop') {
+      approvedLopDates.add(d);
+    } else if (approvedPaidDates.size < paidLeavesAllowed) {
+      approvedPaidDates.add(d);
+    } else {
+      approvedLopDates.add(d);
+    }
+  }
+
+  return {
+    approvedPaidDates,
+    approvedLopDates,
+    remainingPaidLeaves: Math.max(0, paidLeavesAllowed - approvedPaidDates.size),
+  };
+}
+
+/**
+ * Fetches all data on the Next.js server using Admin client and computes pay.
+ */
+export async function fetchAndComputeDriverMonthlyPay(params: {
+  driverId: string;
+  month: string;
+  viewMode?: 'admin' | 'driver_mtd';
+}): Promise<DriverMonthlyPaySummary> {
+  const { driverId, month, viewMode = 'admin' } = params;
+  const adminClient = createAdminClient();
+  const [yearStr, monStr] = month.split('-');
+  const daysInMonth = new Date(Date.UTC(Number(yearStr), Number(monStr), 0)).getUTCDate();
+  const monthStart = `${month}-01`;
+  const monthEnd = `${month}-${String(daysInMonth).padStart(2, '0')}`;
+
+  const [
+    plansRes,
+    sessionsRes,
+    uberRes,
+    tripsRes,
+    expRes,
+    advRes,
+    leaveRes,
+    overrideRes,
+    regRes,
+  ] = await Promise.all([
+    adminClient
+      .from('driver_pay_plans')
+      .select('*')
+      .eq('driver_id', driverId)
+      .lte('effective_from', monthEnd)
+      .order('effective_from', { ascending: false })
+      .limit(1),
+    adminClient
+      .from('duty_sessions')
+      .select('id, driver_id, duty_type, start_time, end_time, source')
+      .eq('driver_id', driverId),
+    adminClient
+      .from('uber_earnings')
+      .select('id, driver_id, duty_session_id, earnings_date, amount, category, source, created_at')
+      .eq('driver_id', driverId),
+    adminClient
+      .from('trips')
+      .select('id, driver_id, trip_date, notes, source, created_at')
+      .eq('driver_id', driverId)
+      .gte('trip_date', monthStart)
+      .lte('trip_date', monthEnd),
+    adminClient
+      .from('driver_expenses')
+      .select('id, driver_id, expense_date, amount, status')
+      .eq('driver_id', driverId)
+      .eq('status', 'APPROVED')
+      .gte('expense_date', monthStart)
+      .lte('expense_date', monthEnd),
+    adminClient
+      .from('driver_advances')
+      .select('id, driver_id, advance_date, amount')
+      .eq('driver_id', driverId)
+      .gte('advance_date', monthStart)
+      .lte('advance_date', monthEnd),
+    adminClient
+      .from('leave_requests')
+      .select('id, driver_id, from_date, to_date, status')
+      .eq('driver_id', driverId)
+      .eq('status', 'approved')
+      .lte('from_date', monthEnd)
+      .gte('to_date', monthStart),
+    adminClient
+      .from('day_leave_overrides')
+      .select('driver_id, leave_date, leave_type, reason')
+      .eq('driver_id', driverId)
+      .gte('leave_date', monthStart)
+      .lte('leave_date', monthEnd),
+    adminClient
+      .from('regularisation_requests')
+      .select('id, driver_id, work_date, duty_type, uber_earnings, status')
+      .eq('driver_id', driverId)
+      .eq('status', 'approved')
+      .gte('work_date', monthStart)
+      .lte('work_date', monthEnd),
+  ]);
+
+  const rawPlan = !plansRes.error && Array.isArray(plansRes.data) ? plansRes.data[0] : null;
+  const plan: DriverPayPlan = rawPlan
+    ? {
+        id: rawPlan.id,
+        driver_id: rawPlan.driver_id,
+        effective_from: rawPlan.effective_from,
+        monthly_salary: Number(rawPlan.monthly_salary ?? 15000),
+        paid_leaves: Number(rawPlan.paid_leaves ?? 3),
+        lop_per_day: Number(rawPlan.lop_per_day ?? rawPlan.extra_leave_deduction ?? 500),
+        carry_over_leave: Boolean(rawPlan.carry_over_leave ?? false),
+        monthly_reg_limit: Number(rawPlan.monthly_reg_limit ?? 5),
+        uber_day_slabs: Array.isArray(rawPlan.uber_day_slabs)
+          ? rawPlan.uber_day_slabs
+          : DEFAULT_UBER_DAY_SLABS,
+        navy_evening_rules:
+          rawPlan.navy_evening_rules && typeof rawPlan.navy_evening_rules === 'object'
+            ? rawPlan.navy_evening_rules
+            : DEFAULT_NAVY_EVENING_RULES,
+        monthly_bonus: Number(rawPlan.monthly_bonus ?? 1000),
+        notes: rawPlan.notes || null,
+        created_at: rawPlan.created_at,
+        updated_at: rawPlan.updated_at,
+      }
+    : buildDefaultPayPlan(driverId);
+
+  const mergedUber: RawPayUberEarning[] = [];
+  const seenUberIds = new Set<string>();
+
+  if (!uberRes.error && Array.isArray(uberRes.data)) {
+    for (const u of uberRes.data) {
+      if (!u || !u.id) continue;
+      seenUberIds.add(u.id);
+      mergedUber.push({
+        id: u.id,
+        driver_id: u.driver_id,
+        duty_session_id: u.duty_session_id,
+        earnings_date: u.earnings_date,
+        amount: Number(u.amount || 0),
+        category: u.category || 'UBER_EARNINGS',
+        source: u.source || null,
+        created_at: u.created_at,
+      });
+    }
+  }
+
+  if (!tripsRes.error && Array.isArray(tripsRes.data)) {
+    for (const t of tripsRes.data) {
+      if (!t || !t.id || seenUberIds.has(t.id)) continue;
+      const notesStr = String(t.notes || '');
+      const match = notesStr.match(/\[UBER_EARNINGS:(.*)\]/);
+      if (!match || !match[1]) continue;
+      try {
+        const parsed = JSON.parse(match[1]);
+        seenUberIds.add(t.id);
+        mergedUber.push({
+          id: t.id,
+          driver_id: t.driver_id,
+          earnings_date: t.trip_date,
+          amount: Number(parsed.amount || 0),
+          category: parsed.category || 'UBER_EARNINGS',
+          source: t.source || null,
+          created_at: t.created_at,
+        });
+      } catch {
+        // ignore unparseable trip note
+      }
+    }
+  }
+
+  return calculateMonthlyPayFromRows({
+    driverId,
+    month,
+    plan,
+    dutySessions: Array.isArray(sessionsRes.data) ? sessionsRes.data : [],
+    uberEarnings: mergedUber,
+    approvedExpenses: !expRes.error && Array.isArray(expRes.data) ? expRes.data : [],
+    advances: !advRes.error && Array.isArray(advRes.data) ? advRes.data : [],
+    leaveRequests: !leaveRes.error && Array.isArray(leaveRes.data) ? leaveRes.data : [],
+    dayLeaveOverrides: !overrideRes.error && Array.isArray(overrideRes.data) ? overrideRes.data : [],
+    approvedRegularisations: !regRes.error && Array.isArray(regRes.data) ? regRes.data : [],
+    viewMode,
+  });
+}

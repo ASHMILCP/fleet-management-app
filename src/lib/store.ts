@@ -312,6 +312,7 @@ export function groupDailyUberReportItems(items: DetailedReportItem[]): Detailed
       net_profit: netProfit,
       created_at: latestCreatedAt,
       notes: noteParts.join(' | ') || undefined,
+      is_regularised: bucket.some((b) => Boolean(b.is_regularised)),
       child_items: bucket,
     });
   }
@@ -982,6 +983,8 @@ export class FleetStore {
             odometer_end: row.odometer_end !== null && row.odometer_end !== undefined ? Number(row.odometer_end) : null,
             total_working_minutes: row.total_working_minutes ? Number(row.total_working_minutes) : undefined,
             notes: row.notes,
+            source: row.source || undefined,
+            regularisation_request_id: row.regularisation_request_id || null,
             entry_source: (row.entry_source as EntrySource) || 'manual',
             edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
             created_at: row.created_at || row.start_time || new Date().toISOString(),
@@ -1016,6 +1019,8 @@ export class FleetStore {
             trip_date: row.trip_date || (row.created_at ? row.created_at.split('T')[0] : getTodayDateIST()),
             trip_time: row.trip_time || undefined,
             notes: row.notes,
+            source: row.source || undefined,
+            regularisation_request_id: row.regularisation_request_id || null,
             entry_source: (row.entry_source as EntrySource) || 'manual',
             created_at: row.created_at || new Date().toISOString(),
           });
@@ -1117,6 +1122,8 @@ export class FleetStore {
               category: cat,
               earnings_date: eDate,
               notes: row.notes,
+              source: row.source || undefined,
+              regularisation_request_id: row.regularisation_request_id || null,
               entry_source: (row.entry_source as EntrySource) || 'manual',
               edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
               created_at: row.created_at || new Date().toISOString(),
@@ -1146,6 +1153,7 @@ export class FleetStore {
             closing_odometer: Number(row.closing_odometer || 0),
             daily_km: Number(row.daily_km || 0),
             source: (row.source as OdometerLogSource) || 'LOGOUT',
+            regularisation_request_id: row.regularisation_request_id || null,
             entry_source: (row.entry_source as EntrySource) || 'manual',
             notes: row.notes || undefined,
             edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
@@ -2784,6 +2792,8 @@ export class FleetStore {
             trip_date: row.trip_date || (row.created_at ? row.created_at.split('T')[0] : getTodayDateIST()),
             trip_time: row.trip_time || undefined,
             notes: row.notes,
+            source: row.source || undefined,
+            regularisation_request_id: row.regularisation_request_id || null,
             entry_source: (row.entry_source as EntrySource) || 'manual',
             created_at: row.created_at || new Date().toISOString(),
           });
@@ -3480,6 +3490,7 @@ export class FleetStore {
             closing_odometer: Number(row.closing_odometer || 0),
             daily_km: Number(row.daily_km || 0),
             source: (row.source as OdometerLogSource) || 'LOGOUT',
+            regularisation_request_id: row.regularisation_request_id || null,
             entry_source: (row.entry_source as EntrySource) || 'manual',
             notes: row.notes || undefined,
             created_at: row.created_at || new Date().toISOString(),
@@ -4151,6 +4162,8 @@ export class FleetStore {
               category: cat,
               earnings_date: eDate,
               notes: row.notes,
+              source: row.source || undefined,
+              regularisation_request_id: row.regularisation_request_id || null,
               entry_source: (row.entry_source as EntrySource) || 'manual',
               created_at: row.created_at || new Date().toISOString(),
             });
@@ -5534,6 +5547,7 @@ export class FleetStore {
                 : 'Uber Platform Earnings'),
             uber_category: cat,
             entry_source: t.entry_source || 'manual',
+            is_regularised: t.source === 'regularised' || Boolean(t.regularisation_request_id) || String(t.notes || '').includes('[Regularised]'),
           });
         } else {
           // Uber Daily Total KM entry logged on Uber logout
@@ -5575,6 +5589,7 @@ export class FleetStore {
             created_at: t.created_at || new Date().toISOString(),
             notes: t.notes || 'Uber Daily Total KM Run',
             entry_source: t.entry_source || 'manual',
+            is_regularised: t.source === 'regularised' || Boolean(t.regularisation_request_id) || String(t.notes || '').includes('Regularised'),
           });
         }
       } else {
@@ -5693,6 +5708,7 @@ export class FleetStore {
           notes: u.notes || (u.rides_count ? `${u.rides_count} rides logged` : isRent ? 'Uber Vehicle Rent' : 'Uber Platform Earnings'),
           uber_category: cat,
           entry_source: u.entry_source || 'manual',
+          is_regularised: u.source === 'regularised' || Boolean(u.regularisation_request_id) || String(u.notes || '').includes('[Regularised]'),
         });
       }
     }
@@ -6035,6 +6051,7 @@ export class FleetStore {
         extra_revenue: extraRevenue,
         navy_revenue: navyRevenue,
         is_combined_split_shift: isCombinedSplitShift,
+        is_regularised: s.source === 'regularised' || Boolean(s.regularisation_request_id) || String(s.notes || '').includes('[Regularised]'),
       });
     }
 

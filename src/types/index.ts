@@ -110,7 +110,7 @@ export interface ServiceReportRow {
   raw: VehicleServiceLog;
 }
 
-export type OdometerLogSource = 'LOGOUT' | 'MANUAL' | 'ADMIN' | 'SHIFT_START' | 'NAVY_END';
+export type OdometerLogSource = 'LOGOUT' | 'MANUAL' | 'ADMIN' | 'SHIFT_START' | 'NAVY_END' | 'REGULARISED';
 
 export interface VehicleOdometerLog {
   id: string;
@@ -122,6 +122,7 @@ export interface VehicleOdometerLog {
   closing_odometer: number; // Today closing odometer
   daily_km: number; // closing_odometer - opening_odometer (0 if baseline/first reading)
   source?: OdometerLogSource;
+  regularisation_request_id?: string | null;
   entry_source?: EntrySource;
   notes?: string;
   edit_history?: EditHistoryEntry[];
@@ -182,6 +183,8 @@ export interface DutySession {
   extra_revenue?: number;
   total_revenue?: number;
   notes?: string;
+  source?: string;
+  regularisation_request_id?: string | null;
   entry_source?: EntrySource;
   edit_history?: EditHistoryEntry[];
   created_at: string;
@@ -203,6 +206,8 @@ export interface Trip {
   trip_date: string; // YYYY-MM-DD
   trip_time?: string; // HH:MM:SS or HH:MM AM/PM
   notes?: string;
+  source?: string;
+  regularisation_request_id?: string | null;
   entry_source?: EntrySource;
   edit_history?: EditHistoryEntry[];
   created_at: string;
@@ -248,6 +253,8 @@ export interface UberEarning {
   earnings_date: string; // YYYY-MM-DD
   category?: UberEntryType;
   notes?: string;
+  source?: string;
+  regularisation_request_id?: string | null;
   entry_source?: EntrySource;
   edit_history?: EditHistoryEntry[];
   created_at: string;
@@ -388,6 +395,7 @@ export interface DetailedReportItem {
   notes?: string;
   entry_source?: EntrySource;
   uber_category?: UberEntryType;
+  is_regularised?: boolean;
   working_minutes?: number;
   working_hours_text?: string;
   extra_minutes?: number;
@@ -422,6 +430,7 @@ export interface DutySessionReportItem {
   extra_revenue?: number;
   navy_revenue?: number;
   is_combined_split_shift?: boolean;
+  is_regularised?: boolean;
 }
 
 export interface LoginAuditItem {
@@ -454,5 +463,65 @@ export interface DutyNotification {
   odometer_end?: number;
   read?: boolean;
 }
+
+export type LeaveRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+export type LeaveDayType = 'paid' | 'lop';
+
+export interface LeaveRequestRecord {
+  id: string;
+  driver_id: string;
+  from_date: string; // YYYY-MM-DD
+  to_date: string; // YYYY-MM-DD
+  days: number;
+  reason: string;
+  status: LeaveRequestStatus;
+  leave_type: LeaveDayType;
+  paid_days?: number;
+  lop_days?: number;
+  decided_by?: string | null;
+  decided_at?: string | null;
+  admin_note?: string | null;
+  created_at: string;
+  updated_at?: string;
+  driver?: {
+    id: string;
+    full_name: string;
+    username: string;
+  };
+}
+
+export type RegularisationReason = 'forgot_start' | 'forgot_logout' | 'app_problem' | 'other';
+export type RegularisationStatus = 'pending' | 'approved' | 'rejected';
+
+export interface RegularisationRequestRecord {
+  id: string;
+  driver_id: string;
+  work_date: string; // YYYY-MM-DD
+  reason: RegularisationReason;
+  duty_type: 'navy' | 'uber';
+  start_time: string; // HH:MM or ISO
+  end_time: string; // HH:MM or ISO
+  start_odometer: number;
+  end_odometer: number;
+  uber_earnings?: number | null;
+  cash_collected?: number | null;
+  fuel_amount?: number | null;
+  notes?: string | null;
+  entry_source?: EntrySource;
+  existing_session_id?: string | null;
+  vehicle_id?: string | null;
+  status: RegularisationStatus;
+  decided_by?: string | null;
+  decided_at?: string | null;
+  admin_note?: string | null;
+  created_at: string;
+  updated_at?: string;
+  driver?: {
+    id: string;
+    full_name: string;
+    username: string;
+  };
+}
+
 
 

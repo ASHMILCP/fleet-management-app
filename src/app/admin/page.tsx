@@ -1177,8 +1177,15 @@ export default function AdminDashboard() {
                     return (
                       <tr key={trip.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="py-3.5 px-4 whitespace-nowrap">
-                          <div className="font-mono font-bold text-slate-900 text-xs">
-                            {trip.trip_date}
+                          <div className="font-mono font-bold text-slate-900 text-xs flex flex-wrap items-center gap-1.5">
+                            <span>{trip.trip_date}</span>
+                            {(trip.source === 'regularised' ||
+                              Boolean(trip.regularisation_request_id) ||
+                              String(trip.notes || '').includes('Regularised')) && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                                Regularised
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] font-mono text-slate-400">
                             {formatTripTime(trip)}
