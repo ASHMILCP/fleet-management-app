@@ -13,6 +13,8 @@ interface ApplyLeaveDialogProps {
   onClose: () => void;
   driverId: string;
   onSubmitted?: () => void;
+  /** Pre-select this date when opening (e.g. tapped on the calendar) */
+  initialDate?: string | null;
 }
 
 export const ApplyLeaveDialog: React.FC<ApplyLeaveDialogProps> = ({
@@ -20,6 +22,7 @@ export const ApplyLeaveDialog: React.FC<ApplyLeaveDialogProps> = ({
   onClose,
   driverId,
   onSubmitted,
+  initialDate = null,
 }) => {
   const todayIST = getTodayDateIST();
   const [fromDate, setFromDate] = useState<string>(todayIST);
@@ -63,6 +66,14 @@ export const ApplyLeaveDialog: React.FC<ApplyLeaveDialogProps> = ({
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (isOpen && initialDate) {
+      setFromDate(initialDate);
+      setToDate(initialDate);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialDate]);
 
   useEffect(() => {
     if (!isOpen) return;

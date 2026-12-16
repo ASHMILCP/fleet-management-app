@@ -17,6 +17,9 @@ import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
+import { ApplyLeaveDialog } from '@/components/driver/ApplyLeaveDialog';
+import { RegulariseDayDialog } from '@/components/driver/RegulariseDayDialog';
+import { createClient } from '@/lib/supabase/client';
 import {
   CalendarDays,
   ChevronLeft,
@@ -332,7 +335,35 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     setFormError(null);
   };
 
+  // Drivers can't mark or change Navy days themselves: a tapped day offers leave / regularise requests
+  const [driverDayDate, setDriverDayDate] = useState<string | null>(null);
+  const [leaveDate, setLeaveDate] = useState<string | null>(null);
+  const [regDate, setRegDate] = useState<string | null>(null);
+
+  // Closed months (Accounts → Bills & Automation → Close month) can't be changed from the calendar
+  const [lockedMonths, setLockedMonths] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    if (!isAdmin) return;
+    let alive = true;
+    (async () => {
+      try {
+        const { data } = await createClient().from('month_locks').select('month, is_locked').eq('is_locked', true);
+        if (alive && Array.isArray(data)) setLockedMonths(new Set(data.map((r: any) => String(r.month).slice(0, 7))));
+      } catch {
+        // table may not exist yet
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [isAdmin]);
+  const isLockedDate = (d: string | null) => Boolean(d && lockedMonths.has(d.slice(0, 7)));
+
   const handleOpenDate = (dateStr: string) => {
+    if (!isAdmin) {
+      setDriverDayDate(dateStr);
+      return;
+    }
     setActiveDate(dateStr);
     resetFormForDate(dateStr);
     setIsDayModalOpen(true);
@@ -382,6 +413,14 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     e.preventDefault();
     if (!activeDate) return;
     setFormError(null);
+    if (!isAdmin) {
+      setFormError('Ask the admin to mark Navy duty, or send a regularisation request.');
+      return;
+    }
+    if (isLockedDate(activeDate)) {
+      setFormError('This month is closed. Unlock it in Accounts → Bills & Automation to make changes.');
+      return;
+    }
 
     const effectiveDriverId = driverId || formDriverId;
     if (!effectiveDriverId) {
@@ -429,6 +468,11 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
   };
 
   const handleDeleteSession = async (sessionId: string) => {
+    if (!isAdmin) return;
+    if (isLockedDate(activeDate)) {
+      setFormError('This month is closed. Unlock it in Accounts → Bills & Automation to make changes.');
+      return;
+    }
     if (!window.confirm('Remove this Navy Duty entry from the calendar?')) return;
     setIsSaving(true);
     try {
@@ -576,15 +620,12 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
 
             {isAdmin && (
               <div className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200">
-                <div className="text-[11px] font-bold text-emerald-700 uppercase">Month Payout (incl. Reimb.)</div>
+                <div className="text-[11px] font-bold text-emerald-700 uppercase">Navy income (paid to you)</div>
                 <div className="text-xl font-black text-emerald-950 font-mono mt-0.5">
-                  {formatCurrencyINR(monthSummary.totalPayoutWithReimbursement)}
+                  {formatCurrencyINR(monthSummary.totalRevenue)}
                 </div>
-                <div className="text-[10px] font-semibold text-emerald-800 mt-0.5 font-mono">
-                  Navy {formatCurrencyINR(monthSummary.totalRevenue)}
-                  {monthSummary.approvedReimbursement > 0
-                    ? ` + Reimb. ${formatCurrencyINR(monthSummary.approvedReimbursement)}`
-                    : ''}
+                <div className="text-[10px] font-semibold text-emerald-800 mt-0.5">
+                  ₹1,800 a day + extra hours, from Navy duty days
                 </div>
               </div>
             )}
@@ -608,7 +649,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
             {isAdmin && !statusDriverId && (
               <span className="text-[11px] text-amber-700 font-semibold">Pick one driver to see Uber, leave and LOP days</span>
             )}
-            <span className="text-[11px] text-slate-400 sm:ml-auto">Tap a date to mark or edit Navy duty</span>
+            <span className="text-[11px] text-slate-400 sm:ml-auto">{isAdmin ? 'Tap a date to mark or edit Navy duty' : 'Tap a date to apply leave or regularise a missed day'}</span>
           </div>
 
           {/* 7-COLUMN CALENDAR GRID */}
@@ -687,7 +728,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                       >
                         {dayNum}
                       </span>
-                      {hasUber && (
+                      {hasUber && !info && (
                         <span
                           className="w-2 h-2 rounded-full bg-emerald-500"
                           title="Uber duty logged"
@@ -723,7 +764,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                       </div>
                     ) : info && (info.type === 'UBER' || info.type === 'PAID_LEAVE' || info.type === 'LOP' || info.leaveApproved) ? null : !info?.leavePending && !info?.regPending ? (
                       <div className="mt-auto text-[10px] text-slate-300 group-hover:text-blue-500 font-semibold hidden sm:block">
-                        + Mark Navy
+                        {isAdmin ? '+ Mark Navy' : ''}
                       </div>
                     ) : null}
 
@@ -1027,6 +1068,92 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
           </form>
         </div>
       </Modal>
+
+      {/* DRIVER: tapped day → status + leave / regularise requests (admin approves) */}
+      {!isAdmin && driverDayDate && (() => {
+        const info = dayInfoByDate.get(driverDayDate);
+        const isPast = driverDayDate < todayIST;
+        const statusText =
+          info?.type === 'NAVY'
+            ? 'Navy duty day'
+            : info?.type === 'UBER'
+            ? `Uber day · ${formatCurrencyINR(info.uber)}`
+            : info?.type === 'PAID_LEAVE' || info?.leaveApproved
+            ? 'Leave (approved)'
+            : info?.type === 'LOP'
+            ? 'LOP: no shift and no leave, ₹500 will be cut'
+            : driverDayDate === todayIST
+            ? 'Today'
+            : 'Upcoming day';
+        const worked = info?.type === 'NAVY' || info?.type === 'UBER';
+        return (
+          <Modal isOpen onClose={() => setDriverDayDate(null)} title={formatDateIST(driverDayDate)} subtitle={statusText}>
+            <div className="space-y-3">
+              {(info?.leavePending || info?.regPending) && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm font-semibold">
+                  {info?.leavePending ? 'Leave request is waiting for admin approval.' : 'Regularisation request is waiting for admin approval.'}
+                </div>
+              )}
+              {isPast && !worked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRegDate(driverDayDate);
+                    setDriverDayDate(null);
+                  }}
+                  className="w-full h-14 rounded-2xl bg-blue-500 text-white text-base font-bold"
+                >
+                  I worked this day (regularise)
+                </button>
+              )}
+              {!worked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLeaveDate(driverDayDate);
+                    setDriverDayDate(null);
+                  }}
+                  className="w-full h-14 rounded-2xl border border-slate-300 bg-white text-slate-800 text-base font-bold"
+                >
+                  Apply leave for this day
+                </button>
+              )}
+              {worked && (
+                <p className="text-sm text-slate-600">
+                  This day is already counted as worked. If something is wrong, tell the admin.
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={() => setDriverDayDate(null)}
+                className="w-full h-11 text-sm font-semibold text-slate-500"
+              >
+                Close
+              </button>
+            </div>
+          </Modal>
+        );
+      })()}
+
+      {!isAdmin && driverId && (
+        <>
+          <ApplyLeaveDialog
+            driverId={driverId}
+            isOpen={Boolean(leaveDate)}
+            initialDate={leaveDate}
+            onClose={() => setLeaveDate(null)}
+            onSubmitted={() => loadCalendarData()}
+          />
+          <RegulariseDayDialog
+            driverId={driverId}
+            defaultVehicleId={(drivers.find((d) => d.id === driverId) as any)?.assigned_vehicle_id || null}
+            isOpen={Boolean(regDate)}
+            initialDate={regDate}
+            onClose={() => setRegDate(null)}
+            onSubmitted={() => loadCalendarData()}
+          />
+        </>
+      )}
     </div>
   );
 };

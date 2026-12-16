@@ -17,6 +17,8 @@ interface RegulariseDayDialogProps {
   prefillSession?: DutySession | null;
   defaultVehicleId?: string | null;
   onSubmitted?: () => void;
+  /** Pre-select this past date when opening (e.g. tapped on the calendar) */
+  initialDate?: string | null;
 }
 
 function getYesterdayIST(todayIST: string): string {
@@ -54,6 +56,7 @@ export const RegulariseDayDialog: React.FC<RegulariseDayDialogProps> = ({
   prefillSession = null,
   defaultVehicleId = null,
   onSubmitted,
+  initialDate = null,
 }) => {
   const todayIST = getTodayDateIST();
   const yesterdayIST = useMemo(() => getYesterdayIST(todayIST), [todayIST]);
@@ -144,7 +147,7 @@ export const RegulariseDayDialog: React.FC<RegulariseDayDialogProps> = ({
       setFuelAmount('');
       setNotes(`Forgot to close ${prefillSession.duty_type} shift from ${sDate}`);
     } else {
-      setWorkDate(yesterdayIST);
+      setWorkDate(initialDate && initialDate < todayIST ? initialDate : yesterdayIST);
       setReason('forgot_start');
       setDutyType('navy');
       setStartTime('08:00');
@@ -156,7 +159,7 @@ export const RegulariseDayDialog: React.FC<RegulariseDayDialogProps> = ({
       setFuelAmount('');
       setNotes('');
     }
-  }, [isOpen, prefillSession, todayIST, yesterdayIST]);
+  }, [isOpen, prefillSession, todayIST, yesterdayIST, initialDate]);
 
   useEffect(() => {
     if (!isOpen) return;

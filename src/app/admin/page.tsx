@@ -913,7 +913,7 @@ export default function AdminDashboard() {
                             uberCategory === 'UBER_RENT' ? (
                               <div>
                                 <span className="text-indigo-700 font-black text-sm">
-                                  {formatCurrencyINR(uberAmount > 0 ? uberAmount : trip.total_km)}
+                                  {uberAmount > 0 ? formatCurrencyINR(uberAmount) : `${trip.total_km} KM`}
                                 </span>
                                 <span className="text-[10px] text-indigo-600 font-semibold block">
                                   Uber Rent
@@ -921,12 +921,23 @@ export default function AdminDashboard() {
                               </div>
                             ) : (
                               <div>
-                                <span className="text-emerald-700 font-black text-sm">
-                                  {formatCurrencyINR(uberAmount > 0 ? uberAmount : trip.total_km)}
-                                </span>
-                                <span className="text-[10px] text-emerald-600 font-semibold block">
-                                  Uber Earnings
-                                </span>
+                                {uberAmount > 0 ? (
+                                  <>
+                                    <span className="text-emerald-700 font-black text-sm">
+                                      {formatCurrencyINR(uberAmount)}
+                                    </span>
+                                    <span className="text-[10px] text-emerald-600 font-semibold block">
+                                      Uber Earnings
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="text-slate-900 font-black text-sm">{trip.total_km} KM</span>
+                                    <span className="text-[10px] text-amber-700 font-semibold block">
+                                      Uber km · earnings not entered
+                                    </span>
+                                  </>
+                                )}
                               </div>
                             )
                           ) : (

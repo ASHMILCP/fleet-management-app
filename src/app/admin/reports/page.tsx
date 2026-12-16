@@ -1457,7 +1457,7 @@ export default function AdminReportsPage() {
                 netProfit >= 0 ? 'text-indigo-700' : 'text-rose-700'
               }`}
             >
-              Net Margin
+              Margin before driver pay
             </div>
             <div
               className={`text-xl sm:text-2xl font-black font-mono mt-1 break-words ${
@@ -1467,7 +1467,7 @@ export default function AdminReportsPage() {
               {formatCurrencyINR(netProfit)}
             </div>
             <div className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 sm:mt-1 truncate">
-              Rent: {formatCurrencyINR(uberRentTotal)} &bull; Net = Gross − Fuel − Rent
+              Income − fuel{uberRentTotal > 0 ? ' − rent' : ''} · driver salary not included (see Overview)
             </div>
           </div>
         </div>
@@ -1647,7 +1647,7 @@ export default function AdminReportsPage() {
                       <th className="py-3.5 px-4 text-right">Fuel (₹)</th>
                       <th className="py-3.5 px-4 text-right">Rent (₹)</th>
                       <th className="py-3.5 px-4 text-right">KM Cost</th>
-                      <th className="py-3.5 px-4 text-right">Net Margin</th>
+                      <th className="py-3.5 px-4 text-right">Margin (before driver pay)</th>
                       <th className="py-3.5 px-4">Notes</th>
                       <th className="py-3.5 px-4 text-right">Actions</th>
                     </tr>
@@ -3071,46 +3071,40 @@ export default function AdminReportsPage() {
               <span className="text-[11px] text-slate-400">Excluded from payout</span>
             </div>
 
-            <div className="bg-gradient-to-br from-purple-700 to-indigo-800 text-white p-4 rounded-2xl shadow-md">
-              <span className="text-xs font-bold text-purple-100 uppercase">Total Driver Payouts</span>
+            <div className="bg-fp-hero text-white p-4 rounded-2xl shadow-md">
+              <span className="text-xs font-bold text-fp-heroLabel uppercase">Reimbursements to pay driver</span>
               <div className="text-2xl font-black font-mono mt-1">
-                {formatCurrencyINR(driverMonthlyPayouts.reduce((s, d) => s + d.totalPayout, 0))}
+                {formatCurrencyINR(driverMonthlyPayouts.reduce((s, d) => s + d.reimbursement, 0))}
               </div>
-              <span className="text-[11px] text-purple-200">Navy Duty + Reimbursements</span>
+              <span className="text-[11px] text-fp-heroLabel">Approved expenses in period · salary &amp; incentives are in Accounts → Driver Salary</span>
             </div>
           </div>
 
-          {/* MONTHLY PAYOUT + REIMBURSEMENT SUMMARY */}
-          {driverMonthlyPayouts.length > 0 && (
+          {/* REIMBURSEMENT SUMMARY (driver salary & incentives live in Accounts → Driver Salary) */}
+          {driverMonthlyPayouts.some((r) => r.reimbursement > 0) && (
             <Card
-              title="Driver Monthly Payout Summary (with Reimbursement)"
-              subtitle="Approved driver expenses added directly to driver payout in period"
+              title="Reimbursements by driver"
+              subtitle="Approved driver expenses in this period. These are added to the driver's payslip."
             >
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
                   <thead className="bg-slate-50 text-slate-600 text-xs uppercase font-bold border-b border-slate-200">
                     <tr>
                       <th className="py-3 px-4">Driver</th>
-                      <th className="py-3 px-4 text-right">Navy Contract Revenue</th>
-                      <th className="py-3 px-4 text-right">Approved Reimbursement</th>
-                      <th className="py-3 px-4 text-right">Total Monthly Payout</th>
+                      <th className="py-3 px-4 text-right">Approved reimbursement</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {driverMonthlyPayouts.map((row) => (
-                      <tr key={row.driverId} className="hover:bg-slate-50/50">
-                        <td className="py-3 px-4 font-bold text-slate-900">{row.driverName}</td>
-                        <td className="py-3 px-4 text-right font-mono font-semibold text-slate-700">
-                          {formatCurrencyINR(row.navyRevenue)}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700">
-                          +{formatCurrencyINR(row.reimbursement)}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-black text-slate-950">
-                          {formatCurrencyINR(row.totalPayout)}
-                        </td>
-                      </tr>
-                    ))}
+                    {driverMonthlyPayouts
+                      .filter((row) => row.reimbursement > 0)
+                      .map((row) => (
+                        <tr key={row.driverId} className="hover:bg-slate-50/50">
+                          <td className="py-3 px-4 font-bold text-slate-900">{row.driverName}</td>
+                          <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700">
+                            {formatCurrencyINR(row.reimbursement)}
+                          </td>
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
               </div>

@@ -404,7 +404,7 @@ export default function DriverDashboard() {
         `${lopDays.length} ദിവസം ഷിഫ്റ്റോ ലീവോ ഇല്ല (${lopDays.map((d) => shortDate(d.date)).join(', ')}) — ശമ്പളം കുറയും`
       ),
       action: L('Fix', 'ശരിയാക്കുക'),
-      onClick: () => router.push('/driver/profile#requests'),
+      onClick: () => router.push('/driver/navy-calendar'),
       tone: 'warn',
     });
   }
