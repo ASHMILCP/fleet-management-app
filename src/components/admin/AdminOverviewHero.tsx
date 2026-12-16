@@ -39,6 +39,10 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
   const [loading, setLoading] = useState(true);
   // Driver pay earned so far, from the same pay engine the driver app uses
   const [payToDateExact, setPayToDateExact] = useState<number | null>(null);
+  const [payTried, setPayTried] = useState(false);
+  const [driverFlags, setDriverFlags] = useState<
+    Array<{ id: string; name: string; lopDates: string[]; missingDates: string[]; lopCut: number }>
+  >([]);
 
   const load = async () => {
     setLoading(true);
@@ -58,23 +62,44 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
         await FleetStore.syncWithSupabase();
         drivers = FleetStore.getDrivers();
       }
-      const sums = await Promise.all(
+      const results = await Promise.all(
         drivers.map((drv) =>
           get(`/api/accounts/pay-summary?driverId=${encodeURIComponent(drv.id)}&month=${month}&view=driver_mtd`).then(
-            (j: any) =>
-              j?.totals
-                ? Number(j.totals.salary_earned || 0) +
-                  Number(j.totals.incentives || 0) +
-                  Number(j.totals.bonus_amount || 0) +
-                  Number(j.totals.reimbursements ?? j.reimbursements ?? 0)
-                : null
+            (j: any) => ({ drv, j })
           )
         )
       );
+      const sums = results.map(({ j }) =>
+        j?.totals
+          ? Number(j.totals.salary_earned || 0) +
+            Number(j.totals.incentives || 0) +
+            Number(j.totals.bonus_amount || 0) +
+            Number(j.totals.reimbursements ?? j.reimbursements ?? 0)
+          : null
+      );
       const valid = sums.filter((x): x is number => typeof x === 'number');
       setPayToDateExact(valid.length ? valid.reduce((acc, x) => acc + x, 0) : null);
+      // Days that need fixing: LOP (no shift, no leave) and Uber days with no earnings entered
+      setDriverFlags(
+        results
+          .filter(({ j }) => Array.isArray(j?.days))
+          .map(({ drv, j }) => {
+            const past = (j.days as any[]).filter((d) => d.date < today);
+            const lopDates = past.filter((d) => d.day_type === 'LOP').map((d) => d.date);
+            return {
+              id: drv.id,
+              name: (drv.full_name || 'Driver').split(' ')[0],
+              lopDates,
+              missingDates: past.filter((d) => d.day_type === 'UBER' && Number(d.uber_earnings || 0) === 0).map((d) => d.date),
+              lopCut: lopDates.length * Number(j.totals?.lop_per_day || 500),
+            };
+          })
+          .filter((f) => f.lopDates.length || f.missingDates.length)
+      );
     } catch {
       setPayToDateExact(null);
+    } finally {
+      setPayTried(true);
     }
   };
 
@@ -101,6 +126,8 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
       ? salaryToDate + (top.incentiveExpense || 0) + (top.bonusExpense || 0) + (top.reimbursementExpense || 0)
       : 0;
   const netToDate = top ? top.totalIncome - top.operatingExpense - payToDate : 0;
+  // Don't show a rough pay / net figure first and then jump: wait for the exact pay figure
+  const payReady = payToDateExact !== null || payTried;
 
   const bills = (auto?.bills || []) as any[];
   const overdueBills = bills.filter((b) => b.overdue);
@@ -116,6 +143,31 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
       tone: 'warn',
     });
   }
+  const shortDay = (d: string) => new Date(`${d}T00:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+  for (const f of driverFlags) {
+    if (f.lopDates.length)
+      attention.push({
+        text: `${f.name}: ${f.lopDates.length} LOP day(s) (${f.lopDates.map(shortDay).join(', ')}) · ${inr(f.lopCut)} will be cut`,
+        href: '/admin/calendar',
+        tone: 'warn',
+      });
+    if (f.missingDates.length)
+      attention.push({
+        text: `${f.name}: Uber earnings missing on ${f.missingDates.map(shortDay).join(', ')}`,
+        href: '/admin/calendar',
+        tone: 'warn',
+      });
+  }
+  const billsNoAmount = ((auto?.recurring || []) as any[]).filter((b) => !Number(b.amount || 0));
+  if (billsNoAmount.length)
+    attention.push({
+      text: `${billsNoAmount.length} recurring bill(s) have no amount yet (${billsNoAmount
+        .slice(0, 3)
+        .map((b) => String(b.name || b.category_name || 'Bill').split(' – ')[0])
+        .join(', ')}${billsNoAmount.length > 3 ? '…' : ''})`,
+      href: '/admin/accounts',
+      tone: 'info',
+    });
   if (overdueBills.length)
     attention.push({ text: `${overdueBills.length} bill(s) overdue`, href: '/admin/accounts', tone: 'warn' });
   if (bills.length - overdueBills.length > 0)
@@ -211,8 +263,7 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
               </span>
             </div>
             <div className={`text-4xl sm:text-[44px] font-extrabold tracking-tight ${netToDate < 0 ? 'text-rose-300' : ''}`}>
-              {netToDate < 0 ? '−' : ''}
-              {inr(Math.abs(netToDate))}
+              {payReady ? (netToDate < 0 ? '−' : '') + inr(Math.abs(netToDate)) : '…'}
             </div>
             <div
               role="img"
@@ -241,7 +292,7 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
               </div>
               <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
                 <span className="text-xs text-fp-heroLabel">Driver pay to date (cost)</span>
-                <span className="text-lg font-bold">{inr(payToDate)}</span>
+                <span className="text-lg font-bold">{payReady ? inr(payToDate) : '…'}</span>
               </div>
             </div>
           </>
@@ -284,7 +335,7 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
           {attention.length === 0 ? (
             <span className="text-sm text-fp-successText bg-fp-successBg px-3 py-2 rounded-lg">All clear</span>
           ) : (
-            attention.slice(0, 5).map((a, i) => {
+            attention.slice(0, 8).map((a, i) => {
               const cls = `text-sm px-3 py-2 rounded-lg text-left ${
                 a.tone === 'warn' ? 'bg-fp-tipBg text-orange-800' : 'bg-slate-100 text-slate-700'
               }`;
