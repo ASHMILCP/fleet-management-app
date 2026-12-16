@@ -45,7 +45,11 @@ const HIDDEN_KEY = /(^id$|_id$|^source_table$|^source_id$|^category_id$)/;
 
 function humanize(key: string): string {
   return key
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/_/g, ' ')
+    .toLowerCase()
+    .replace(/\bpct\b/g, '%')
+    .replace(/\bper km\b/g, 'per KM')
     .replace(/\bkm\b/gi, 'KM')
     .replace(/\bpnl\b/gi, 'P&L')
     .replace(/^\w/, (c) => c.toUpperCase());

@@ -62,6 +62,13 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
   const uberPct = share?.total ? Math.max(0, Math.min(100 - navyPct, share.uberPct)) : 0;
   const salaryPct = top?.payrollExpense ? (top.salaryExpense / top.payrollExpense) * 100 : 0;
 
+  // Mid-month, count only the salary earned so far (income is only month-to-date too).
+  const dayOfMonth = Number(today.slice(8, 10));
+  const daysInMonth = Number(dash?.daysInMonth || 30);
+  const salaryToDate = top ? (top.salaryExpense * Math.min(dayOfMonth, daysInMonth)) / daysInMonth : 0;
+  const payToDate = top ? salaryToDate + (top.incentiveExpense || 0) + (top.reimbursementExpense || 0) : 0;
+  const netToDate = top ? top.totalIncome - top.operatingExpense - payToDate : 0;
+
   const bills = (auto?.bills || []) as any[];
   const overdueBills = bills.filter((b) => b.overdue);
   const pendingReq = (requests?.leave_pending || 0) + (requests?.regularisation_pending || 0);
@@ -163,15 +170,15 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
           <>
             <div className="flex flex-wrap justify-between items-baseline gap-2">
               <span className="text-sm text-fp-heroLabel">
-                {dash.monthLabel} so far · net after fuel and driver pay
+                {dash.monthLabel} so far · net after fuel and driver pay to date
               </span>
               <span className="text-[13px] text-fp-heroLabel">
                 {Number(top.odometerKm || 0).toLocaleString('en-IN')} km · ₹{Number(unit?.fuelPerKm || 0).toFixed(2)} fuel per km
               </span>
             </div>
-            <div className={`text-4xl sm:text-[44px] font-extrabold tracking-tight ${top.netProfit < 0 ? 'text-rose-300' : ''}`}>
-              {top.netProfit < 0 ? '−' : ''}
-              {inr(Math.abs(top.netProfit))}
+            <div className={`text-4xl sm:text-[44px] font-extrabold tracking-tight ${netToDate < 0 ? 'text-rose-300' : ''}`}>
+              {netToDate < 0 ? '−' : ''}
+              {inr(Math.abs(netToDate))}
             </div>
             <div
               role="img"
@@ -195,12 +202,12 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
                 <span className="text-lg font-bold">{inr(share?.uber)}</span>
               </div>
               <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
-                <span className="text-xs text-fp-heroLabel">Fuel</span>
-                <span className="text-lg font-bold">−{inr(unit?.fuelExpense)}</span>
+                <span className="text-xs text-fp-heroLabel">Fuel &amp; running costs</span>
+                <span className="text-lg font-bold">−{inr(top.operatingExpense)}</span>
               </div>
               <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
-                <span className="text-xs text-fp-heroLabel">Driver pay (est.)</span>
-                <span className="text-lg font-bold">−{inr(top.payrollExpense)}</span>
+                <span className="text-xs text-fp-heroLabel">Driver pay to date</span>
+                <span className="text-lg font-bold">−{inr(payToDate)}</span>
               </div>
             </div>
           </>
@@ -220,7 +227,7 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
         <section className="bg-fp-card border border-fp-border rounded-fpCard p-5 flex flex-col gap-2.5">
           <div className="flex justify-between items-center">
             <h2 className="text-[15px] font-bold text-fp-text">Driver pay this month</h2>
-            <span className="text-xs text-fp-muted">Estimated</span>
+            <span className="text-xs text-fp-muted">Full month, estimated</span>
           </div>
           {loading && !dash ? (
             <div className="h-16 rounded-lg bg-slate-100 animate-pulse" />

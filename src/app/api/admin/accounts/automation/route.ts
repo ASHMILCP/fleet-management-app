@@ -81,7 +81,7 @@ export async function GET(req: NextRequest) {
     const gen = await admin.rpc('fn_generate_due_bills');
     const automationMissing = Boolean(gen.error && isMissing(gen.error));
 
-    const [recRes, billRes, catRes, vehRes, accRes, invRes, lockRes] = await Promise.all([
+    const [recRes, billRes, catRes, vehRes, accRes, invRes, lockRes, odoRes] = await Promise.all([
       admin.from('recurring_expenses').select('*').order('next_due_date', { ascending: true, nullsFirst: false }),
       admin
         .from('account_transactions')
@@ -94,6 +94,11 @@ export async function GET(req: NextRequest) {
       admin.from('money_accounts').select('id, name, type, is_active').eq('is_active', true),
       admin.from('navy_invoices').select('*').order('month', { ascending: false }),
       admin.from('month_locks').select('*').order('month', { ascending: false }),
+      admin
+        .from('vehicle_odometer_logs')
+        .select('vehicle_id, closing_odometer, log_date')
+        .order('closing_odometer', { ascending: false })
+        .limit(500),
     ]);
 
     const catMap = new Map((catRes.data || []).map((c: any) => [c.id, c.name]));
@@ -114,13 +119,26 @@ export async function GET(req: NextRequest) {
       days_left: Math.round((Date.parse(b.txn_date) - Date.parse(today)) / 86400000),
     }));
 
+    const maxOdoByVehicle = new Map<string, number>();
+    for (const l of (odoRes.data || []) as any[]) {
+      const val = Number(l.closing_odometer || 0);
+      if (l.vehicle_id && val > (maxOdoByVehicle.get(l.vehicle_id) || 0)) maxOdoByVehicle.set(l.vehicle_id, val);
+    }
+
     const serviceReminders = vehicles
       .filter((v: any) => v.is_active)
       .map((v: any) => {
-        const current = v.current_odometer != null ? Number(v.current_odometer) : null;
-        let next = v.next_service_odometer != null ? Number(v.next_service_odometer) : null;
-        if (next == null && v.last_service_odometer != null) {
-          next = Number(v.last_service_odometer) + Number(v.service_interval_km || 20000);
+        const fromLogs = maxOdoByVehicle.get(v.id) ?? null;
+        const stored = v.current_odometer != null ? Number(v.current_odometer) : null;
+        const current = stored != null || fromLogs != null ? Math.max(stored ?? 0, fromLogs ?? 0) : null;
+        const interval = Number(v.service_interval_km || 20000);
+        let next = v.next_service_odometer != null && Number(v.next_service_odometer) > 0 ? Number(v.next_service_odometer) : null;
+        if (next == null && v.last_service_odometer != null && Number(v.last_service_odometer) > 0) {
+          next = Number(v.last_service_odometer) + interval;
+        }
+        if (next == null && current != null) {
+          // No service recorded yet: assume the next milestone of the interval (e.g. 20,590 km -> 40,000 km)
+          next = Math.ceil((current + 1) / interval) * interval;
         }
         const kmLeft = current != null && next != null ? next - current : null;
         return {
