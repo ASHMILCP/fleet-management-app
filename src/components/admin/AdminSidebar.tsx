@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Building2,
+  ChevronRight,
+  Menu,
   CalendarDays,
   ClipboardCheck,
   FileSpreadsheet,
@@ -97,15 +99,31 @@ export const AdminSidebar: React.FC = () => {
       onMouseEnter={show}
       className="hidden lg:block fixed inset-y-0 left-0 w-3 z-40"
     />
+    {/* Always-visible Menu button (top-left) so the hidden sidebar is easy to find */}
     <button
       type="button"
       aria-label="Open menu"
       onClick={show}
       onMouseEnter={show}
-      className={`hidden lg:flex fixed top-1/2 -translate-y-1/2 left-0 z-40 h-16 w-2.5 rounded-r-full bg-fp-hero/70 hover:bg-fp-hero transition-opacity ${
+      className={`hidden lg:flex fixed top-4 left-4 z-40 h-11 pl-3 pr-4 items-center gap-2 rounded-xl bg-fp-hero text-white text-sm font-semibold shadow-lg hover:bg-slate-800 transition-all duration-300 ${
+        open ? 'opacity-0 -translate-x-4 pointer-events-none' : 'opacity-100 translate-x-0'
+      }`}
+    >
+      <Menu className="w-5 h-5" />
+      <span>Menu</span>
+    </button>
+    {/* Edge handle with arrow */}
+    <button
+      type="button"
+      aria-label="Open menu from the side"
+      onClick={show}
+      onMouseEnter={show}
+      className={`hidden lg:flex fixed top-1/2 -translate-y-1/2 left-0 z-40 h-20 w-4 items-center justify-center rounded-r-xl bg-fp-hero/80 hover:bg-fp-hero text-white transition-opacity ${
         open ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
-    />
+    >
+      <ChevronRight className="w-3.5 h-3.5" />
+    </button>
     {/* Dim the page while the menu is open */}
     <div
       aria-hidden="true"

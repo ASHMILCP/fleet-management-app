@@ -11,7 +11,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         <div className="lg:hidden">
           <Navbar />
         </div>
-        <main className="flex-1 w-full max-w-7xl lg:max-w-none mx-auto px-4 sm:px-6 lg:px-10 py-6">{children}</main>
+        <main className="flex-1 w-full max-w-7xl lg:max-w-none mx-auto px-4 sm:px-6 lg:pl-36 lg:pr-10 py-6">{children}</main>
         <footer className="py-4 border-t border-fp-border bg-fp-card text-center text-xs text-fp-muted">
           FleetPro Administration Portal &bull; Timezone: Asia/Kolkata (IST)
         </footer>
