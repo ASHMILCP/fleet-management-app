@@ -8,6 +8,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { ScanButton } from '@/components/shared/ScanButton';
+import { PayrollRunPanel } from '@/components/admin/PayrollRunPanel';
 import { AI_HIGHLIGHT_INPUT_CLASS, ExpenseScanData } from '@/lib/scan';
 import type {
   DriverAdvance,
@@ -83,9 +84,13 @@ export const DriverSalaryTab: React.FC = () => {
   // Add Advance Form State (supports Enter manually / Scan with AI)
   const [advDate, setAdvDate] = useState<string>(todayIST);
   const [advAmount, setAdvAmount] = useState<string>('');
+  const [advMethod, setAdvMethod] = useState<string>('Cash');
+  const [advFromAccountId, setAdvFromAccountId] = useState<string>('');
   const [advNote, setAdvNote] = useState<string>('');
   const [advAiFields, setAdvAiFields] = useState<Set<string>>(new Set());
   const [isSavingAdvance, setIsSavingAdvance] = useState<boolean>(false);
+  const [openAdvanceBalance, setOpenAdvanceBalance] = useState<number>(0);
+  const [moneyAccounts, setMoneyAccounts] = useState<Array<{ id: string; name: string; type: string }>>([]);
 
   const loadDriversAndInitialData = useCallback(async () => {
     await FleetStore.syncWithSupabase();
@@ -123,13 +128,15 @@ export const DriverSalaryTab: React.FC = () => {
     setIsLoading(true);
     setErrorMsg('');
     try {
-      const [sumRes, planRes] = await Promise.all([
+      const [sumRes, planRes, advRes, accRes] = await Promise.all([
         fetch(
           `/api/accounts/pay-summary?driverId=${encodeURIComponent(selectedDriverId)}&month=${encodeURIComponent(
             selectedMonth
           )}`
         ),
         fetch(`/api/accounts/pay-plans?driverId=${encodeURIComponent(selectedDriverId)}`),
+        fetch(`/api/accounts/advances?driverId=${encodeURIComponent(selectedDriverId)}`),
+        fetch(`/api/admin/accounts/ledger?kind=income&status=posted`),
       ]);
 
       const sumJson = await sumRes.json();
@@ -147,6 +154,19 @@ export const DriverSalaryTab: React.FC = () => {
         const planJson = await planRes.json();
         setPlansHistory(Array.isArray(planJson.plans) ? planJson.plans : []);
         setTableMissingWarning(Boolean(planJson.tableMissing));
+      }
+      if (advRes.ok) {
+        const advJson = await advRes.json();
+        setOpenAdvanceBalance(Number(advJson.open_balance || 0));
+      }
+      if (accRes.ok) {
+        const accJson = await accRes.json();
+        const accs = Array.isArray(accJson.accounts) ? accJson.accounts : [];
+        setMoneyAccounts(accs);
+        if (accs.length > 0 && !advFromAccountId) {
+          const cashAcc = accs.find((a: any) => a.type === 'cash') || accs[0];
+          if (cashAcc) setAdvFromAccountId(cashAcc.id);
+        }
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Error loading server pay data');
@@ -232,8 +252,12 @@ export const DriverSalaryTab: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           driver_id: selectedDriverId,
+          given_date: advDate,
           advance_date: advDate,
           amount: amt,
+          method: advMethod,
+          from_account_id: advFromAccountId || null,
+          reason: advNote.trim() || null,
           note: advNote.trim() || null,
         }),
       });
@@ -242,7 +266,7 @@ export const DriverSalaryTab: React.FC = () => {
       setAdvAmount('');
       setAdvNote('');
       setAdvAiFields(new Set());
-      setSuccessMsg('Recorded driver salary advance');
+      setSuccessMsg('Recorded driver salary advance and posted Transfer to driver wallet.');
       await loadPayData();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Could not record advance');
@@ -610,6 +634,18 @@ export const DriverSalaryTab: React.FC = () => {
               </table>
             </div>
           </Card>
+
+          {/* RUN PAYROLL & PAYSLIP WORKSPACE */}
+          {selectedDriverId && (
+            <PayrollRunPanel
+              driverId={selectedDriverId}
+              driverName={selectedDriver?.full_name || 'Driver'}
+              month={selectedMonth}
+              openAdvanceBalance={openAdvanceBalance}
+              moneyAccounts={moneyAccounts}
+              onPayrollChanged={loadPayData}
+            />
+          )}
         </div>
       )}
 
@@ -998,15 +1034,49 @@ export const DriverSalaryTab: React.FC = () => {
                 />
               </div>
 
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                    Method
+                  </label>
+                  <select
+                    value={advMethod}
+                    onChange={(e) => setAdvMethod(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-900"
+                  >
+                    <option value="Cash">Cash</option>
+                    <option value="UPI">UPI</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                    From Account
+                  </label>
+                  <select
+                    value={advFromAccountId}
+                    onChange={(e) => setAdvFromAccountId(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-900"
+                  >
+                    <option value="">Default Cash/Bank</option>
+                    {moneyAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
-                  Note (Optional)
+                  Reason / Note
                 </label>
                 <input
                   type="text"
                   value={advNote}
                   onChange={(e) => setAdvNote(e.target.value)}
-                  placeholder="e.g. GPay salary advance"
+                  placeholder="e.g. GPay advance (Transfer, not Expense)"
                   className={`w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs ${
                     advAiFields.has('note') ? AI_HIGHLIGHT_INPUT_CLASS : ''
                   }`}
@@ -1014,14 +1084,15 @@ export const DriverSalaryTab: React.FC = () => {
               </div>
 
               <Button type="submit" variant="primary" className="w-full" isLoading={isSavingAdvance}>
-                + Record Advance
+                + Advance (Post Transfer)
               </Button>
             </form>
 
             <div className="mt-5 pt-4 border-t border-slate-200 space-y-2">
-              <span className="text-xs font-bold uppercase text-slate-600 block">
-                Advances in {selectedMonth} ({summary?.advances_list?.length || 0})
-              </span>
+              <div className="flex items-center justify-between text-xs font-bold uppercase text-slate-600">
+                <span>Advances in {selectedMonth} ({summary?.advances_list?.length || 0})</span>
+                <span className="text-rose-700 font-mono">Open: {formatCurrencyINR(openAdvanceBalance)}</span>
+              </div>
               {!summary?.advances_list || summary.advances_list.length === 0 ? (
                 <p className="text-xs text-slate-400 py-2">No advances recorded this month.</p>
               ) : (

@@ -15,6 +15,7 @@ import {
 } from '@/components/driver/MonthEarningsBarCard';
 import { ApplyLeaveDialog } from '@/components/driver/ApplyLeaveDialog';
 import { RegulariseDayDialog } from '@/components/driver/RegulariseDayDialog';
+import { PayslipsAndAdvancesCard } from '@/components/driver/PayslipsAndAdvancesCard';
 import { CalendarOff, CheckCircle2, Clock, Loader2, XCircle } from 'lucide-react';
 
 interface DriverPayApiResponse extends DriverMonthlyPaySummary {
@@ -259,6 +260,8 @@ export default function DriverMyEarningsPage() {
               <span>{t.regulariseDayBtn}</span>
             </button>
           </div>
+
+          {user && <PayslipsAndAdvancesCard driverId={user.id} variant="minimal" />}
         </div>
 
         {user && (
@@ -511,6 +514,9 @@ export default function DriverMyEarningsPage() {
           </div>
         )}
       </div>
+
+      {/* 7. Payslips, Advances & Running Balance */}
+      {user && <PayslipsAndAdvancesCard driverId={user.id} variant="detailed" />}
 
       {user && (
         <>

@@ -154,7 +154,13 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
         </div>
 
         <p className="text-[11px] font-medium text-[#475569]">
-          {totals.payroll_approved ? 'Month payroll approved' : t.estimatedUntilApproved}
+          {totals.payroll_approved ? (
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#dcfce7] text-[#166534] font-bold">
+              Approved
+            </span>
+          ) : (
+            t.estimatedUntilApproved
+          )}
         </p>
       </div>
     );
@@ -240,7 +246,13 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
       </div>
 
       <p className="text-[11px] font-medium text-[#cbd5e1]">
-        {totals.payroll_approved ? 'Month payroll approved' : t.estimatedUntilApproved}
+        {totals.payroll_approved ? (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#dcfce7] text-[#166534] font-bold">
+            Approved
+          </span>
+        ) : (
+          t.estimatedUntilApproved
+        )}
       </p>
     </div>
   );

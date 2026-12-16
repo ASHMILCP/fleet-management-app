@@ -774,8 +774,9 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
   driverId: string;
   month: string;
   viewMode?: 'admin' | 'driver_mtd';
+  todayIST?: string;
 }): Promise<DriverMonthlyPaySummary> {
-  const { driverId, month, viewMode = 'admin' } = params;
+  const { driverId, month, viewMode = 'admin', todayIST } = params;
   const adminClient = createAdminClient();
   const [yearStr, monStr] = month.split('-');
   const daysInMonth = new Date(Date.UTC(Number(yearStr), Number(monStr), 0)).getUTCDate();
@@ -793,6 +794,7 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
     overrideRes,
     regRes,
     payrollMonthRes,
+    payrollRunRes,
   ] = await Promise.all([
     adminClient
       .from('driver_pay_plans')
@@ -824,7 +826,7 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
       .lte('expense_date', monthEnd),
     adminClient
       .from('driver_advances')
-      .select('id, driver_id, advance_date, amount')
+      .select('id, driver_id, advance_date, amount, status')
       .eq('driver_id', driverId)
       .gte('advance_date', monthStart)
       .lte('advance_date', monthEnd),
@@ -851,6 +853,12 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
     adminClient
       .from('payroll_month_settings')
       .select('status')
+      .eq('month', month)
+      .maybeSingle(),
+    adminClient
+      .from('payroll_runs')
+      .select('status')
+      .eq('driver_id', driverId)
       .eq('month', month)
       .maybeSingle(),
   ]);
@@ -924,6 +932,14 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
     }
   }
 
+  const validAdvances =
+    !advRes.error && Array.isArray(advRes.data)
+      ? advRes.data.filter((a: any) => a.status !== 'void')
+      : [];
+  const runApproved =
+    !payrollRunRes.error &&
+    (payrollRunRes.data?.status === 'approved' || payrollRunRes.data?.status === 'paid');
+
   return calculateMonthlyPayFromRows({
     driverId,
     month,
@@ -931,11 +947,12 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
     dutySessions: Array.isArray(sessionsRes.data) ? sessionsRes.data : [],
     uberEarnings: mergedUber,
     approvedExpenses: !expRes.error && Array.isArray(expRes.data) ? expRes.data : [],
-    advances: !advRes.error && Array.isArray(advRes.data) ? advRes.data : [],
+    advances: validAdvances,
     leaveRequests: !leaveRes.error && Array.isArray(leaveRes.data) ? leaveRes.data : [],
     dayLeaveOverrides: !overrideRes.error && Array.isArray(overrideRes.data) ? overrideRes.data : [],
     approvedRegularisations: !regRes.error && Array.isArray(regRes.data) ? regRes.data : [],
     viewMode,
-    payrollApproved: payrollMonthRes.data?.status === 'APPROVED',
+    payrollApproved: payrollMonthRes.data?.status === 'APPROVED' || runApproved,
+    todayIST,
   });
 }
