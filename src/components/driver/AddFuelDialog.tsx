@@ -3,13 +3,11 @@
 import React, { useState, useEffect } from 'react';
 import { FuelLog, FuelType } from '@/types';
 import { FleetStore } from '@/lib/store';
-import { uploadPhotoOrDefer } from '@/lib/storage';
 import { PreviousOdometerResult } from '@/lib/odometer';
 import { useDriverLang } from '@/lib/i18n/driver';
 import { getTodayDateIST, getCurrentTime24IST, getDateISTFromTimestamp } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
-import { CameraPhotoInput } from '@/components/shared/CameraPhotoInput';
 import { Fuel, Calendar, Clock, CheckCircle, Gauge, AlertTriangle } from 'lucide-react';
 
 interface AddFuelDialogProps {
@@ -32,7 +30,8 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
   const [amount, setAmount] = useState<string>('');
   const [litersOrKg, setLitersOrKg] = useState<string>('');
   const [odometerReading, setOdometerReading] = useState<string>('');
-  const [billPhotoDataUrl, setBillPhotoDataUrl] = useState<string | null>(null);
+  const [fuelStationName, setFuelStationName] = useState<string>('');
+  const [billNumber, setBillNumber] = useState<string>('');
   const [date, setDate] = useState<string>(getTodayDateIST());
   const [time, setTime] = useState<string>(getCurrentTime24IST());
   const [notes, setNotes] = useState<string>('');
@@ -56,7 +55,8 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
       setAmount(String(editingFuel.amount));
       setLitersOrKg(editingFuel.liters_or_kg ? String(editingFuel.liters_or_kg) : '');
       setOdometerReading(editingFuel.odometer_reading ? String(editingFuel.odometer_reading) : '');
-      setBillPhotoDataUrl(editingFuel.bill_photo_url || null);
+      setFuelStationName(editingFuel.fuel_station_name || '');
+      setBillNumber(editingFuel.bill_number || '');
       setDate(editingFuel.log_date);
       setTime(editingFuel.log_time ? editingFuel.log_time.slice(0, 5) : getCurrentTime24IST());
       setNotes(editingFuel.notes || '');
@@ -65,7 +65,8 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
       setAmount('');
       setLitersOrKg('');
       setOdometerReading('');
-      setBillPhotoDataUrl(null);
+      setFuelStationName('');
+      setBillNumber('');
       setDate(activeDuty?.start_time ? getDateISTFromTimestamp(activeDuty.start_time) : getTodayDateIST());
       setTime(getCurrentTime24IST());
       setNotes('');
@@ -108,18 +109,9 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
       setErrorMsg(t.jumpOver600Warn);
       return;
     }
-    if (!billPhotoDataUrl) {
-      setErrorMsg('Fuel bill photo is required');
-      return;
-    }
 
     setIsSubmitting(true);
     try {
-      const uploaded = await uploadPhotoOrDefer(billPhotoDataUrl, {
-        driverId,
-        folder: 'fuel',
-      });
-
       const activeDuty = FleetStore.getActiveDutySession(driverId);
       const driver = FleetStore.getCurrentUser();
       const driverFromList = FleetStore.getDrivers().find((d) => d.id === driverId);
@@ -137,7 +129,8 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
             amount: parsedAmount,
             liters_or_kg: litersOrKg ? parseFloat(litersOrKg) : null,
             odometer_reading: parsedOdo,
-            bill_photo_url: uploaded.url,
+            fuel_station_name: fuelStationName.trim() || null,
+            bill_number: billNumber.trim() || null,
             log_date: safeDate,
             log_time: safeTime,
             notes: notes.trim() || undefined,
@@ -157,7 +150,8 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
           amount: parsedAmount,
           liters_or_kg: litersOrKg ? parseFloat(litersOrKg) : null,
           odometer_reading: parsedOdo,
-          bill_photo_url: uploaded.url,
+          fuel_station_name: fuelStationName.trim() || null,
+          bill_number: billNumber.trim() || null,
           log_date: safeDate,
           log_time: safeTime,
           created_at: customCreatedAt,
@@ -304,20 +298,33 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
           </div>
         )}
 
-        {/* REQUIRED BILL PHOTO */}
-        <CameraPhotoInput
-          label={t.fuelBillPhotoRequired}
-          required
-          value={billPhotoDataUrl}
-          onChange={(val) => {
-            setBillPhotoDataUrl(val);
-            setErrorMsg('');
-          }}
-          tapText={t.tapToOpenCamera}
-          retakeText={t.retakePhoto}
-          removeText={t.removePhoto}
-          readyText={t.photoReady}
-        />
+        {/* FUEL STATION NAME & BILL NUMBER */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
+              {t.fuelStationNameLabel}
+            </label>
+            <input
+              type="text"
+              value={fuelStationName}
+              onChange={(e) => setFuelStationName(e.target.value)}
+              placeholder="e.g. IndianOil / Pump Name"
+              className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
+              {t.fuelBillNumberLabel}
+            </label>
+            <input
+              type="text"
+              value={billNumber}
+              onChange={(e) => setBillNumber(e.target.value)}
+              placeholder="e.g. INV-4821"
+              className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            />
+          </div>
+        </div>
 
         {/* DATE & TIME ROW (IST) */}
         <div className="grid grid-cols-2 gap-3">

@@ -4,12 +4,10 @@ import React, { useState, useEffect } from 'react';
 import { ServiceIssueType, Vehicle } from '@/types';
 import { FleetStore } from '@/lib/store';
 import { PreviousOdometerResult } from '@/lib/odometer';
-import { uploadPhotoOrDefer } from '@/lib/storage';
 import { useDriverLang } from '@/lib/i18n/driver';
 import { getTodayDateIST, getDateISTFromTimestamp } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
-import { CameraPhotoInput } from '@/components/shared/CameraPhotoInput';
 import { Wrench, Disc, BatteryCharging, Volume2, ShieldAlert, Gauge, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
 interface ReportServiceIssueDialogProps {
@@ -40,7 +38,6 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
   const [vehicleId, setVehicleId] = useState<string>('');
   const [issueType, setIssueType] = useState<ServiceIssueType>('SERVICE_DONE');
   const [odometer, setOdometer] = useState<string>('');
-  const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
   const [note, setNote] = useState<string>('');
   const [reportDate, setReportDate] = useState<string>(getTodayDateIST());
   const [previousOdo, setPreviousOdo] = useState<PreviousOdometerResult | null>(null);
@@ -79,7 +76,6 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
     setVehicleId(resolvedVeh);
     setIssueType('SERVICE_DONE');
     setOdometer(vObj?.current_odometer ? String(vObj.current_odometer) : '');
-    setPhotoDataUrl(null);
     setNote('');
     setReportDate(activeDuty?.start_time ? getDateISTFromTimestamp(activeDuty.start_time) : getTodayDateIST());
   }, [isOpen, defaultVehicleId, driverId]);
@@ -127,15 +123,6 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
 
     setIsSubmitting(true);
     try {
-      let photoUrl: string | null = null;
-      if (photoDataUrl) {
-        const uploaded = await uploadPhotoOrDefer(photoDataUrl, {
-          driverId,
-          folder: 'service',
-        });
-        photoUrl = uploaded.url;
-      }
-
       const activeDuty = FleetStore.getActiveDutySession(driverId);
       await FleetStore.reportServiceIssueAsync({
         vehicle_id: vehicleId,
@@ -145,7 +132,6 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
         issue_type: issueType,
         odometer: parsedOdo,
         note: note.trim() || null,
-        photo_url: photoUrl,
       });
 
       onClose();
@@ -275,17 +261,6 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
             </label>
           </div>
         )}
-
-        {/* PHOTO */}
-        <CameraPhotoInput
-          label={t.issuePhotoLabel}
-          value={photoDataUrl}
-          onChange={setPhotoDataUrl}
-          tapText={t.tapToOpenCamera}
-          retakeText={t.retakePhoto}
-          removeText={t.removePhoto}
-          readyText={t.photoReady}
-        />
 
         {/* NOTE */}
         <div>

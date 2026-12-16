@@ -2,7 +2,6 @@
 
 import React, { useState } from 'react';
 import { FleetStore } from '@/lib/store';
-import { uploadPhotoOrDefer } from '@/lib/storage';
 import { UberEarning, UberEntryType } from '@/types';
 import {
   getTodayDateIST,
@@ -13,7 +12,6 @@ import {
 } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
-import { CameraPhotoInput } from '@/components/shared/CameraPhotoInput';
 import { Car, CheckCircle, TrendingUp, ChevronDown, AlertCircle } from 'lucide-react';
 
 interface AddUberEarningsDialogProps {
@@ -46,7 +44,6 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
   const [amount, setAmount] = useState<string>('');
   const [cashCollected, setCashCollected] = useState<string>('0');
   const [noTripsToday, setNoTripsToday] = useState<boolean>(false);
-  const [summaryPhotoUrl, setSummaryPhotoUrl] = useState<string | null>(null);
   const [ridesCount, setRidesCount] = useState<string>('');
   const [date, setDate] = useState<string>(initialDate || todayIST);
   const [notes, setNotes] = useState<string>('');
@@ -70,7 +67,6 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
       setAmount(editingUber.amount !== undefined ? String(editingUber.amount) : '');
       setCashCollected(editingUber.cash_collected !== undefined ? String(editingUber.cash_collected) : '0');
       setNoTripsToday(Boolean(editingUber.no_trips_today));
-      setSummaryPhotoUrl(editingUber.summary_photo_url || null);
       setRidesCount(editingUber.rides_count ? String(editingUber.rides_count) : '');
       const editDate = editingUber.earnings_date || todayIST;
       setDate(isDriverMode && !isTodayOrYesterdayIST(editDate) ? todayIST : editDate);
@@ -80,7 +76,6 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
       setAmount('');
       setCashCollected('0');
       setNoTripsToday(false);
-      setSummaryPhotoUrl(null);
       setRidesCount('');
       setNotes('');
       const effectiveDrv = driverId || selectedDriverId;
@@ -138,14 +133,6 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
         undefined;
 
       const parsedRides = ridesCount ? parseInt(ridesCount, 10) : null;
-      let uploadedSummaryUrl: string | null = summaryPhotoUrl;
-      if (summaryPhotoUrl && summaryPhotoUrl.startsWith('data:')) {
-        const up = await uploadPhotoOrDefer(summaryPhotoUrl, {
-          driverId: effectiveDriverId,
-          folder: 'uber-summary',
-        });
-        uploadedSummaryUrl = up.url;
-      }
 
       if (isEditMode && editingUber) {
         await FleetStore.updateUberEarningAsync(
@@ -156,7 +143,6 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
             earnings_date: effectiveDate,
             amount: parsedAmount,
             cash_collected: parsedCash,
-            summary_photo_url: uploadedSummaryUrl,
             no_trips_today: entryType === 'UBER_EARNINGS' ? noTripsToday : false,
             category: entryType,
             rides_count: parsedRides && !isNaN(parsedRides) ? parsedRides : null,
@@ -175,7 +161,6 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
           duty_session_id: activeDuty?.id || null,
           amount: parsedAmount,
           cash_collected: parsedCash,
-          summary_photo_url: uploadedSummaryUrl,
           no_trips_today: entryType === 'UBER_EARNINGS' ? noTripsToday : false,
           category: entryType,
           rides_count: parsedRides && !isNaN(parsedRides) ? parsedRides : null,
@@ -423,51 +408,41 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
-              Completed Rides <span className="text-slate-400 font-normal lowercase">(optional)</span>
+              Number of Trips <span className="text-slate-400 font-normal lowercase">(optional)</span>
             </label>
             <div className="relative">
               <input
                 type="number"
+                inputMode="numeric"
                 step="1"
-                min="1"
+                min="0"
                 value={ridesCount}
                 onChange={(e) => setRidesCount(e.target.value)}
                 placeholder="e.g. 8"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none"
               />
             </div>
           </div>
         </div>
 
-        {/* CASH COLLECTED & OPTIONAL SCREENSHOT (EARNINGS MODE) */}
+        {/* CASH COLLECTED FROM RIDERS (EARNINGS MODE) */}
         {!isRent && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
-                Cash Collected from Riders (₹) *
-              </label>
-              <div className="relative">
-                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-400">₹</span>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  step="any"
-                  min="0"
-                  value={cashCollected}
-                  onChange={(e) => setCashCollected(e.target.value)}
-                  placeholder="0"
-                  className="w-full min-h-[46px] pl-8 pr-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-base font-bold font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                  required
-                />
-              </div>
-            </div>
-            <div>
-              <CameraPhotoInput
-                label="Uber Summary Screenshot"
-                value={summaryPhotoUrl}
-                onChange={setSummaryPhotoUrl}
-                captureMode="gallery"
-                tapText="Upload Screenshot (Optional)"
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
+              Cash Collected from Riders (₹) *
+            </label>
+            <div className="relative">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-400">₹</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="any"
+                min="0"
+                value={cashCollected}
+                onChange={(e) => setCashCollected(e.target.value)}
+                placeholder="0"
+                className="w-full min-h-[46px] pl-8 pr-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-base font-bold font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                required
               />
             </div>
           </div>

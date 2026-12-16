@@ -56,7 +56,6 @@ import {
   WifiOff,
   RefreshCw,
   Languages,
-  Image as ImageIcon,
 } from 'lucide-react';
 
 export default function DriverDashboard() {
@@ -691,16 +690,10 @@ export default function DriverDashboard() {
                         <div className="min-w-0">
                           <div className="text-sm font-semibold text-slate-900 flex items-center gap-1.5 flex-wrap">
                             <span>{expenseTypeLabel(exp.expense_type)}</span>
-                            {exp.photo_url && (
-                              <a
-                                href={exp.photo_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline"
-                              >
-                                <ImageIcon className="w-3 h-3" />
-                                <span>Receipt</span>
-                              </a>
+                            {exp.bill_number && (
+                              <span className="text-[11px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                                #{exp.bill_number}
+                              </span>
                             )}
                           </div>
                           <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
@@ -797,17 +790,6 @@ export default function DriverDashboard() {
                           <span className="font-mono text-xs text-slate-500">
                             ({iss.odometer.toLocaleString()} km)
                           </span>
-                          {iss.photo_url && (
-                            <a
-                              href={iss.photo_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline"
-                            >
-                              <ImageIcon className="w-3 h-3" />
-                              <span>Photo</span>
-                            </a>
-                          )}
                         </div>
                         <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
                           <span>{iss.report_date} &bull; {formatTimeIST(iss.created_at)}</span>
@@ -990,17 +972,6 @@ export default function DriverDashboard() {
                           <div className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
                             <span>{odo.log_date}</span>
                             {vehicleObj && <span className="font-mono text-slate-600">&bull; {vehicleObj.registration_number}</span>}
-                            {odo.closing_photo_url && (
-                              <a
-                                href={odo.closing_photo_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline"
-                              >
-                                <ImageIcon className="w-3 h-3" />
-                                <span>Photo</span>
-                              </a>
-                            )}
                           </div>
                         </div>
                       </div>
@@ -1043,7 +1014,7 @@ export default function DriverDashboard() {
             )}
           </Card>
 
-          {/* Fuel Logs (24-Hour Edit Window + Bill Photo) */}
+          {/* Fuel Logs (24-Hour Edit Window) */}
           <Card
             title={
               <div className="flex items-center gap-2">
@@ -1051,7 +1022,7 @@ export default function DriverDashboard() {
                 <span>Fuel Logs ({todayFuelLogs.length})</span>
               </div>
             }
-            subtitle="CNG & Petrol receipts with meter reading & bill photo"
+            subtitle="CNG & Petrol receipts with meter reading & bill number"
             action={
               <div className="flex items-center gap-2">
                 <Button
@@ -1097,17 +1068,11 @@ export default function DriverDashboard() {
                         </Badge>
                         <div className="min-w-0">
                           <div className="text-sm font-semibold text-slate-800 flex items-center gap-1.5 flex-wrap">
-                            <span>{fuel.notes || `${fuel.fuel_type} Refuel`}</span>
-                            {fuel.bill_photo_url && (
-                              <a
-                                href={fuel.bill_photo_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline"
-                              >
-                                <ImageIcon className="w-3 h-3" />
-                                <span>Bill</span>
-                              </a>
+                            <span>{fuel.fuel_station_name || fuel.notes || `${fuel.fuel_type} Refuel`}</span>
+                            {fuel.bill_number && (
+                              <span className="text-[11px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                                Bill #{fuel.bill_number}
+                              </span>
                             )}
                           </div>
                           <div className="text-xs text-slate-400">

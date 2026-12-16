@@ -3,12 +3,10 @@
 import React, { useState, useEffect } from 'react';
 import { Vehicle, VehicleOdometerLog } from '@/types';
 import { FleetStore } from '@/lib/store';
-import { uploadPhotoOrDefer } from '@/lib/storage';
 import { PreviousOdometerResult } from '@/lib/odometer';
 import { getTodayDateIST, getYesterdayDateIST, getDateISTFromTimestamp } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
-import { CameraPhotoInput } from '@/components/shared/CameraPhotoInput';
 import { Gauge, Calendar, Car, CheckCircle2, AlertTriangle, ArrowRight } from 'lucide-react';
 
 interface AddOdometerDialogProps {
@@ -37,7 +35,6 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
   const [vehicleId, setVehicleId] = useState<string>('');
   const [logDate, setLogDate] = useState<string>(todayStr);
   const [closingOdometer, setClosingOdometer] = useState<string>('');
-  const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
   const [confirmLargeJump, setConfirmLargeJump] = useState<boolean>(false);
   const [notes, setNotes] = useState<string>('');
   const [previousOdo, setPreviousOdo] = useState<PreviousOdometerResult | null>(null);
@@ -60,7 +57,6 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
       setVehicleId(editingLog.vehicle_id);
       setLogDate(editingLog.log_date);
       setClosingOdometer(String(editingLog.closing_odometer));
-      setPhotoDataUrl(editingLog.closing_photo_url || null);
       setNotes(editingLog.notes || '');
       setConfirmLargeJump(false);
       return;
@@ -79,7 +75,6 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
     setVehicleId(resolvedVehicleId);
     setLogDate(activeDuty?.start_time ? getDateISTFromTimestamp(activeDuty.start_time) : todayStr);
     setClosingOdometer('');
-    setPhotoDataUrl(null);
     setConfirmLargeJump(false);
     setNotes('');
   }, [isOpen, editingLog, defaultVehicleId, driverId, todayStr]);
@@ -152,14 +147,6 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
 
     setIsSubmitting(true);
     try {
-      let closingPhotoUrl: string | null = editingLog?.closing_photo_url || null;
-      if (photoDataUrl) {
-        const up = await uploadPhotoOrDefer(photoDataUrl, {
-          driverId: driverId || 'admin',
-          folder: 'meter-end',
-        });
-        closingPhotoUrl = up.url;
-      }
       const curUser = FleetStore.getCurrentUser();
       await FleetStore.recordVehicleOdometerAsync({
         vehicle_id: vehicleId,
@@ -167,7 +154,6 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
         duty_session_id: editingLog?.duty_session_id ?? null,
         log_date: logDate,
         closing_odometer: parsedClosing,
-        closing_photo_url: closingPhotoUrl,
         source: mode === 'ADMIN' ? 'ADMIN' : 'MANUAL',
         editorRole: mode,
         editorId: curUser?.id,
@@ -381,12 +367,6 @@ export const AddOdometerDialog: React.FC<AddOdometerDialogProps> = ({
             </label>
           </div>
         )}
-
-        <CameraPhotoInput
-          label="Meter Photo (Camera)"
-          value={photoDataUrl}
-          onChange={setPhotoDataUrl}
-        />
 
         {errorMsg && (
           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">

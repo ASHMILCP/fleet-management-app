@@ -1,13 +1,13 @@
 -- ==============================================================================
--- FleetPro Driver Portal v2 Migration (Idempotent)
+-- FleetPro Driver Portal v2 Migration (Idempotent, Text & Numbers Only)
 -- Features:
---   1. Shift Start / Navy End / Uber End Odometer & Meter Photo URLs
---   2. Uber Logout Cash Collected, Optional Screenshot, No Trips Today flag
---   3. Fuel Log Odometer at Fill & Required Bill Photo URL
+--   1. Shift Start / Navy End / Uber End Odometer on duty_sessions (no file uploads)
+--   2. Fuel Log Odometer at Fill, Fuel Station Name & Bill Number
+--   3. Uber Logout Cash Collected, Optional Number of Trips (rides_count), No Trips flag
 --   4. Driver Expenses Table (Pending -> Approved/Rejected -> Monthly Reimbursement)
 --   5. Service / Issue Reports Table (Service done, Tyre, Battery, Noise/Problem, Accident)
 --   6. 24-hour driver edit lock + edit_history audit trail on all entry tables
---   7. Strict RLS (driver read/insert own + 24h edit; admin full access) + Storage bucket
+--   7. Strict RLS (driver read/insert own + 24h edit; admin full access)
 --   All TIMESTAMPTZ columns default to NOW() (UTC); dates grouped by shift START IST date.
 -- ==============================================================================
 
@@ -15,50 +15,44 @@
 -- 1. EXTEND EXISTING TABLES
 -- ------------------------------------------------------------------------------
 
--- 1a. duty_sessions: separate Navy vs Uber odometer & meter photos + edit history
+-- 1a. duty_sessions: separate Navy vs Uber odometer + edit history
 ALTER TABLE public.duty_sessions
   ADD COLUMN IF NOT EXISTS odometer_start NUMERIC(10, 1) DEFAULT NULL,
-  ADD COLUMN IF NOT EXISTS odometer_start_photo_url TEXT DEFAULT NULL,
-  ADD COLUMN IF NOT EXISTS odometer_end_photo_url TEXT DEFAULT NULL,
   ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 
--- 1b. fuel_expenses (and fuel_logs if present): odometer at fill, bill photo URL, edit history
+-- 1b. fuel_expenses (and fuel_logs if present): odometer at fill, station name, bill number, edit history
 DO $$
 BEGIN
   IF to_regclass('public.fuel_expenses') IS NOT NULL THEN
     ALTER TABLE public.fuel_expenses
       ADD COLUMN IF NOT EXISTS odometer_reading NUMERIC(10, 1) DEFAULT NULL,
-      ADD COLUMN IF NOT EXISTS bill_photo_url TEXT DEFAULT NULL,
+      ADD COLUMN IF NOT EXISTS fuel_station_name TEXT DEFAULT NULL,
+      ADD COLUMN IF NOT EXISTS bill_number TEXT DEFAULT NULL,
       ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
   END IF;
   IF to_regclass('public.fuel_logs') IS NOT NULL THEN
     ALTER TABLE public.fuel_logs
       ADD COLUMN IF NOT EXISTS odometer_reading NUMERIC(10, 1) DEFAULT NULL,
-      ADD COLUMN IF NOT EXISTS bill_photo_url TEXT DEFAULT NULL,
+      ADD COLUMN IF NOT EXISTS fuel_station_name TEXT DEFAULT NULL,
+      ADD COLUMN IF NOT EXISTS bill_number TEXT DEFAULT NULL,
       ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
   END IF;
 END $$;
 
--- 1c. uber_earnings: cash collected from riders, screenshot URL, no-trips flag, edit history
+-- 1c. uber_earnings: cash collected from riders, number of trips (rides_count), no-trips flag, edit history
 ALTER TABLE public.uber_earnings
   ADD COLUMN IF NOT EXISTS cash_collected NUMERIC(10, 2) NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS summary_photo_url TEXT DEFAULT NULL,
   ADD COLUMN IF NOT EXISTS no_trips_today BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 
--- 1d. vehicle_odometer_logs: meter photo URLs + edit history
+-- 1d. vehicle_odometer_logs, trips & vehicle_service_logs: edit history
 ALTER TABLE public.vehicle_odometer_logs
-  ADD COLUMN IF NOT EXISTS opening_photo_url TEXT DEFAULT NULL,
-  ADD COLUMN IF NOT EXISTS closing_photo_url TEXT DEFAULT NULL,
   ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 
--- 1e. trips & vehicle_service_logs: photo + edit history
 ALTER TABLE public.trips
-  ADD COLUMN IF NOT EXISTS photo_url TEXT DEFAULT NULL,
   ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 ALTER TABLE public.vehicle_service_logs
-  ADD COLUMN IF NOT EXISTS photo_url TEXT DEFAULT NULL,
   ADD COLUMN IF NOT EXISTS edit_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 -- ------------------------------------------------------------------------------
@@ -72,7 +66,7 @@ CREATE TABLE IF NOT EXISTS public.driver_expenses (
   expense_date DATE NOT NULL DEFAULT (timezone('Asia/Kolkata', now()))::date,
   expense_type TEXT NOT NULL CHECK (expense_type IN ('TOLL', 'PARKING', 'CAR_WASH', 'SMALL_REPAIR', 'OTHER')),
   amount NUMERIC(10, 2) NOT NULL CHECK (amount > 0),
-  photo_url TEXT,
+  bill_number TEXT DEFAULT NULL,
   note TEXT,
   status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
   reviewed_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
@@ -82,6 +76,10 @@ CREATE TABLE IF NOT EXISTS public.driver_expenses (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- If driver_expenses already existed from an earlier draft, ensure bill_number column exists
+ALTER TABLE public.driver_expenses
+  ADD COLUMN IF NOT EXISTS bill_number TEXT DEFAULT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_driver_expenses_driver_date
   ON public.driver_expenses (driver_id, expense_date DESC);
@@ -101,7 +99,6 @@ CREATE TABLE IF NOT EXISTS public.service_issues (
   issue_type TEXT NOT NULL CHECK (issue_type IN ('SERVICE_DONE', 'TYRE', 'BATTERY', 'NOISE_PROBLEM', 'ACCIDENT')),
   odometer NUMERIC(10, 1) NOT NULL,
   note TEXT,
-  photo_url TEXT,
   status TEXT NOT NULL DEFAULT 'REPORTED' CHECK (status IN ('REPORTED', 'RESOLVED')),
   cost_amount NUMERIC(10, 2) DEFAULT NULL,
   linked_service_log_id UUID REFERENCES public.vehicle_service_logs(id) ON DELETE SET NULL,
@@ -206,39 +203,4 @@ CREATE POLICY "Drivers edit own reported service_issues within 24h"
   WITH CHECK (
     public.is_driver_owner(driver_id)
     AND status = 'REPORTED'
-  );
-
--- ------------------------------------------------------------------------------
--- 5. SUPABASE STORAGE BUCKET & OBJECT POLICIES ('fleet-uploads')
--- ------------------------------------------------------------------------------
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('fleet-uploads', 'fleet-uploads', true)
-ON CONFLICT (id) DO NOTHING;
-
-DROP POLICY IF EXISTS "Admins full access on fleet-uploads" ON storage.objects;
-CREATE POLICY "Admins full access on fleet-uploads"
-  ON storage.objects FOR ALL
-  USING (bucket_id = 'fleet-uploads' AND public.is_admin())
-  WITH CHECK (bucket_id = 'fleet-uploads' AND public.is_admin());
-
-DROP POLICY IF EXISTS "Authenticated users read fleet-uploads" ON storage.objects;
-CREATE POLICY "Authenticated users read fleet-uploads"
-  ON storage.objects FOR SELECT
-  USING (bucket_id = 'fleet-uploads' AND auth.role() = 'authenticated');
-
-DROP POLICY IF EXISTS "Drivers upload own folder fleet-uploads" ON storage.objects;
-CREATE POLICY "Drivers upload own folder fleet-uploads"
-  ON storage.objects FOR INSERT
-  WITH CHECK (
-    bucket_id = 'fleet-uploads'
-    AND auth.role() = 'authenticated'
-    AND (storage.foldername(name))[1] = auth.uid()::text
-  );
-
-DROP POLICY IF EXISTS "Drivers update own folder fleet-uploads" ON storage.objects;
-CREATE POLICY "Drivers update own folder fleet-uploads"
-  ON storage.objects FOR UPDATE
-  USING (
-    bucket_id = 'fleet-uploads'
-    AND (storage.foldername(name))[1] = auth.uid()::text
   );

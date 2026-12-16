@@ -86,7 +86,6 @@ import {
   Receipt,
   Check,
   X,
-  Image as ImageIcon,
 } from 'lucide-react';
 
 export default function AdminReportsPage() {
@@ -2753,7 +2752,7 @@ export default function AdminReportsPage() {
                       <th className="py-3 px-4">Vehicle / Driver</th>
                       <th className="py-3 px-4">Issue / Type</th>
                       <th className="py-3 px-4 text-right">Odometer</th>
-                      <th className="py-3 px-4">Note / Photo</th>
+                      <th className="py-3 px-4">Note</th>
                       <th className="py-3 px-4">Status</th>
                       <th className="py-3 px-4 text-right">Cost / Action</th>
                     </tr>
@@ -2781,12 +2780,6 @@ export default function AdminReportsPage() {
                           </td>
                           <td className="py-3 px-4 text-xs text-slate-600 max-w-xs">
                             <div className="truncate">{iss.note || '-'}</div>
-                            {iss.photo_url && (
-                              <a href={iss.photo_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-blue-600 hover:underline mt-0.5 font-semibold">
-                                <ImageIcon className="w-3 h-3" />
-                                <span>View Photo</span>
-                              </a>
-                            )}
                           </td>
                           <td className="py-3 px-4">
                             <Badge variant={iss.status === 'RESOLVED' ? 'success' : 'warning'} size="sm">
@@ -3137,11 +3130,10 @@ export default function AdminReportsPage() {
                           </td>
                           <td className="py-3 px-4 text-xs text-slate-600 max-w-xs">
                             <div className="truncate">{exp.note || '-'}</div>
-                            {exp.photo_url && (
-                              <a href={exp.photo_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-blue-600 hover:underline mt-0.5 font-semibold">
-                                <ImageIcon className="w-3 h-3" />
-                                <span>View Photo</span>
-                              </a>
+                            {exp.bill_number && (
+                              <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                                Bill #{exp.bill_number}
+                              </div>
                             )}
                           </td>
                           <td className="py-3 px-4">

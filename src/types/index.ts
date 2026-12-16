@@ -73,7 +73,6 @@ export interface VehicleServiceLog {
   reset_service_cycle: boolean;
   workshop_name?: string;
   notes?: string;
-  photo_url?: string | null;
   edit_history?: EditHistoryEntry[];
   created_at: string;
   updated_at?: string;
@@ -119,8 +118,6 @@ export interface VehicleOdometerLog {
   opening_odometer?: number | null; // Previous / Yesterday closing odometer
   closing_odometer: number; // Today closing odometer
   daily_km: number; // closing_odometer - opening_odometer (0 if baseline/first reading)
-  opening_photo_url?: string | null;
-  closing_photo_url?: string | null;
   source?: OdometerLogSource;
   notes?: string;
   edit_history?: EditHistoryEntry[];
@@ -173,9 +170,7 @@ export interface DutySession {
   status: DutyStatus;
   total_km?: number;
   odometer_start?: number | null;
-  odometer_start_photo_url?: string | null;
   odometer_end?: number | null;
-  odometer_end_photo_url?: string | null;
   total_working_minutes?: number;
   base_revenue?: number;
   extra_minutes?: number;
@@ -202,7 +197,6 @@ export interface Trip {
   trip_date: string; // YYYY-MM-DD
   trip_time?: string; // HH:MM:SS or HH:MM AM/PM
   notes?: string;
-  photo_url?: string | null;
   edit_history?: EditHistoryEntry[];
   created_at: string;
   // joined fields
@@ -220,7 +214,8 @@ export interface FuelLog {
   amount: number;
   liters_or_kg?: number | null;
   odometer_reading?: number | null;
-  bill_photo_url?: string | null;
+  fuel_station_name?: string | null;
+  bill_number?: string | null;
   log_date: string; // YYYY-MM-DD
   log_time?: string; // HH:MM:SS or HH:MM
   notes?: string;
@@ -240,7 +235,6 @@ export interface UberEarning {
   duty_session_id?: string | null;
   amount: number;
   cash_collected?: number;
-  summary_photo_url?: string | null;
   no_trips_today?: boolean;
   rides_count?: number | null;
   earnings_date: string; // YYYY-MM-DD
@@ -264,7 +258,7 @@ export interface DriverExpense {
   expense_date: string; // YYYY-MM-DD (IST)
   expense_type: ExpenseType;
   amount: number;
-  photo_url?: string | null;
+  bill_number?: string | null;
   note?: string | null;
   status: ExpenseStatus;
   reviewed_by?: string | null;
@@ -289,7 +283,6 @@ export interface ServiceIssueReport {
   issue_type: ServiceIssueType;
   odometer: number;
   note?: string | null;
-  photo_url?: string | null;
   status: ServiceIssueStatus;
   cost_amount?: number | null;
   linked_service_log_id?: string | null;

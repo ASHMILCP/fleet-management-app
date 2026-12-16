@@ -3,13 +3,11 @@
 import React, { useState, useEffect } from 'react';
 import { DriverExpense, ExpenseType } from '@/types';
 import { FleetStore } from '@/lib/store';
-import { uploadPhotoOrDefer } from '@/lib/storage';
 import { useDriverLang } from '@/lib/i18n/driver';
 import { getTodayDateIST, getDateISTFromTimestamp } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
-import { CameraPhotoInput } from '@/components/shared/CameraPhotoInput';
-import { Receipt, CheckCircle2, AlertTriangle, Car, ParkingCircle, Sparkles, Wrench, MoreHorizontal } from 'lucide-react';
+import { Receipt, AlertTriangle, Car, ParkingCircle, Sparkles, Wrench, MoreHorizontal } from 'lucide-react';
 
 interface AddExpenseDialogProps {
   driverId: string;
@@ -37,7 +35,7 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
   const { t } = useDriverLang();
   const [expenseType, setExpenseType] = useState<ExpenseType>('TOLL');
   const [amount, setAmount] = useState<string>('');
-  const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
+  const [billNumber, setBillNumber] = useState<string>('');
   const [note, setNote] = useState<string>('');
   const [expenseDate, setExpenseDate] = useState<string>(getTodayDateIST());
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -64,14 +62,14 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
     if (editingExpense) {
       setExpenseType(editingExpense.expense_type);
       setAmount(String(editingExpense.amount));
-      setPhotoDataUrl(editingExpense.photo_url || null);
+      setBillNumber(editingExpense.bill_number || '');
       setNote(editingExpense.note || '');
       setExpenseDate(editingExpense.expense_date);
     } else {
       const activeDuty = FleetStore.getActiveDutySession(driverId);
       setExpenseType('TOLL');
       setAmount('');
-      setPhotoDataUrl(null);
+      setBillNumber('');
       setNote('');
       setExpenseDate(activeDuty?.start_time ? getDateISTFromTimestamp(activeDuty.start_time) : getTodayDateIST());
     }
@@ -86,18 +84,9 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
       setErrorMsg('Please enter a valid expense amount greater than ₹0');
       return;
     }
-    if (!photoDataUrl) {
-      setErrorMsg('Receipt / expense photo is required');
-      return;
-    }
 
     setIsSubmitting(true);
     try {
-      const uploaded = await uploadPhotoOrDefer(photoDataUrl, {
-        driverId,
-        folder: 'expense',
-      });
-
       const currentUser = FleetStore.getCurrentUser();
       const activeDuty = FleetStore.getActiveDutySession(driverId);
       const driverFromList = FleetStore.getDrivers().find((d) => d.id === driverId);
@@ -109,7 +98,7 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
           {
             expense_type: expenseType,
             amount: parsedAmt,
-            photo_url: uploaded.url,
+            bill_number: billNumber.trim() || null,
             note: note.trim() || null,
             expense_date: expenseDate,
           },
@@ -127,7 +116,7 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
           expense_date: expenseDate,
           expense_type: expenseType,
           amount: parsedAmt,
-          photo_url: uploaded.url,
+          bill_number: billNumber.trim() || null,
           note: note.trim() || null,
         });
       }
@@ -211,20 +200,19 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
           </div>
         </div>
 
-        {/* PHOTO */}
-        <CameraPhotoInput
-          label={t.expensePhotoLabel}
-          required
-          value={photoDataUrl}
-          onChange={(val) => {
-            setPhotoDataUrl(val);
-            setErrorMsg('');
-          }}
-          tapText={t.tapToOpenCamera}
-          retakeText={t.retakePhoto}
-          removeText={t.removePhoto}
-          readyText={t.photoReady}
-        />
+        {/* BILL / RECEIPT NUMBER (OPTIONAL) */}
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+            {t.expenseBillNumberLabel}
+          </label>
+          <input
+            type="text"
+            value={billNumber}
+            onChange={(e) => setBillNumber(e.target.value)}
+            placeholder="e.g. RCPT-9021"
+            className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+          />
+        </div>
 
         {/* NOTE */}
         <div>

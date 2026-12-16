@@ -23,7 +23,6 @@ import {
   Clock,
   Layers,
   Lock,
-  Image as ImageIcon,
 } from 'lucide-react';
 
 export default function DriverFuelHistoryPage() {
@@ -331,21 +330,19 @@ export default function DriverFuelHistoryPage() {
                           ) : (
                             <span className="text-slate-400 text-xs italic">Fleet Vehicle</span>
                           )}
-                          {log.bill_photo_url && (
-                            <a
-                              href={log.bill_photo_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline"
-                            >
-                              <ImageIcon className="w-3 h-3" />
-                              <span>Bill Photo</span>
-                            </a>
+                          {log.bill_number && (
+                            <div className="text-[11px] font-mono text-slate-600">
+                              Bill #{log.bill_number}
+                            </div>
                           )}
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-xs text-slate-600 max-w-xs truncate">
-                        {log.notes || '-'}
+                        {log.fuel_station_name
+                          ? log.notes
+                            ? `${log.fuel_station_name} • ${log.notes}`
+                            : log.fuel_station_name
+                          : log.notes || '-'}
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
                         {canDriverModifyEntry(log.created_at, log.driver_id, currentUser?.id) ? (

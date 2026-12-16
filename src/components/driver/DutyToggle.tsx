@@ -3,14 +3,12 @@
 import React, { useState, useEffect } from 'react';
 import { DutySession, Vehicle } from '@/types';
 import { FleetStore, isDailyTotalKmNote } from '@/lib/store';
-import { uploadPhotoOrDefer } from '@/lib/storage';
 import { useDriverLang } from '@/lib/i18n/driver';
 import { getTodayDateIST, getDateISTFromTimestamp, formatTimeIST } from '@/lib/timezone';
 import { PreviousOdometerResult, computeDailyKmFromOdometer } from '@/lib/odometer';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
-import { CameraPhotoInput } from '@/components/shared/CameraPhotoInput';
 import {
   Play,
   Square,
@@ -41,19 +39,17 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
   const [isEndNavyModalOpen, setIsEndNavyModalOpen] = useState<boolean>(false);
   const [isEndUberModalOpen, setIsEndUberModalOpen] = useState<boolean>(false);
 
-  // Start shift odometer + photo
+  // Start shift odometer
   const [startOdometer, setStartOdometer] = useState<string>('');
-  const [startMeterPhoto, setStartMeterPhoto] = useState<string | null>(null);
   const [startError, setStartError] = useState<string>('');
   const [confirmStartJump600, setConfirmStartJump600] = useState<boolean>(false);
 
-  // Logout odometer, mandatory Uber earnings + cash collected + photos
+  // Logout odometer, mandatory Uber earnings + cash collected + optional number of trips
   const [closingOdometer, setClosingOdometer] = useState<string>('');
-  const [endMeterPhoto, setEndMeterPhoto] = useState<string | null>(null);
   const [uberEarningsInput, setUberEarningsInput] = useState<string>('');
   const [cashCollectedInput, setCashCollectedInput] = useState<string>('0');
   const [noUberEarningsToday, setNoUberEarningsToday] = useState<boolean>(false);
-  const [uberSummaryPhoto, setUberSummaryPhoto] = useState<string | null>(null);
+  const [uberTripsCount, setUberTripsCount] = useState<string>('');
   const [confirmEndJump600, setConfirmEndJump600] = useState<boolean>(false);
 
   const [navyLogoutNotes, setNavyLogoutNotes] = useState<string>('');
@@ -150,7 +146,6 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
 
   const openStartModal = async (target: 'NAVY' | 'UBER') => {
     setStartOdometer('');
-    setStartMeterPhoto(null);
     setStartError('');
     setConfirmStartJump600(false);
     setStartNotes('');
@@ -190,18 +185,9 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       setStartError(t.jumpOver600Warn);
       return;
     }
-    if (!startMeterPhoto) {
-      setStartError('Please capture a photo of the odometer before starting shift');
-      return;
-    }
 
     setIsSubmitting(true);
     try {
-      const uploaded = await uploadPhotoOrDefer(startMeterPhoto, {
-        driverId,
-        folder: 'meter-start',
-      });
-
       const session = await FleetStore.startDutyAsync(
         driverId,
         selectedVehicleId || undefined,
@@ -209,7 +195,6 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         'NAVY',
         {
           odometerStart: parsedOdo,
-          odometerStartPhotoUrl: uploaded.url,
         }
       );
       setIsStartNavyModalOpen(false);
@@ -232,7 +217,6 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
 
       setStartNotes('');
       setStartOdometer('');
-      setStartMeterPhoto(null);
       await loadDutyState();
       if (onDutyChanged) onDutyChanged();
     } catch (err: any) {
@@ -265,18 +249,9 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       setStartError(t.jumpOver600Warn);
       return;
     }
-    if (!startMeterPhoto) {
-      setStartError('Please capture a photo of the odometer meter');
-      return;
-    }
 
     setIsSubmitting(true);
     try {
-      const uploaded = await uploadPhotoOrDefer(startMeterPhoto, {
-        driverId,
-        folder: isNavyActive ? 'navy-end' : 'meter-start',
-      });
-
       const session = await FleetStore.startDutyAsync(
         driverId,
         selectedVehicleId || undefined,
@@ -285,13 +260,10 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         isNavyActive
           ? {
               navyEndOdometer: parsedOdo,
-              navyEndPhotoUrl: uploaded.url,
               odometerStart: parsedOdo,
-              odometerStartPhotoUrl: uploaded.url,
             }
           : {
               odometerStart: parsedOdo,
-              odometerStartPhotoUrl: uploaded.url,
             }
       );
       setIsStartUberModalOpen(false);
@@ -314,7 +286,6 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
 
       setStartNotes('');
       setStartOdometer('');
-      setStartMeterPhoto(null);
       await loadDutyState();
       if (onDutyChanged) onDutyChanged();
     } catch (err: any) {
@@ -326,11 +297,10 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
 
   const openLogoutModal = async (target: 'NAVY' | 'UBER') => {
     setClosingOdometer('');
-    setEndMeterPhoto(null);
     setUberEarningsInput('');
     setCashCollectedInput('0');
     setNoUberEarningsToday(false);
-    setUberSummaryPhoto(null);
+    setUberTripsCount('');
     setConfirmEndJump600(false);
     setKmError('');
     setNavyLogoutNotes('');
@@ -383,19 +353,10 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       setKmError(t.jumpOver600Warn);
       return;
     }
-    if (!endMeterPhoto) {
-      setKmError('Please capture a photo of the odometer meter to complete Navy logout');
-      return;
-    }
 
     setIsSubmitting(true);
     setKmError('');
     try {
-      const uploadedPhoto = await uploadPhotoOrDefer(endMeterPhoto, {
-        driverId,
-        folder: 'navy-end',
-      });
-
       const driver = FleetStore.getDrivers().find((d) => d.id === driverId) || FleetStore.getCurrentUser();
       const vehicle = vehicles.find((v) => v.id === activeSession?.vehicle_id);
       const finishedDuration = elapsedTime;
@@ -405,8 +366,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         driverId,
         undefined,
         navyLogoutNotes.trim() || undefined,
-        parsedOdo,
-        uploadedPhoto.url
+        parsedOdo
       );
       setIsEndNavyModalOpen(false);
 
@@ -427,7 +387,6 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       });
 
       setClosingOdometer('');
-      setEndMeterPhoto(null);
       setNavyLogoutNotes('');
       await loadDutyState();
       if (onDutyChanged) onDutyChanged();
@@ -474,11 +433,6 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       return;
     }
 
-    if (!endMeterPhoto) {
-      setKmError('Please capture a photo of the closing odometer meter');
-      return;
-    }
-
     const parsedEarnings = noUberEarningsToday ? 0 : parseFloat(uberEarningsInput);
     if (!noUberEarningsToday && (isNaN(parsedEarnings) || parsedEarnings <= 0)) {
       setKmError(
@@ -513,20 +467,6 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
     setKmError('');
 
     try {
-      const uploadedMeter = await uploadPhotoOrDefer(endMeterPhoto, {
-        driverId,
-        folder: 'meter-end',
-      });
-
-      let uploadedSummaryUrl: string | null = null;
-      if (uberSummaryPhoto) {
-        const upSum = await uploadPhotoOrDefer(uberSummaryPhoto, {
-          driverId,
-          folder: 'uber-summary',
-        });
-        uploadedSummaryUrl = upSum.url;
-      }
-
       const driver = FleetStore.getDrivers().find((d) => d.id === driverId) || FleetStore.getCurrentUser();
       const vehicle = vehicles.find((v) => v.id === activeSession?.vehicle_id);
       const finishedDuration = elapsedTime;
@@ -536,19 +476,22 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         driverId,
         undefined,
         uberLogoutNotes.trim() || undefined,
-        parsedOdo,
-        uploadedMeter.url
+        parsedOdo
       );
 
+      const parsedTrips = uberTripsCount.trim() ? parseInt(uberTripsCount.trim(), 10) : null;
       await FleetStore.addUberEarningAsync({
         driver_id: driverId,
         vehicle_id: targetVehicleId || undefined,
         duty_session_id: activeSession?.id,
         amount: noUberEarningsToday ? 0 : parsedEarnings,
         cash_collected: parsedCash,
-        summary_photo_url: uploadedSummaryUrl,
         no_trips_today: noUberEarningsToday,
-        rides_count: noUberEarningsToday ? 0 : 1,
+        rides_count: noUberEarningsToday
+          ? 0
+          : parsedTrips !== null && !isNaN(parsedTrips) && parsedTrips >= 0
+            ? parsedTrips
+            : null,
         category: 'UBER_EARNINGS',
         earnings_date: shiftDateStr,
         notes:
@@ -575,11 +518,10 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
       });
 
       setClosingOdometer('');
-      setEndMeterPhoto(null);
       setUberEarningsInput('');
       setCashCollectedInput('0');
       setNoUberEarningsToday(false);
-      setUberSummaryPhoto(null);
+      setUberTripsCount('');
       setUberLogoutNotes('');
       await loadDutyState();
       if (onDutyChanged) onDutyChanged();
@@ -800,12 +742,12 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         </div>
       )}
 
-      {/* MODAL 1: START NAVY DUTY (REQUIRED START ODOMETER + METER PHOTO) */}
+      {/* MODAL 1: START NAVY DUTY (REQUIRED START ODOMETER) */}
       <Modal
         isOpen={isStartNavyModalOpen}
         onClose={() => setIsStartNavyModalOpen(false)}
         title={t.startNavyDuty}
-        subtitle="Enter starting meter reading and photo to begin Navy duty"
+        subtitle="Enter starting odometer reading to begin Navy duty"
       >
         <div className="space-y-4">
           <div>
@@ -889,20 +831,6 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
             </div>
           )}
 
-          <CameraPhotoInput
-            label={t.meterPhotoRequired}
-            required
-            value={startMeterPhoto}
-            onChange={(val) => {
-              setStartMeterPhoto(val);
-              setStartError('');
-            }}
-            tapText={t.tapToOpenCamera}
-            retakeText={t.retakePhoto}
-            removeText={t.removePhoto}
-            readyText={t.photoReady}
-          />
-
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
               {t.notesOptional}
@@ -945,15 +873,15 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         </div>
       </Modal>
 
-      {/* MODAL 2: START UBER DUTY (WITH MANDATORY NAVY END ODOMETER + PHOTO WHEN SWITCHING FROM NAVY) */}
+      {/* MODAL 2: START UBER DUTY (WITH MANDATORY NAVY END ODOMETER WHEN SWITCHING FROM NAVY) */}
       <Modal
         isOpen={isStartUberModalOpen}
         onClose={() => setIsStartUberModalOpen(false)}
         title={isNavyActive ? t.switchToUberLogin : t.startUberDuty}
         subtitle={
           isNavyActive
-            ? 'Enter Navy end odometer & meter photo to record Navy KM separately from evening Uber KM'
-            : 'Enter starting meter reading and photo to begin Uber shift'
+            ? 'Enter Navy end odometer reading to record Navy KM separately from evening Uber KM'
+            : 'Enter starting odometer reading to begin Uber shift'
         }
       >
         <div className="space-y-4">
@@ -1059,20 +987,6 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
             </div>
           )}
 
-          <CameraPhotoInput
-            label={isNavyActive ? t.navyEndMeterPhotoRequired : t.meterPhotoRequired}
-            required
-            value={startMeterPhoto}
-            onChange={(val) => {
-              setStartMeterPhoto(val);
-              setStartError('');
-            }}
-            tapText={t.tapToOpenCamera}
-            retakeText={t.retakePhoto}
-            removeText={t.removePhoto}
-            readyText={t.photoReady}
-          />
-
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
               {t.notesOptional}
@@ -1111,12 +1025,12 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         </div>
       </Modal>
 
-      {/* MODAL 3: LOGOUT NAVY DUTY (REQUIRED NAVY END ODOMETER + METER PHOTO) */}
+      {/* MODAL 3: LOGOUT NAVY DUTY (REQUIRED NAVY END ODOMETER) */}
       <Modal
         isOpen={isEndNavyModalOpen}
         onClose={() => setIsEndNavyModalOpen(false)}
         title={t.logoutNavyDuty}
-        subtitle="Confirm completion & submit Navy end odometer + meter photo"
+        subtitle="Confirm completion & submit Navy end odometer reading"
       >
         <div className="space-y-4">
           <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-2xl flex items-center justify-between text-xs text-blue-900">
@@ -1201,20 +1115,6 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
             </div>
           )}
 
-          <CameraPhotoInput
-            label={t.navyEndMeterPhotoRequired}
-            required
-            value={endMeterPhoto}
-            onChange={(val) => {
-              setEndMeterPhoto(val);
-              setKmError('');
-            }}
-            tapText={t.tapToOpenCamera}
-            retakeText={t.retakePhoto}
-            removeText={t.removePhoto}
-            readyText={t.photoReady}
-          />
-
           {kmError && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-rose-500 flex-shrink-0" />
@@ -1252,12 +1152,12 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
         </div>
       </Modal>
 
-      {/* MODAL 4: LOGOUT UBER DUTY (CLOSING ODO + PHOTO + EARNINGS + CASH COLLECTED + OPTIONAL SCREENSHOT) */}
+      {/* MODAL 4: LOGOUT UBER DUTY (CLOSING ODO + EARNINGS + CASH COLLECTED + OPTIONAL TRIPS COUNT) */}
       <Modal
         isOpen={isEndUberModalOpen}
         onClose={() => setIsEndUberModalOpen(false)}
         title={t.logoutUberSubmitOdo}
-        subtitle="Enter closing meter, photo, Uber earnings & cash collected"
+        subtitle="Enter closing odometer, Uber earnings & cash collected"
       >
         <div className="space-y-4">
           <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between text-xs text-emerald-900">
@@ -1343,21 +1243,6 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
             </div>
           )}
 
-          {/* REQUIRED METER PHOTO */}
-          <CameraPhotoInput
-            label={t.meterPhotoRequired}
-            required
-            value={endMeterPhoto}
-            onChange={(val) => {
-              setEndMeterPhoto(val);
-              setKmError('');
-            }}
-            tapText={t.tapToOpenCamera}
-            retakeText={t.retakePhoto}
-            removeText={t.removePhoto}
-            readyText={t.photoReady}
-          />
-
           {/* MANDATORY TODAY'S UBER EARNINGS (₹0 ALLOWED ONLY WITH 'NO TRIPS TODAY') */}
           <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5">
             <label className="block text-xs font-black text-slate-800 uppercase tracking-wider">
@@ -1422,17 +1307,23 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({ driverId, onDutyChanged 
             <p className="text-[11px] text-slate-500">{t.cashCollectedHint}</p>
           </div>
 
-          {/* OPTIONAL UBER SUMMARY SCREENSHOT */}
-          <CameraPhotoInput
-            label={t.uberScreenshotOptional}
-            value={uberSummaryPhoto}
-            onChange={setUberSummaryPhoto}
-            captureMode="gallery"
-            tapText="Upload Screenshot (Optional)"
-            retakeText={t.retakePhoto}
-            removeText={t.removePhoto}
-            readyText={t.photoReady}
-          />
+          {/* OPTIONAL NUMBER OF TRIPS */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5 uppercase tracking-wider">
+              {t.uberTripsCountOptional}
+            </label>
+            <input
+              type="number"
+              inputMode="numeric"
+              step="1"
+              min="0"
+              disabled={noUberEarningsToday}
+              value={noUberEarningsToday ? '0' : uberTripsCount}
+              onChange={(e) => setUberTripsCount(e.target.value)}
+              placeholder="e.g. 12"
+              className="w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono font-bold text-base focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+            />
+          </div>
 
           {kmError && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">

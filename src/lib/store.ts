@@ -63,7 +63,6 @@ import {
   DEFAULT_20K_SERVICE_COST,
 } from './service';
 import { createClient, isLiveSupabaseConfigured } from './supabase/client';
-import { uploadDataUrlToStorage, isOfflineDataUrl } from './storage';
 import {
   enqueueOfflineAction,
   getOfflineQueue,
@@ -422,7 +421,6 @@ export function parseUberTrip(trip: any): UberEarning | null {
 
   let amount = 0;
   let cash_collected = 0;
-  let summary_photo_url: string | null = trip.photo_url || null;
   let no_trips_today = false;
   let rides_count: number | null = null;
   let cleanNotes = rawNotes;
@@ -436,7 +434,6 @@ export function parseUberTrip(trip: any): UberEarning | null {
         amount = Number(parsed.amount || 0);
         cash_collected = Number(parsed.cash_collected || 0);
         no_trips_today = Boolean(parsed.no_trips_today);
-        if (parsed.summary_photo_url) summary_photo_url = parsed.summary_photo_url;
         rides_count = parsed.rides !== undefined ? parsed.rides : null;
         cleanNotes = parsed.notes || '';
         if (parsed.category === 'UBER_RENT' || parsed.category === 'UBER_EARNINGS') {
@@ -463,7 +460,6 @@ export function parseUberTrip(trip: any): UberEarning | null {
     duty_session_id: trip.duty_session_id,
     amount: amount,
     cash_collected,
-    summary_photo_url,
     no_trips_today,
     rides_count: rides_count || (Number(trip.entered_km) > 0 ? Number(trip.entered_km) : null),
     category,
@@ -982,9 +978,7 @@ export class FleetStore {
             total_km: row.total_km !== null && row.total_km !== undefined ? Number(row.total_km) : 0,
             odometer_start:
               row.odometer_start !== null && row.odometer_start !== undefined ? Number(row.odometer_start) : null,
-            odometer_start_photo_url: row.odometer_start_photo_url || null,
             odometer_end: row.odometer_end !== null && row.odometer_end !== undefined ? Number(row.odometer_end) : null,
-            odometer_end_photo_url: row.odometer_end_photo_url || null,
             total_working_minutes: row.total_working_minutes ? Number(row.total_working_minutes) : undefined,
             notes: row.notes,
             edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
@@ -1060,7 +1054,8 @@ export class FleetStore {
               row.odometer_reading !== null && row.odometer_reading !== undefined
                 ? Number(row.odometer_reading)
                 : null,
-            bill_photo_url: row.bill_photo_url || null,
+            fuel_station_name: row.fuel_station_name || null,
+            bill_number: row.bill_number || null,
             log_date: fDate,
             notes: cleanNotes,
             edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
@@ -1113,7 +1108,6 @@ export class FleetStore {
               duty_session_id: row.duty_session_id,
               amount: amt,
               cash_collected: row.cash_collected !== undefined && row.cash_collected !== null ? Number(row.cash_collected) : 0,
-              summary_photo_url: row.summary_photo_url || null,
               no_trips_today: Boolean(row.no_trips_today),
               rides_count: row.rides_count || null,
               category: cat,
@@ -1146,8 +1140,6 @@ export class FleetStore {
                 : null,
             closing_odometer: Number(row.closing_odometer || 0),
             daily_km: Number(row.daily_km || 0),
-            opening_photo_url: row.opening_photo_url || null,
-            closing_photo_url: row.closing_photo_url || null,
             source: (row.source as OdometerLogSource) || 'LOGOUT',
             notes: row.notes || undefined,
             edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
@@ -1180,7 +1172,6 @@ export class FleetStore {
             reset_service_cycle: row.reset_service_cycle !== false,
             workshop_name: row.workshop_name || undefined,
             notes: row.notes || undefined,
-            photo_url: row.photo_url || null,
             edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
             created_at: row.created_at || new Date().toISOString(),
             updated_at: row.updated_at || undefined,
@@ -1200,7 +1191,7 @@ export class FleetStore {
             expense_date: row.expense_date || getDateISTFromTimestamp(row.created_at),
             expense_type: (row.expense_type as ExpenseType) || 'OTHER',
             amount: Number(row.amount || 0),
-            photo_url: row.photo_url || null,
+            bill_number: row.bill_number || null,
             note: row.note || null,
             status: (row.status as ExpenseStatus) || 'PENDING',
             reviewed_by: row.reviewed_by || null,
@@ -1226,7 +1217,6 @@ export class FleetStore {
             issue_type: (row.issue_type as ServiceIssueType) || 'NOISE_PROBLEM',
             odometer: Number(row.odometer || 0),
             note: row.note || null,
-            photo_url: row.photo_url || null,
             status: (row.status as ServiceIssueStatus) || 'REPORTED',
             cost_amount: row.cost_amount !== null && row.cost_amount !== undefined ? Number(row.cost_amount) : null,
             linked_service_log_id: row.linked_service_log_id || null,
@@ -1940,9 +1930,7 @@ export class FleetStore {
     dutyType: DutyType = 'NAVY',
     opts?: {
       odometerStart?: number;
-      odometerStartPhotoUrl?: string | null;
       navyEndOdometer?: number;
-      navyEndPhotoUrl?: string | null;
     }
   ): Promise<DutySession> {
     const nowIso = new Date().toISOString();
@@ -1984,7 +1972,6 @@ export class FleetStore {
     }
 
     const effectiveStartOdo = parsedStartOdo !== undefined ? parsedStartOdo : parsedNavyEndOdo;
-    const effectiveStartPhoto = opts?.odometerStartPhotoUrl ?? opts?.navyEndPhotoUrl ?? null;
 
     const newSession: DutySession = {
       id: generateUUID(),
@@ -1997,15 +1984,13 @@ export class FleetStore {
       status: 'ACTIVE',
       total_km: 0,
       odometer_start: effectiveStartOdo ?? null,
-      odometer_start_photo_url: effectiveStartPhoto,
       notes: notes || undefined,
       created_at: nowIso,
     };
 
     const closeOpenNavySession = async (
       open: { id: string; start_time?: string; notes?: string | null; vehicle_id?: string | null; odometer_start?: number | null },
-      navyEndVal?: number,
-      navyEndPhoto?: string | null
+      navyEndVal?: number
     ) => {
       const diffMs = open.start_time ? new Date(nowIso).getTime() - new Date(open.start_time).getTime() : 0;
       const totalMinutes = Math.max(0, Math.floor(diffMs / (1000 * 60)));
@@ -2029,7 +2014,6 @@ export class FleetStore {
             duty_session_id: open.id,
             log_date: navyStartDate,
             closing_odometer: navyEndVal,
-            closing_photo_url: navyEndPhoto || null,
             source: 'NAVY_END',
             notes: `Navy End Odometer (Switched to Uber at ${formatTimeIST(nowIso)})`,
           });
@@ -2044,7 +2028,6 @@ export class FleetStore {
         navyRev,
         autoNote,
         navyEndVal,
-        navyEndPhoto: navyEndPhoto || null,
       };
     };
 
@@ -2104,7 +2087,7 @@ export class FleetStore {
               if (prevType === 'UBER' && dutyType === 'NAVY') {
                 throw new Error('Please logout your active Uber shift with a closing odometer before starting Navy duty.');
               }
-              const closed = await closeOpenNavySession(open, parsedNavyEndOdo, opts?.navyEndPhotoUrl);
+              const closed = await closeOpenNavySession(open, parsedNavyEndOdo);
               const fullClosePayload: Record<string, any> = {
                 end_time: nowIso,
                 total_working_minutes: closed.totalMinutes,
@@ -2116,7 +2099,6 @@ export class FleetStore {
                 notes: closed.autoNote || undefined,
               };
               if (closed.navyEndVal !== undefined) fullClosePayload.odometer_end = closed.navyEndVal;
-              if (closed.navyEndPhoto) fullClosePayload.odometer_end_photo_url = closed.navyEndPhoto;
 
               const { error: updErr } = await supabase
                 .from('duty_sessions')
@@ -2149,7 +2131,6 @@ export class FleetStore {
           const fullInsert: Record<string, any> = {
             ...coreInsert,
             ...(effectiveStartOdo !== undefined ? { odometer_start: effectiveStartOdo } : {}),
-            ...(effectiveStartPhoto ? { odometer_start_photo_url: effectiveStartPhoto } : {}),
           };
 
           let { data, error } = await supabase.from('duty_sessions').insert(fullInsert).select().single();
@@ -2216,7 +2197,6 @@ export class FleetStore {
           s.total_revenue = rev.totalRevenue;
           if (parsedNavyEndOdo !== undefined) {
             s.odometer_end = parsedNavyEndOdo;
-            s.odometer_end_photo_url = opts?.navyEndPhotoUrl || null;
             if (s.odometer_start != null) {
               s.total_km = Math.max(0, parseFloat((parsedNavyEndOdo - Number(s.odometer_start)).toFixed(1)));
             }
@@ -2227,7 +2207,6 @@ export class FleetStore {
                 duty_session_id: s.id,
                 log_date: getDateISTFromTimestamp(s.start_time),
                 closing_odometer: parsedNavyEndOdo,
-                closing_photo_url: opts?.navyEndPhotoUrl || null,
                 source: 'NAVY_END',
                 notes: `Navy End Odometer (Switched to Uber at ${formatTimeIST(nowIso)})`,
               });
@@ -2296,8 +2275,7 @@ export class FleetStore {
     driverId: string,
     totalKm?: number,
     notes?: string,
-    odometerReading?: number,
-    odometerPhotoUrl?: string | null
+    odometerReading?: number
   ): Promise<DutySession | null> {
     const sessions = this.getDutySessions();
     const active = sessions.find((s) => s.driver_id === driverId && s.status === 'ACTIVE');
@@ -2421,8 +2399,6 @@ export class FleetStore {
         duty_session_id: active?.id || null,
         log_date: shiftDate,
         closing_odometer: parsedOdo,
-        opening_photo_url: active?.odometer_start_photo_url || null,
-        closing_photo_url: odometerPhotoUrl || null,
         source: 'LOGOUT',
         notes: notes || `${(active?.duty_type || 'NAVY') === 'UBER' ? 'Uber' : 'Navy'} Final Logout Odometer`,
       });
@@ -2459,7 +2435,6 @@ export class FleetStore {
 
           const fullPayload: Record<string, any> = { ...corePayload };
           if (parsedOdo !== undefined) fullPayload.odometer_end = parsedOdo;
-          if (odometerPhotoUrl) fullPayload.odometer_end_photo_url = odometerPhotoUrl;
           if (navyRev) {
             fullPayload.base_revenue = navyRev.baseRevenue;
             fullPayload.extra_minutes = navyRev.extraMinutes;
@@ -2500,7 +2475,6 @@ export class FleetStore {
       }
       if (parsedKm !== undefined) active.total_km = parsedKm;
       if (parsedOdo !== undefined) active.odometer_end = parsedOdo;
-      if (odometerPhotoUrl) active.odometer_end_photo_url = odometerPhotoUrl;
       if (notes) active.notes = active.notes ? `${active.notes} | ${notes}` : notes;
       setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
 
@@ -2516,7 +2490,6 @@ export class FleetStore {
             totalMinutes,
             totalKm: parsedKm,
             odometerEnd: parsedOdo,
-            odometerEndPhotoUrl: odometerPhotoUrl || null,
             notes: active.notes,
             navyRev,
           },
@@ -2541,7 +2514,6 @@ export class FleetStore {
             multiplier: 1,
             total_km: parsedKm,
             trip_date: shiftDate,
-            photo_url: odometerPhotoUrl || null,
             notes: `Daily Total KM Run (Uber Shift: ${formatTimeIST(active.start_time)} - ${formatTimeIST(nowIso)})` + (parsedOdo !== undefined ? ` | Odo: ${parsedOdo}` : '') + (notes ? ` | ${notes}` : ''),
           });
         } catch (err) {
@@ -3182,7 +3154,8 @@ export class FleetStore {
                 row.odometer_reading !== null && row.odometer_reading !== undefined
                   ? Number(row.odometer_reading)
                   : null,
-              bill_photo_url: row.bill_photo_url || null,
+              fuel_station_name: row.fuel_station_name || null,
+              bill_number: row.bill_number || null,
               log_date: row.expense_date || (row.created_at ? row.created_at.split('T')[0] : getTodayDateIST()),
               notes: cleanNotes,
               edit_history: Array.isArray(row.edit_history) ? row.edit_history : undefined,
@@ -3222,7 +3195,8 @@ export class FleetStore {
       ...fuel,
       id: newId,
       odometer_reading: parsedOdo,
-      bill_photo_url: fuel.bill_photo_url || null,
+      fuel_station_name: fuel.fuel_station_name?.trim() || null,
+      bill_number: fuel.bill_number?.trim() || null,
       edit_history: fuel.edit_history || [],
       log_date: today,
       created_at: fuel.created_at || new Date().toISOString(),
@@ -3250,9 +3224,16 @@ export class FleetStore {
             }
           }
 
+          const stationAndBill = [
+            newFuel.fuel_station_name ? `Station: ${newFuel.fuel_station_name}` : '',
+            newFuel.bill_number ? `Bill#: ${newFuel.bill_number}` : '',
+            newFuel.notes || '',
+          ]
+            .filter(Boolean)
+            .join(' | ');
           const cleanNotes = newFuel.liters_or_kg
-            ? (newFuel.notes ? `${newFuel.liters_or_kg} L/Kg | ${newFuel.notes}` : `${newFuel.liters_or_kg} L/Kg`)
-            : (newFuel.notes || null);
+            ? (stationAndBill ? `${newFuel.liters_or_kg} L/Kg | ${stationAndBill}` : `${newFuel.liters_or_kg} L/Kg`)
+            : (stationAndBill || null);
 
           const coreInsert = {
             id: newFuel.id,
@@ -3267,7 +3248,8 @@ export class FleetStore {
           const fullInsert: Record<string, any> = {
             ...coreInsert,
             ...(parsedOdo !== null ? { odometer_reading: parsedOdo } : {}),
-            ...(newFuel.bill_photo_url ? { bill_photo_url: newFuel.bill_photo_url } : {}),
+            ...(newFuel.fuel_station_name ? { fuel_station_name: newFuel.fuel_station_name } : {}),
+            ...(newFuel.bill_number ? { bill_number: newFuel.bill_number } : {}),
           };
 
           let { data, error } = await supabase.from('fuel_expenses').insert(fullInsert).select().single();
@@ -3359,7 +3341,8 @@ export class FleetStore {
         const fullPayload = {
           ...corePayload,
           odometer_reading: updated.odometer_reading ?? null,
-          bill_photo_url: updated.bill_photo_url ?? null,
+          fuel_station_name: updated.fuel_station_name ?? null,
+          bill_number: updated.bill_number ?? null,
           edit_history: nextHistory,
         };
         const { error } = await supabase.from('fuel_expenses').update(fullPayload).eq('id', cleanId);
@@ -3536,8 +3519,6 @@ export class FleetStore {
     duty_session_id?: string | null;
     log_date?: string;
     closing_odometer: number;
-    opening_photo_url?: string | null;
-    closing_photo_url?: string | null;
     source?: OdometerLogSource;
     notes?: string;
     rejectDuplicate?: boolean;
@@ -3602,10 +3583,6 @@ export class FleetStore {
       opening_odometer: openingOdo,
       closing_odometer: closingOdo,
       daily_km: dailyKm,
-      opening_photo_url:
-        params.opening_photo_url !== undefined ? params.opening_photo_url : existingForDate?.opening_photo_url || null,
-      closing_photo_url:
-        params.closing_photo_url !== undefined ? params.closing_photo_url : existingForDate?.closing_photo_url || null,
       source: params.source || existingForDate?.source || 'MANUAL',
       notes: params.notes !== undefined ? params.notes : existingForDate?.notes,
       edit_history: nextEditHistory,
@@ -3663,8 +3640,6 @@ export class FleetStore {
           }));
           const fullUpsertRows = Array.from(logsToSyncMap.values()).map((l, idx) => ({
             ...coreUpsertRows[idx],
-            opening_photo_url: l.opening_photo_url || null,
-            closing_photo_url: l.closing_photo_url || null,
             edit_history: l.edit_history || [],
           }));
 
@@ -4150,7 +4125,6 @@ export class FleetStore {
       ...earning,
       id: newId,
       cash_collected: cashCollected,
-      summary_photo_url: earning.summary_photo_url || null,
       no_trips_today: noTripsToday,
       edit_history: earning.edit_history || [],
       category,
@@ -4222,16 +4196,8 @@ export class FleetStore {
             total_km: newUber.amount,
             notes: encodedNotes,
           };
-          const fullTripPayload = {
-            ...coreTripPayload,
-            ...(newUber.summary_photo_url ? { photo_url: newUber.summary_photo_url } : {}),
-          };
 
-          let { error: tripError } = await supabase.from('trips').upsert(fullTripPayload);
-          if (tripError) {
-            const retry = await supabase.from('trips').upsert(coreTripPayload);
-            tripError = retry.error;
-          }
+          const { error: tripError } = await supabase.from('trips').upsert(coreTripPayload);
           if (tripError) {
             console.error('Supabase trips uber insert error:', tripError.message);
             queuedOffline = true;
@@ -4253,7 +4219,6 @@ export class FleetStore {
             ...coreUberPayload,
             cash_collected: cashCollected,
             no_trips_today: noTripsToday,
-            ...(newUber.summary_photo_url ? { summary_photo_url: newUber.summary_photo_url } : {}),
           };
 
           let { error: uberErr } = await supabase.from('uber_earnings').upsert(fullUberPayload, { onConflict: 'id' });
@@ -4289,7 +4254,6 @@ export class FleetStore {
       multiplier: 1,
       total_km: newUber.amount,
       trip_date: today,
-      photo_url: newUber.summary_photo_url || null,
       notes: encodedNotes,
       created_at: newUber.created_at,
     };
@@ -4331,7 +4295,6 @@ export class FleetStore {
       earnings_date?: string;
       amount?: number;
       cash_collected?: number;
-      summary_photo_url?: string | null;
       no_trips_today?: boolean;
       rides_count?: number | null;
       category?: UberEntryType;
@@ -4365,8 +4328,6 @@ export class FleetStore {
         amount: updates.amount !== undefined ? updates.amount : existing.amount,
         cash_collected:
           updates.cash_collected !== undefined ? updates.cash_collected : existing.cash_collected ?? 0,
-        summary_photo_url:
-          updates.summary_photo_url !== undefined ? updates.summary_photo_url : existing.summary_photo_url || null,
         no_trips_today:
           updates.no_trips_today !== undefined ? updates.no_trips_today : Boolean(existing.no_trips_today),
         category: updates.category || existing.category || 'UBER_EARNINGS',
@@ -6242,7 +6203,7 @@ export class FleetStore {
             expense_date: r.expense_date || getDateISTFromTimestamp(r.created_at),
             expense_type: (r.expense_type as ExpenseType) || 'OTHER',
             amount: Number(r.amount || 0),
-            photo_url: r.photo_url || null,
+            bill_number: r.bill_number || null,
             note: r.note || null,
             status: (r.status as ExpenseStatus) || 'PENDING',
             reviewed_by: r.reviewed_by || null,
@@ -6268,7 +6229,7 @@ export class FleetStore {
     expense_date?: string;
     expense_type: ExpenseType;
     amount: number;
-    photo_url?: string | null;
+    bill_number?: string | null;
     note?: string | null;
   }): Promise<DriverExpense> {
     const parsedAmt = parseFloat(Number(params.amount).toFixed(2));
@@ -6289,7 +6250,7 @@ export class FleetStore {
       expense_date: expenseDate,
       expense_type: params.expense_type,
       amount: parsedAmt,
-      photo_url: params.photo_url || null,
+      bill_number: params.bill_number?.trim() || null,
       note: params.note?.trim() || null,
       status: 'PENDING',
       edit_history: [],
@@ -6314,7 +6275,7 @@ export class FleetStore {
               expense_date: record.expense_date,
               expense_type: record.expense_type,
               amount: record.amount,
-              photo_url: record.photo_url,
+              bill_number: record.bill_number,
               note: record.note,
               status: 'PENDING',
               created_at: record.created_at,
@@ -6354,7 +6315,7 @@ export class FleetStore {
 
   static async updateDriverExpenseAsync(
     id: string,
-    updates: Partial<Pick<DriverExpense, 'expense_type' | 'amount' | 'note' | 'photo_url' | 'expense_date' | 'status'>>,
+    updates: Partial<Pick<DriverExpense, 'expense_type' | 'amount' | 'note' | 'bill_number' | 'expense_date' | 'status'>>,
     editor: { id: string; name?: string; role: 'ADMIN' | 'DRIVER' }
   ): Promise<DriverExpense | null> {
     const list = this.getDriverExpenses();
@@ -6403,7 +6364,7 @@ export class FleetStore {
             expense_type: updated.expense_type,
             amount: updated.amount,
             note: updated.note,
-            photo_url: updated.photo_url,
+            bill_number: updated.bill_number || null,
             expense_date: updated.expense_date,
             status: updated.status,
             edit_history: nextHistory,
@@ -6558,7 +6519,6 @@ export class FleetStore {
             issue_type: (r.issue_type as ServiceIssueType) || 'NOISE_PROBLEM',
             odometer: Number(r.odometer || 0),
             note: r.note || null,
-            photo_url: r.photo_url || null,
             status: (r.status as ServiceIssueStatus) || 'REPORTED',
             cost_amount: r.cost_amount !== null && r.cost_amount !== undefined ? Number(r.cost_amount) : null,
             linked_service_log_id: r.linked_service_log_id || null,
@@ -6585,7 +6545,6 @@ export class FleetStore {
     issue_type: ServiceIssueType;
     odometer: number;
     note?: string | null;
-    photo_url?: string | null;
   }): Promise<ServiceIssueReport> {
     const parsedOdo = parseFloat(Number(params.odometer).toFixed(1));
     if (isNaN(parsedOdo) || parsedOdo <= 0) {
@@ -6615,7 +6574,6 @@ export class FleetStore {
       issue_type: params.issue_type,
       odometer: parsedOdo,
       note: params.note?.trim() || null,
-      photo_url: params.photo_url || null,
       status: 'REPORTED',
       edit_history: [],
       created_at: nowIso,
@@ -6640,7 +6598,6 @@ export class FleetStore {
               issue_type: record.issue_type,
               odometer: record.odometer,
               note: record.note,
-              photo_url: record.photo_url,
               status: 'REPORTED',
               created_at: record.created_at,
               updated_at: record.updated_at,
@@ -6804,20 +6761,6 @@ export class FleetStore {
         if (item.kind === 'START_DUTY') {
           const p = item.payload || {};
           const opts = { ...(p.opts || {}) };
-          if (isOfflineDataUrl(opts.odometerStartPhotoUrl)) {
-            const uploaded = await uploadDataUrlToStorage(opts.odometerStartPhotoUrl, {
-              driverId: item.driverId,
-              folder: 'meter-start',
-            });
-            if (uploaded) opts.odometerStartPhotoUrl = uploaded;
-          }
-          if (isOfflineDataUrl(opts.navyEndPhotoUrl)) {
-            const uploaded = await uploadDataUrlToStorage(opts.navyEndPhotoUrl, {
-              driverId: item.driverId,
-              folder: 'navy-end',
-            });
-            if (uploaded) opts.navyEndPhotoUrl = uploaded;
-          }
           const coreInsert = {
             id: item.localEntityId,
             driver_id: item.driverId,
@@ -6831,7 +6774,6 @@ export class FleetStore {
           const fullInsert = {
             ...coreInsert,
             ...(opts.odometerStart !== undefined ? { odometer_start: opts.odometerStart } : {}),
-            ...(opts.odometerStartPhotoUrl ? { odometer_start_photo_url: opts.odometerStartPhotoUrl } : {}),
           };
           let { error } = await supabase.from('duty_sessions').upsert(fullInsert, { onConflict: 'id' });
           if (error) {
@@ -6841,14 +6783,6 @@ export class FleetStore {
           if (error) throw new Error(error.message);
         } else if (item.kind === 'END_DUTY') {
           const p = item.payload || {};
-          let endPhoto = p.odometerEndPhotoUrl;
-          if (isOfflineDataUrl(endPhoto)) {
-            const uploaded = await uploadDataUrlToStorage(endPhoto, {
-              driverId: item.driverId,
-              folder: 'meter-end',
-            });
-            if (uploaded) endPhoto = uploaded;
-          }
           const coreUpd: Record<string, any> = {
             end_time: p.endTime,
             total_working_minutes: p.totalMinutes || 0,
@@ -6858,7 +6792,6 @@ export class FleetStore {
           const fullUpd: Record<string, any> = {
             ...coreUpd,
             ...(p.odometerEnd !== undefined ? { odometer_end: p.odometerEnd } : {}),
-            ...(endPhoto ? { odometer_end_photo_url: endPhoto } : {}),
             ...(p.navyRev
               ? {
                   base_revenue: p.navyRev.baseRevenue,
@@ -6876,17 +6809,16 @@ export class FleetStore {
           if (error) throw new Error(error.message);
         } else if (item.kind === 'ADD_FUEL') {
           const fuel: FuelLog = item.payload.fuel;
-          let photoUrl = fuel.bill_photo_url;
-          if (isOfflineDataUrl(photoUrl)) {
-            const uploaded = await uploadDataUrlToStorage(photoUrl!, {
-              driverId: item.driverId,
-              folder: 'fuel',
-            });
-            if (uploaded) photoUrl = uploaded;
-          }
+          const stationAndBill = [
+            fuel.fuel_station_name ? `Station: ${fuel.fuel_station_name}` : '',
+            fuel.bill_number ? `Bill#: ${fuel.bill_number}` : '',
+            fuel.notes || '',
+          ]
+            .filter(Boolean)
+            .join(' | ');
           const cleanNotes = fuel.liters_or_kg
-            ? (fuel.notes ? `${fuel.liters_or_kg} L/Kg | ${fuel.notes}` : `${fuel.liters_or_kg} L/Kg`)
-            : (fuel.notes || null);
+            ? (stationAndBill ? `${fuel.liters_or_kg} L/Kg | ${stationAndBill}` : `${fuel.liters_or_kg} L/Kg`)
+            : (stationAndBill || null);
           const coreFuel = {
             id: fuel.id,
             driver_id: fuel.driver_id,
@@ -6900,7 +6832,8 @@ export class FleetStore {
           const fullFuel = {
             ...coreFuel,
             ...(fuel.odometer_reading != null ? { odometer_reading: fuel.odometer_reading } : {}),
-            ...(photoUrl ? { bill_photo_url: photoUrl } : {}),
+            ...(fuel.fuel_station_name ? { fuel_station_name: fuel.fuel_station_name } : {}),
+            ...(fuel.bill_number ? { bill_number: fuel.bill_number } : {}),
           };
           let { error } = await supabase.from('fuel_expenses').upsert(fullFuel, { onConflict: 'id' });
           if (error) {
@@ -6910,16 +6843,6 @@ export class FleetStore {
           if (error) throw new Error(error.message);
         } else if (item.kind === 'ADD_ODOMETER') {
           const l: VehicleOdometerLog = item.payload.log;
-          let openPhoto = l.opening_photo_url;
-          let closePhoto = l.closing_photo_url;
-          if (isOfflineDataUrl(openPhoto)) {
-            const u = await uploadDataUrlToStorage(openPhoto!, { driverId: item.driverId || l.driver_id || 'shared', folder: 'meter-start' });
-            if (u) openPhoto = u;
-          }
-          if (isOfflineDataUrl(closePhoto)) {
-            const u = await uploadDataUrlToStorage(closePhoto!, { driverId: item.driverId || l.driver_id || 'shared', folder: 'meter-end' });
-            if (u) closePhoto = u;
-          }
           const coreRow = {
             id: l.id,
             vehicle_id: l.vehicle_id,
@@ -6934,25 +6857,11 @@ export class FleetStore {
             created_at: l.created_at,
             updated_at: l.updated_at || new Date().toISOString(),
           };
-          const fullRow = {
-            ...coreRow,
-            opening_photo_url: openPhoto || null,
-            closing_photo_url: closePhoto || null,
-          };
-          let { error } = await supabase.from('vehicle_odometer_logs').upsert(fullRow, { onConflict: 'vehicle_id,log_date' });
-          if (error) {
-            const retry = await supabase.from('vehicle_odometer_logs').upsert(coreRow, { onConflict: 'vehicle_id,log_date' });
-            error = retry.error;
-          }
+          const { error } = await supabase.from('vehicle_odometer_logs').upsert(coreRow, { onConflict: 'vehicle_id,log_date' });
           if (error) throw new Error(error.message);
         } else if (item.kind === 'ADD_UBER_EARNING') {
           const u: UberEarning = item.payload.earning;
           const compId = item.payload.uberCompanyId || '9047dffb-994d-459f-a221-334cb5296a38';
-          let summaryUrl = u.summary_photo_url;
-          if (isOfflineDataUrl(summaryUrl)) {
-            const uploaded = await uploadDataUrlToStorage(summaryUrl!, { driverId: item.driverId, folder: 'uber-summary' });
-            if (uploaded) summaryUrl = uploaded;
-          }
           const encodedNotes = `[UBER_EARNINGS:${JSON.stringify({
             amount: u.amount,
             cash_collected: u.cash_collected || 0,
@@ -6986,7 +6895,6 @@ export class FleetStore {
               amount: u.amount,
               cash_collected: u.cash_collected || 0,
               no_trips_today: Boolean(u.no_trips_today),
-              summary_photo_url: summaryUrl || null,
               rides_count: u.rides_count || null,
               category: u.category,
               earnings_date: u.earnings_date,
@@ -6995,11 +6903,6 @@ export class FleetStore {
             .then(() => null, () => null);
         } else if (item.kind === 'ADD_EXPENSE') {
           const e: DriverExpense = item.payload.expense;
-          let photoUrl = e.photo_url;
-          if (isOfflineDataUrl(photoUrl)) {
-            const uploaded = await uploadDataUrlToStorage(photoUrl!, { driverId: item.driverId, folder: 'expense' });
-            if (uploaded) photoUrl = uploaded;
-          }
           const { error } = await supabase.from('driver_expenses').upsert({
             id: e.id,
             driver_id: e.driver_id,
@@ -7008,7 +6911,7 @@ export class FleetStore {
             expense_date: e.expense_date,
             expense_type: e.expense_type,
             amount: e.amount,
-            photo_url: photoUrl || null,
+            bill_number: e.bill_number || null,
             note: e.note || null,
             status: e.status,
             created_at: e.created_at,
@@ -7017,11 +6920,6 @@ export class FleetStore {
           if (error) throw new Error(error.message);
         } else if (item.kind === 'ADD_SERVICE_ISSUE') {
           const iss: ServiceIssueReport = item.payload.issue;
-          let photoUrl = iss.photo_url;
-          if (isOfflineDataUrl(photoUrl)) {
-            const uploaded = await uploadDataUrlToStorage(photoUrl!, { driverId: item.driverId, folder: 'service' });
-            if (uploaded) photoUrl = uploaded;
-          }
           const { error } = await supabase.from('service_issues').upsert({
             id: iss.id,
             vehicle_id: iss.vehicle_id,
@@ -7031,7 +6929,6 @@ export class FleetStore {
             issue_type: iss.issue_type,
             odometer: iss.odometer,
             note: iss.note || null,
-            photo_url: photoUrl || null,
             status: iss.status,
             created_at: iss.created_at,
             updated_at: iss.updated_at || new Date().toISOString(),
