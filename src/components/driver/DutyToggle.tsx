@@ -45,6 +45,7 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
   // Modals
   const [isStartNavyModalOpen, setIsStartNavyModalOpen] = useState<boolean>(false);
   const [isStartUberModalOpen, setIsStartUberModalOpen] = useState<boolean>(false);
+  const [showDutyChooser, setShowDutyChooser] = useState<boolean>(false);
   const [isEndNavyModalOpen, setIsEndNavyModalOpen] = useState<boolean>(false);
   const [isEndUberModalOpen, setIsEndUberModalOpen] = useState<boolean>(false);
 
@@ -814,68 +815,69 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
         </div>
       )}
 
-      {/* 3. OFF DUTY STATE: TWO SEPARATE LOGIN CHOICES */}
+      {/* 3. OFF DUTY STATE: ONE "START DUTY" BUTTON, THEN CHOOSE NAVY OR UBER */}
       {!activeSession && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* NAVY DUTY LOGIN CARD */}
-          <div className="relative overflow-hidden bg-gradient-to-br from-blue-600 via-indigo-600 to-blue-800 rounded-3xl p-5 sm:p-7 text-white shadow-xl shadow-blue-600/20 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <Badge variant="neutral" size="sm" className="bg-white/20 text-white border-white/30 uppercase tracking-wider">
-                  {t.navyContractShift}
-                </Badge>
-                <Navigation className="w-6 h-6 text-blue-200 opacity-80" />
-              </div>
-              <h3 className="text-2xl font-black tracking-tight">{t.navyDutyLogin}</h3>
-              <p className="text-xs text-blue-100 mt-2 leading-relaxed">{t.navyDutyDesc}</p>
+        <div className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-slate-800 to-blue-950 rounded-3xl p-5 sm:p-6 text-white shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              {lang === 'en' ? 'Off duty' : 'ഡ്യൂട്ടിയിൽ ഇല്ല'}
             </div>
-
-            <div className="mt-5 pt-4 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <span className="text-xs text-blue-200 font-mono">
-                {assignedVehicle ? assignedVehicle.registration_number : 'Assigned Fleet Vehicle'}
-              </span>
-              <button
-                type="button"
-                onClick={() => openStartModal('NAVY')}
-                className="w-full sm:w-auto min-h-[50px] px-5 py-3 rounded-xl bg-white text-blue-700 font-black text-sm hover:bg-blue-50 transition-colors shadow-sm flex items-center justify-center gap-2 group active:scale-95"
-              >
-                <Play className="w-4 h-4 fill-current group-hover:scale-110 transition-transform" />
-                <span>{t.startNavyDuty}</span>
-              </button>
+            <div className="text-lg font-extrabold mt-0.5">
+              {assignedVehicle ? assignedVehicle.registration_number : lang === 'en' ? 'Your car' : 'നിങ്ങളുടെ വണ്ടി'}
             </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowDutyChooser(true)}
+            className="w-full sm:w-auto min-h-[60px] px-8 rounded-2xl bg-white text-slate-900 font-black text-lg flex items-center justify-center gap-2.5 shadow-lg active:scale-95"
+          >
+            <Play className="w-5 h-5 fill-current" />
+            <span>{lang === 'en' ? 'Start duty' : 'ഡ്യൂട്ടി തുടങ്ങുക'}</span>
+          </button>
+        </div>
+      )}
 
-          {/* UBER DUTY LOGIN CARD */}
-          <div className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 rounded-3xl p-5 sm:p-7 text-white shadow-xl shadow-emerald-950/20 border border-slate-700/60 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <Badge variant="success" size="sm" className="bg-emerald-500/20 text-emerald-300 border-emerald-500/40 uppercase tracking-wider">
-                  {t.onDemandPlatform}
-                </Badge>
-                <Car className="w-6 h-6 text-emerald-400 opacity-80" />
-              </div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-2xl font-black tracking-tight">{t.uberLogin}</h3>
-                <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-bold px-2 py-0.5 rounded-md uppercase border border-emerald-500/30">
-                  {t.autoHandover}
-                </span>
-              </div>
-              <p className="text-xs text-slate-300 mt-2 leading-relaxed">{t.uberDutyDesc}</p>
-            </div>
-
-            <div className="mt-5 pt-4 border-t border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <span className="text-xs text-slate-400 font-mono">
-                {assignedVehicle ? assignedVehicle.registration_number : 'Assigned Fleet Vehicle'}
-              </span>
-              <button
-                type="button"
-                onClick={() => openStartModal('UBER')}
-                className="w-full sm:w-auto min-h-[50px] px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-950 font-black text-sm transition-all shadow-sm flex items-center justify-center gap-2 group active:scale-95"
-              >
-                <Play className="w-4 h-4 fill-current group-hover:scale-110 transition-transform" />
-                <span>{t.startUberDuty}</span>
-              </button>
-            </div>
+      {/* NAVY OR UBER? */}
+      {showDutyChooser && !activeSession && (
+        <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center sm:items-center">
+          <button
+            type="button"
+            aria-label={lang === 'en' ? 'Close' : 'അടയ്ക്കുക'}
+            className="absolute inset-0 bg-slate-900/50"
+            onClick={() => setShowDutyChooser(false)}
+          />
+          <div className="relative w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl px-4 pt-5 pb-8 sm:pb-5 flex flex-col gap-3">
+            <div className="w-10 h-1 rounded bg-slate-300 self-center sm:hidden" />
+            <h2 className="text-lg font-extrabold text-slate-900">
+              {lang === 'en' ? 'Which duty are you starting?' : 'ഏത് ഡ്യൂട്ടിയാണ് തുടങ്ങുന്നത്?'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                setShowDutyChooser(false);
+                openStartModal('NAVY');
+              }}
+              className="h-16 rounded-2xl bg-blue-600 text-white text-base font-extrabold flex items-center justify-center gap-2 active:scale-95"
+            >
+              <Navigation className="w-5 h-5" /> {lang === 'en' ? 'Navy duty' : 'നേവി ഡ്യൂട്ടി'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowDutyChooser(false);
+                openStartModal('UBER');
+              }}
+              className="h-16 rounded-2xl bg-emerald-500 text-slate-950 text-base font-extrabold flex items-center justify-center gap-2 active:scale-95"
+            >
+              <Car className="w-5 h-5" /> Uber
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowDutyChooser(false)}
+              className="h-11 text-sm font-semibold text-slate-500"
+            >
+              {lang === 'en' ? 'Cancel' : 'റദ്ദാക്കുക'}
+            </button>
           </div>
         </div>
       )}
