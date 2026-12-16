@@ -1,3 +1,4 @@
+import { buildDayByDayExport, DAY_BY_DAY_HEADERS } from './dayByDay';
 import { DetailedReportItem, DutySessionReportItem, LoginAuditItem, OdometerReportRow, ServiceReportRow } from '@/types';
 import { formatDateTimeIST } from '@/lib/timezone';
 
@@ -6,111 +7,25 @@ export function exportToCSV(items: DetailedReportItem[], filename: string = 'fle
     alert('No data available to export');
     return;
   }
-
-  const headers = [
-    'Trip Date',
-    'Driver Name',
-    'Phone',
-    'Vehicle Reg No',
-    'Company Name',
-    'Trip Type',
-    'One-Side KM',
-    'Multiplier',
-    'Total KM',
-    'Rate/KM (₹)',
-    'Gross Earnings (₹)',
-    'Fuel Amount (₹)',
-    'Uber Rent (₹)',
-    'KM Cost (₹/km)',
-    'Net Margin (Earnings - Fuel - Uber Rent) (₹)',
-    'Notes',
+  const { rows, totals } = buildDayByDayExport(items);
+  const q = (v: string) => `"${String(v).replace(/"/g, '""')}"`;
+  const lines = [
+    DAY_BY_DAY_HEADERS.map(q).join(','),
+    ...rows.map((r) =>
+      [r.date, q(r.driver), q(r.vehicle), q(r.type), r.km.toFixed(1), r.income.toFixed(2), r.fuel.toFixed(2), r.margin.toFixed(2), q(r.notes)].join(',')
+    ),
+    ['TOTAL', '', '', '', totals.km.toFixed(1), totals.income.toFixed(2), totals.fuel.toFixed(2), totals.margin.toFixed(2), ''].join(','),
   ];
-
-  const rows = items.map((item) => {
-    const rate = item.billing_rate_per_km || 0;
-    const isRent = item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT';
-    const earnings = isRent ? 0 : (item.earnings || 0);
-    const rentAmt =
-      item.uber_rent_amount ??
-      (isRent ? (item.net_profit !== undefined && item.net_profit < 0 ? Math.abs(item.net_profit) : item.earnings || 0) : 0);
-    const net = item.net_profit ?? (earnings - item.fuel_amount - rentAmt);
-    const kmCost = item.total_km > 0 && item.fuel_amount > 0 ? (item.fuel_amount / item.total_km).toFixed(2) : '0.00';
-    return [
-      item.trip_date,
-      `"${item.driver_name.replace(/"/g, '""')}"`,
-      `"${(item.driver_phone || '').replace(/"/g, '""')}"`,
-      `"${(item.vehicle_reg || '').replace(/"/g, '""')}"`,
-      `"${item.company_name.replace(/"/g, '""')}"`,
-      item.trip_type,
-      item.one_side_km,
-      item.multiplier,
-      item.total_km,
-      rate,
-      earnings.toFixed(2),
-      item.fuel_amount.toFixed(2),
-      rentAmt.toFixed(2),
-      kmCost,
-      net.toFixed(2),
-      `"${(item.notes || '').replace(/"/g, '""')}"`,
-    ];
-  });
-
-  // Calculate totals
-  const totalKm = items.reduce((sum, item) => sum + item.total_km, 0);
-  const totalEarnings = items.reduce(
-    (sum, item) =>
-      sum + (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT' ? 0 : (item.earnings || 0)),
-    0
-  );
-  const totalFuel = items.reduce((sum, item) => sum + item.fuel_amount, 0);
-  const totalUberRent = items.reduce(
-    (sum, item) =>
-      sum +
-      (item.uber_rent_amount ??
-        (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT'
-          ? item.net_profit !== undefined && item.net_profit < 0
-            ? Math.abs(item.net_profit)
-            : item.earnings || 0
-          : 0)),
-    0
-  );
-  const totalNet = totalEarnings - totalFuel - totalUberRent;
-  const avgCostPerKm = totalKm > 0 ? (totalFuel / totalKm).toFixed(2) : '0.00';
-
-  const totalRow = [
-    'TOTAL',
-    '',
-    '',
-    '',
-    '',
-    '',
-    '',
-    '',
-    totalKm.toFixed(2),
-    '',
-    totalEarnings.toFixed(2),
-    totalFuel.toFixed(2),
-    totalUberRent.toFixed(2),
-    avgCostPerKm,
-    totalNet.toFixed(2),
-    '',
-  ];
-
-  const csvContent =
-    '\uFEFF' + // UTF-8 BOM for Excel
-    [headers.join(','), ...rows.map((r) => r.join(',')), totalRow.join(',')].join('\r\n');
-
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
-  link.setAttribute('href', url);
-  link.setAttribute('download', filename);
+  link.href = url;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
-
 
 export function exportWorkingHoursToCSV(
   items: DutySessionReportItem[],

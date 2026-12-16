@@ -373,10 +373,8 @@ export default function AdminReportsPage() {
     () => reportItems.reduce((sum, item) => sum + (item.fuel_amount || 0), 0),
     [reportItems]
   );
-  const showRateAndMultiplierCols = useMemo(
-    () => reportItems.some((item) => item.billing_rate_per_km > 0 || item.multiplier > 1),
-    [reportItems]
-  );
+  // Old corporate-trip columns (one-way km, multiplier, rate/km) are no longer shown
+  const showRateAndMultiplierCols = false;
   const netProfit = parseFloat((totalEarnings - totalFuel - uberRentTotal).toFixed(2));
 
   // Driver pay for the period, from the same pay engine as the driver app and Accounts.
@@ -416,6 +414,8 @@ export default function AdminReportsPage() {
       if (!alive) return;
       const vals = rows
         .filter((j: any) => j?.totals)
+        // A pay plan that starts after this month didn't apply to it: don't invent pay for older months
+        .filter((j: any) => !j?.plan?.effective_from || String(j.plan.effective_from) <= payMonthLastDay)
         .map(
           (j: any) =>
             Number(j.totals.salary_earned || 0) +
@@ -428,7 +428,7 @@ export default function AdminReportsPage() {
     return () => {
       alive = false;
     };
-  }, [isWholeMonth, payMonth, selectedDriverId, drivers, payRefreshTick]);
+  }, [isWholeMonth, payMonth, payMonthLastDay, selectedDriverId, drivers, payRefreshTick]);
 
   // Aggregate metrics - Working Hours
   const totalWorkingMinutes = useMemo(
@@ -1408,31 +1408,70 @@ export default function AdminReportsPage() {
 
       {/* 5. TOTALS: same numbers as Overview and Accounts */}
       {activeTab === 'trips' && (() => {
-        const runningCosts = totalFuel + uberRentTotal;
+        const showsAll = selectedCompanyId === 'ALL' && selectedDutyType === 'ALL';
+        // Service bills in the period count as running costs (same as Overview and Accounts)
+        const periodService = showsAll
+          ? rawServiceLogs
+              .filter(
+                (sv) =>
+                  (!startDate || sv.service_date >= startDate) &&
+                  (!endDate || sv.service_date <= endDate) &&
+                  (selectedVehicleId === 'ALL' || sv.vehicle_id === selectedVehicleId)
+              )
+              .reduce((acc, sv) => acc + Number(sv.bill_amount || 0), 0)
+          : 0;
+        const runningCosts = totalFuel + uberRentTotal + periodService;
         const net = periodDriverPay !== null ? totalEarnings - runningCosts - periodDriverPay : null;
+        const otherIncome = totalEarnings - navyRevenueTotal - uberEarningsTotal;
+        const odoKm = selectedDutyType === 'NAVY' || selectedCompanyId === 'NAVY' ? 0 : odometerTotalKm;
         const tiles: Array<{ label: string; value: string; note: string; tone?: string }> = [
           {
             label: 'Income',
             value: formatCurrencyINR(totalEarnings),
-            note: `Navy ${formatCurrencyINR(navyRevenueTotal)} · Uber ${formatCurrencyINR(uberEarningsTotal)}`,
+            note:
+              `Navy ${formatCurrencyINR(navyRevenueTotal)} · Uber ${formatCurrencyINR(uberEarningsTotal)}` +
+              (otherIncome > 0.5 ? ` · Old trips ${formatCurrencyINR(otherIncome)}` : ''),
           },
-          { label: 'Fuel & running costs', value: formatCurrencyINR(runningCosts), note: 'Fuel logged in this period' },
+          {
+            label: 'Fuel & running costs',
+            value: formatCurrencyINR(runningCosts),
+            note:
+              `Fuel ${formatCurrencyINR(totalFuel)}` +
+              (periodService > 0 ? ` · Service ${formatCurrencyINR(periodService)}` : '') +
+              (!showsAll ? ' · mixed days split by hours' : ''),
+          },
           {
             label: 'Driver pay',
             value: periodDriverPay !== null ? formatCurrencyINR(periodDriverPay) : '—',
-            note: periodDriverPay !== null ? 'Salary + incentives + bonus + reimbursements' : 'Pick This/Last month (All Modes)',
+            note:
+              periodDriverPay !== null
+                ? 'Salary + incentives + bonus + reimbursements'
+                : !showsAll
+                ? 'Shown for Navy and Uber together'
+                : isWholeMonth
+                ? 'No pay plan for this month'
+                : 'Pick This month or Last month',
           },
           {
             label: 'Net profit',
             value: net !== null ? formatCurrencyINR(net) : '—',
-            note: net !== null ? 'Income − running costs − driver pay' : `Before driver pay: ${formatCurrencyINR(netProfit)}`,
+            note: net !== null ? 'Income − running costs − driver pay' : `Before driver pay: ${formatCurrencyINR(totalEarnings - runningCosts)}`,
             tone: net !== null && net < 0 ? 'text-rose-700' : 'text-fp-text',
           },
-          { label: 'Distance', value: `${displayTotalKm.toFixed(0)} km`, note: useOdometerDistance ? 'From odometer readings' : 'From logged trips' },
+          {
+            label: 'Distance',
+            value: odoKm > 0 ? `${odoKm.toFixed(0)} km` : '—',
+            note:
+              odoKm > 0
+                ? 'From odometer readings'
+                : selectedDutyType === 'NAVY' || selectedCompanyId === 'NAVY'
+                ? 'Navy shifts have no odometer readings'
+                : 'No odometer readings in this period',
+          },
           {
             label: 'Fuel cost per km',
-            value: avgCostPerKm > 0 ? `${formatCurrencyINR(avgCostPerKm)}` : '—',
-            note: 'Fuel ÷ odometer distance',
+            value: odoKm > 0 ? formatCurrencyINR(periodFuelBreakdown.combinedTotal / odoKm) : '—',
+            note: odoKm > 0 ? 'Fuel bought ÷ odometer km' : 'Needs odometer readings',
           },
         ];
         return (

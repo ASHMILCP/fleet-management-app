@@ -1,5 +1,6 @@
 import { DetailedReportItem, DutySessionReportItem, LoginAuditItem, OdometerReportRow, ServiceReportRow, ReportFilterCriteria } from '@/types';
 import { formatDateTimeIST } from '@/lib/timezone';
+import { buildDayByDayExport } from './dayByDay';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
@@ -21,153 +22,65 @@ export function exportToPDF(
     format: 'a4',
   });
 
-  // Calculate aggregates
-  const totalKm = items.reduce((sum, item) => sum + item.total_km, 0);
-  const totalEarnings = items.reduce(
-    (sum, item) =>
-      sum + (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT' ? 0 : (item.earnings || 0)),
-    0
-  );
-  const totalFuel = items.reduce((sum, item) => sum + item.fuel_amount, 0);
-  const totalUberRent = items.reduce(
-    (sum, item) =>
-      sum +
-      (item.uber_rent_amount ??
-        (item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT'
-          ? item.net_profit !== undefined && item.net_profit < 0
-            ? Math.abs(item.net_profit)
-            : item.earnings || 0
-          : 0)),
-    0
-  );
-  const totalNet = totalEarnings - totalFuel - totalUberRent;
-  const costPerKm = totalKm > 0 ? (totalFuel / totalKm).toFixed(2) : '0.00';
+  const { rows, totals } = buildDayByDayExport(items);
+  const rs = (n: number) => `Rs ${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
-  // Title Header
   doc.setFontSize(18);
-  doc.setTextColor(30, 41, 59); // Slate 800
-  doc.text('FLEET MANAGEMENT - ACTIVITY & EXPENSE REPORT', 40, 40);
-
-  // Subheader & Metadata
+  doc.setTextColor(30, 41, 59);
+  doc.text('FleetPro - Day-by-day report', 40, 40);
   doc.setFontSize(10);
-  doc.setTextColor(100, 116, 139); // Slate 500
-  const dateRangeStr = filters
-    ? `Date Range: ${filters.startDate} to ${filters.endDate} | Timezone: Asia/Kolkata (IST)`
-    : 'Timezone: Asia/Kolkata (IST)';
-  doc.text(dateRangeStr, 40, 58);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    filters ? `Period: ${filters.startDate} to ${filters.endDate} | Asia/Kolkata (IST)` : 'Asia/Kolkata (IST)',
+    40,
+    58
+  );
 
-  // Summary Metrics Box
   doc.setDrawColor(226, 232, 240);
   doc.setFillColor(248, 250, 252);
-  doc.roundedRect(40, 70, 762, 45, 4, 4, 'FD');
+  doc.roundedRect(40, 70, 762, 40, 4, 4, 'FD');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    `Rows: ${rows.length}    Km: ${totals.km.toFixed(0)}    Income: ${rs(totals.income)}    Fuel: ${rs(totals.fuel)}    Margin before driver pay: ${rs(totals.margin)}`,
+    50,
+    94
+  );
 
-  doc.setFontSize(9.5);
-  doc.setTextColor(15, 23, 42); // Slate 900
-  doc.text(`Total Records: ${items.length}`, 50, 97);
-  doc.text(`Distance: ${totalKm.toFixed(1)} KM`, 150, 97);
-  doc.text(`Earnings: ₹${totalEarnings.toFixed(2)}`, 265, 97);
-  doc.text(`Fuel: ₹${totalFuel.toFixed(2)}`, 390, 97);
-  doc.text(`Uber Rent: ₹${totalUberRent.toFixed(2)}`, 495, 97);
-  doc.text(`Avg KM Cost: ₹${costPerKm}`, 605, 97);
-  doc.text(`Net Margin: ₹${totalNet.toFixed(2)}`, 705, 97);
-
-  // Prepare table data
-  const tableData = items.map((item) => {
-    const rate = item.billing_rate_per_km || 0;
-    const isRent = item.company_name === 'Uber Rent' || item.uber_category === 'UBER_RENT';
-    const earnings = isRent ? 0 : (item.earnings || 0);
-    const rentAmt =
-      item.uber_rent_amount ??
-      (isRent ? (item.net_profit !== undefined && item.net_profit < 0 ? Math.abs(item.net_profit) : item.earnings || 0) : 0);
-    const net = item.net_profit ?? (earnings - item.fuel_amount - rentAmt);
-    const kmCost = item.total_km > 0 && item.fuel_amount > 0 ? `₹${(item.fuel_amount / item.total_km).toFixed(2)}` : '-';
-    return [
-      item.trip_date,
-      item.driver_name,
-      item.vehicle_reg || 'N/A',
-      item.company_name,
-      item.trip_type,
-      `${item.one_side_km} km`,
-      `x${item.multiplier}`,
-      `${item.total_km} km`,
-      rate > 0 ? `₹${rate}` : '-',
-      `₹${earnings.toFixed(2)}`,
-      `₹${item.fuel_amount.toFixed(2)}`,
-      `₹${rentAmt.toFixed(2)}`,
-      kmCost,
-      `₹${net.toFixed(2)}`,
-      item.notes || '-',
-    ];
-  });
-
-  // Append Total Row
-  tableData.push([
-    'TOTAL',
-    '',
-    '',
-    '',
-    '',
-    '',
-    '',
-    `${totalKm.toFixed(1)} km`,
-    '',
-    `₹${totalEarnings.toFixed(2)}`,
-    `₹${totalFuel.toFixed(2)}`,
-    `₹${totalUberRent.toFixed(2)}`,
-    `₹${costPerKm}/km`,
-    `₹${totalNet.toFixed(2)}`,
-    `Fleet Avg: ₹${costPerKm}/KM`,
+  const tableData = rows.map((r) => [
+    r.date,
+    r.driver,
+    r.vehicle,
+    r.type,
+    r.km ? `${r.km.toFixed(0)} km` : '-',
+    r.income ? rs(r.income) : '-',
+    r.fuel ? rs(r.fuel) : '-',
+    rs(r.margin),
+    r.notes || '-',
   ]);
+  tableData.push(['TOTAL', '', '', '', `${totals.km.toFixed(0)} km`, rs(totals.income), rs(totals.fuel), rs(totals.margin), '']);
 
   autoTable(doc, {
-    startY: 125,
-    head: [
-      [
-        'Date',
-        'Driver',
-        'Vehicle Reg',
-        'Company',
-        'Trip Type',
-        '1-Side KM',
-        'Multi',
-        'Total KM',
-        'Rate/KM',
-        'Gross (₹)',
-        'Fuel (₹)',
-        'Rent (₹)',
-        'Cost/KM',
-        'Net (₹)',
-        'Notes',
-      ],
-    ],
+    startY: 122,
+    head: [['Date', 'Driver', 'Vehicle', 'Type', 'Km', 'Income', 'Fuel', 'Margin*', 'Notes']],
     body: tableData,
     theme: 'grid',
-    headStyles: {
-      fillColor: [37, 99, 235], // Blue 600
-      textColor: 255,
-      fontStyle: 'bold',
-      fontSize: 9,
-    },
-    bodyStyles: {
-      fontSize: 8,
-      textColor: [51, 65, 85],
-    },
-    alternateRowStyles: {
-      fillColor: [248, 250, 252],
-    },
-    footStyles: {
-      fillColor: [241, 245, 249],
-      fontStyle: 'bold',
-      textColor: [15, 23, 42],
-    },
+    headStyles: { fillColor: [37, 99, 235], textColor: 255, fontStyle: 'bold', fontSize: 9 },
+    bodyStyles: { fontSize: 8, textColor: [51, 65, 85] },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: { 8: { cellWidth: 230 } },
     margin: { left: 40, right: 40 },
     didParseCell: function (data) {
-      if (data.row.index === tableData.length - 1) {
+      if (data.section === 'body' && data.row.index === tableData.length - 1) {
         data.cell.styles.fontStyle = 'bold';
         data.cell.styles.fillColor = [226, 232, 240];
       }
     },
   });
+  const finalY = (doc as any).lastAutoTable?.finalY || 140;
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  doc.text('* Margin = income - fuel, before driver salary and service bills.', 40, finalY + 16);
 
   doc.save(filename);
 }
@@ -218,7 +131,7 @@ export function exportWorkingHoursToPDF(
   doc.text(`Total Shifts: ${items.length}`, 50, 97);
   doc.text(`Working Time: ${totalHours}h ${remainingMins.toString().padStart(2, '0')}m`, 165, 97);
   doc.text(`Extra Hrs: ${Math.floor(totalExtraMins / 60)}h ${(totalExtraMins % 60).toString().padStart(2, '0')}m`, 335, 97);
-  doc.text(`Navy Revenue: ₹${totalNavyRev.toFixed(2)}`, 465, 97);
+  doc.text(`Navy Revenue: Rs ${totalNavyRev.toFixed(2)}`, 465, 97);
   doc.text(`Total KM: ${totalKm.toFixed(1)} KM`, 650, 97);
 
   const tableData = items.map((item) => [
@@ -230,7 +143,7 @@ export function exportWorkingHoursToPDF(
     item.end_time ? formatDateTimeIST(item.end_time) : 'Active / On Duty',
     item.formatted_duration,
     item.duty_type === 'NAVY' ? (item.extra_hours_text || '0h 00m') : '-',
-    item.duty_type === 'NAVY' ? `₹${(item.navy_revenue ?? 0).toFixed(0)}` : '-',
+    item.duty_type === 'NAVY' ? `Rs ${(item.navy_revenue ?? 0).toFixed(0)}` : '-',
     `${(item.total_km || 0).toFixed(1)} km`,
     item.status,
     item.notes || '-',
@@ -245,7 +158,7 @@ export function exportWorkingHoursToPDF(
     '',
     `${totalHours}h ${remainingMins.toString().padStart(2, '0')}m`,
     `${Math.floor(totalExtraMins / 60)}h ${(totalExtraMins % 60).toString().padStart(2, '0')}m`,
-    `₹${totalNavyRev.toFixed(2)}`,
+    `Rs ${totalNavyRev.toFixed(2)}`,
     `${totalKm.toFixed(1)} km`,
     `${items.length} Shifts (${totalTrips} entries)`,
     '',
@@ -400,7 +313,7 @@ export function exportOdometerLogsToPDF(
   doc.setFontSize(10);
   doc.setTextColor(30, 41, 59);
   doc.text(
-    `Entries: ${items.length}   |   Odometer KM: ${totalKm.toFixed(1)} km   |   CNG: ₹${totalCng.toLocaleString('en-IN')}   |   Petrol: ₹${totalPetrol.toLocaleString('en-IN')}   |   Total Fuel: ₹${totalFuel.toLocaleString('en-IN')}   |   Fuel/KM: ₹${costPerKm.toFixed(2)}`,
+    `Entries: ${items.length}   |   Odometer KM: ${totalKm.toFixed(1)} km   |   CNG: Rs ${totalCng.toLocaleString('en-IN')}   |   Petrol: Rs ${totalPetrol.toLocaleString('en-IN')}   |   Total Fuel: Rs ${totalFuel.toLocaleString('en-IN')}   |   Fuel/KM: Rs ${costPerKm.toFixed(2)}`,
     40,
     102
   );
@@ -414,10 +327,10 @@ export function exportOdometerLogsToPDF(
       : 'Baseline',
     item.closing_odometer.toLocaleString(),
     `${item.daily_km.toFixed(1)} km`,
-    (item.cng_amount || 0) > 0 ? `₹${(item.cng_amount || 0).toFixed(0)}` : '₹0',
-    (item.petrol_amount || 0) > 0 ? `₹${(item.petrol_amount || 0).toFixed(0)}` : '₹0',
-    item.fuel_amount > 0 ? `₹${item.fuel_amount.toFixed(0)}` : '₹0',
-    item.fuel_cost_per_km > 0 ? `₹${item.fuel_cost_per_km.toFixed(2)}` : '-',
+    (item.cng_amount || 0) > 0 ? `Rs ${(item.cng_amount || 0).toFixed(0)}` : 'Rs 0',
+    (item.petrol_amount || 0) > 0 ? `Rs ${(item.petrol_amount || 0).toFixed(0)}` : 'Rs 0',
+    item.fuel_amount > 0 ? `Rs ${item.fuel_amount.toFixed(0)}` : 'Rs 0',
+    item.fuel_cost_per_km > 0 ? `Rs ${item.fuel_cost_per_km.toFixed(2)}` : '-',
     item.source || 'LOGOUT',
     item.notes || '-',
   ]);
@@ -429,10 +342,10 @@ export function exportOdometerLogsToPDF(
     '',
     '',
     `${totalKm.toFixed(1)} km`,
-    `₹${totalCng.toFixed(2)}`,
-    `₹${totalPetrol.toFixed(2)}`,
-    `₹${totalFuel.toFixed(2)}`,
-    `₹${costPerKm.toFixed(2)}`,
+    `Rs ${totalCng.toFixed(2)}`,
+    `Rs ${totalPetrol.toFixed(2)}`,
+    `Rs ${totalFuel.toFixed(2)}`,
+    `Rs ${costPerKm.toFixed(2)}`,
     '',
     '',
   ]);
@@ -447,8 +360,8 @@ export function exportOdometerLogsToPDF(
         'Prev Odo',
         'Closing Odo',
         'Daily KM',
-        'CNG (₹)',
-        'Petrol (₹)',
+        'CNG (Rs )',
+        'Petrol (Rs )',
         'Total Fuel',
         'Cost/KM',
         'Source',
@@ -513,7 +426,7 @@ export function exportServiceLogsToPDF(
   doc.setFontSize(10);
   doc.setTextColor(30, 41, 59);
   doc.text(
-    `Services Logged: ${items.length}   |   Total Service Bills: ₹${totalBill.toLocaleString('en-IN')}`,
+    `Services Logged: ${items.length}   |   Total Service Bills: Rs ${totalBill.toLocaleString('en-IN')}`,
     40,
     102
   );
@@ -524,7 +437,7 @@ export function exportServiceLogsToPDF(
     item.service_type,
     `${item.service_odometer.toLocaleString()} km`,
     item.next_due_odometer ? `${item.next_due_odometer.toLocaleString()} km` : '-',
-    `₹${item.bill_amount.toLocaleString('en-IN')}`,
+    `Rs ${item.bill_amount.toLocaleString('en-IN')}`,
     item.workshop_name || '-',
     `${item.logged_by_name} (${item.logged_by_role})`,
     item.notes || '-',
@@ -536,7 +449,7 @@ export function exportServiceLogsToPDF(
     '',
     '',
     '',
-    `₹${totalBill.toFixed(2)}`,
+    `Rs ${totalBill.toFixed(2)}`,
     '',
     '',
     '',
@@ -622,15 +535,15 @@ export function exportDriverExpensesToPDF(
     e.driver_name,
     e.vehicle_reg,
     e.category,
-    `₹${Number(e.amount || 0).toFixed(2)}`,
+    `Rs ${Number(e.amount || 0).toFixed(2)}`,
     e.status,
     e.bill_number || '-',
     e.notes || '-',
   ]);
-  tableData.push(['TOTAL', `${items.length} Records`, '', '', `₹${totalAmt.toFixed(2)}`, '', '', '']);
+  tableData.push(['TOTAL', `${items.length} Records`, '', '', `Rs ${totalAmt.toFixed(2)}`, '', '', '']);
   autoTable(doc, {
     startY: 75,
-    head: [['Date', 'Driver', 'Vehicle', 'Category', 'Amount (₹)', 'Status', 'Bill Ref', 'Notes']],
+    head: [['Date', 'Driver', 'Vehicle', 'Category', 'Amount (Rs )', 'Status', 'Bill Ref', 'Notes']],
     body: tableData,
     theme: 'grid',
     headStyles: { fillColor: [37, 99, 235], textColor: 255, fontStyle: 'bold', fontSize: 9 },

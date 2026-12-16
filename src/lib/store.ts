@@ -5283,7 +5283,8 @@ export class FleetStore {
     assignedFuelDates: Set<string>,
     settings: NavyContractSettings,
     odometerLogs: any[] = [],
-    trips: any[] = []
+    trips: any[] = [],
+    fuelShare: (dateKey: string) => number = () => 1
   ): DetailedReportItem[] {
     if (filters.dutyType === 'UBER') return [];
     if (filters.companyId !== 'ALL' && filters.companyId !== 'NAVY') return [];
@@ -5354,6 +5355,7 @@ export class FleetStore {
           )
           .reduce((sum: number, f: any) => sum + Number(f.amount || 0), 0);
         assignedFuelDates.add(key);
+        fuelOnDate = fuelOnDate * fuelShare(key);
       }
 
       const durText = formatDurationMinutes(b.total_minutes);
@@ -5777,6 +5779,32 @@ export class FleetStore {
     const uberCompId = uberComp?.id || '9047dffb-994d-459f-a221-334cb5296a38';
 
     const assignedFuelDates = new Set<string>();
+    // When showing Navy only or Uber only, a mixed day's fuel is shared by the hours worked in each,
+    // so Navy-only fuel + Uber-only fuel adds up to the real total (no double counting).
+    const onlyType: 'NAVY' | 'UBER' | null =
+      filters.dutyType === 'NAVY' || filters.companyId === 'NAVY'
+        ? 'NAVY'
+        : filters.dutyType === 'UBER' || filters.companyId === 'UBER'
+        ? 'UBER'
+        : null;
+    const dayTypeMinutes = new Map<string, { NAVY: number; UBER: number }>();
+    for (const ds of dutySessions || []) {
+      if (!ds || deletedIds.has(ds.id) || !ds.end_time) continue;
+      const dsDate = ds.session_date || getDateISTFromTimestamp(ds.start_time);
+      const k = `${ds.driver_id}_${dsDate}`;
+      const mins = ds.total_working_minutes ? Number(ds.total_working_minutes) : calculateWorkingHours(ds.start_time, ds.end_time).totalMinutes;
+      if (mins < 5) continue;
+      const cur = dayTypeMinutes.get(k) || { NAVY: 0, UBER: 0 };
+      if ((ds.duty_type || 'NAVY') === 'UBER') cur.UBER += mins;
+      else cur.NAVY += mins;
+      dayTypeMinutes.set(k, cur);
+    }
+    const fuelShare = (dateKey: string): number => {
+      if (!onlyType) return 1;
+      const m = dayTypeMinutes.get(dateKey);
+      if (!m || m.NAVY + m.UBER <= 0) return 1;
+      return m[onlyType] / (m.NAVY + m.UBER);
+    };
     const items: DetailedReportItem[] = [];
 
     // 1. Navy Contract Duty Sessions -> Daily Navy Revenue entries
@@ -5790,7 +5818,8 @@ export class FleetStore {
       assignedFuelDates,
       navySettings,
       odometerLogs,
-      trips
+      trips,
+      fuelShare
     );
     items.push(...navyItems);
 
@@ -5888,6 +5917,7 @@ export class FleetStore {
               )
               .reduce((sum: number, f: any) => sum + Number(f.amount || 0), 0);
             assignedFuelDates.add(dateKey);
+            fuelOnDate = fuelOnDate * fuelShare(dateKey);
           }
 
           items.push({
@@ -5935,6 +5965,7 @@ export class FleetStore {
             )
             .reduce((sum: number, f: any) => sum + Number(f.amount || 0), 0);
           assignedFuelDates.add(dateKey);
+          fuelOnDate = fuelOnDate * fuelShare(dateKey);
         }
 
         let ratePerKm = 0;
@@ -6252,7 +6283,25 @@ export class FleetStore {
     }
 
     const deletedIds = getDeletedEntityIds();
-    const validSessions = rawSessions.filter((s) => s && !deletedIds.has(s.id));
+    // Ignore accidental shifts shorter than 5 minutes (e.g. a 1-minute Uber start before switching to Navy)
+    const isTinyShift = (x: DutySession) => {
+      if (!x.end_time) return false;
+      const mins = x.total_working_minutes ? Number(x.total_working_minutes) : calculateWorkingHours(x.start_time, x.end_time).totalMinutes;
+      return mins < 5;
+    };
+    const validSessions = rawSessions.filter((s) => s && !deletedIds.has(s.id) && !isTinyShift(s));
+
+    // A day's odometer km belongs to the whole day: give it to the day's LAST shift only (no double counting)
+    const lastSessionOfDay = new Map<string, DutySession>();
+    for (const x of validSessions) {
+      const xDate = x.session_date || getDateISTFromTimestamp(x.start_time);
+      const xDrv = drivers.find((d) => d.id === x.driver_id);
+      const xVeh = x.vehicle_id || xDrv?.assigned_vehicle_id || '';
+      const k = `${xVeh}_${xDate}`;
+      const cur = lastSessionOfDay.get(k);
+      const endT = (y: DutySession) => new Date(y.end_time || y.start_time).getTime();
+      if (!cur || endT(x) > endT(cur)) lastSessionOfDay.set(k, x);
+    }
 
     // Pre-sum daily Navy minutes per (driver_id, sessionDate) so split Navy shifts on the same day never double-count ₹1,800
     const navyDailyMinutesMap = new Map<string, number>();
@@ -6308,19 +6357,19 @@ export class FleetStore {
       });
       const tripsKm = matchingTrips.reduce((sum, t) => sum + (t.total_km || 0), 0);
       const explicitSessionKm = Number(s.total_km || 0);
-      const matchingOdo = odometerLogs.find(
-        (o) =>
-          o &&
-          !deletedIds.has(o.id) &&
-          o.log_date === sessionDate &&
-          (o.duty_session_id === s.id || o.vehicle_id === vehicleId)
-      );
-      const finalTotalKm =
-        explicitSessionKm > 0
-          ? explicitSessionKm
-          : matchingOdo && matchingOdo.opening_odometer != null
-          ? Number(matchingOdo.daily_km || 0)
-          : tripsKm;
+      const dayOdoKm = odometerLogs
+        .filter((o) => o && !deletedIds.has(o.id) && o.log_date === sessionDate && o.vehicle_id === vehicleId)
+        .reduce((sum, o) => sum + Number(o.daily_km || 0), 0);
+      const isLastOfDay = lastSessionOfDay.get(`${vehicleId || ''}_${sessionDate}`)?.id === s.id;
+      // Same rule as Day-by-day: km come from the day's odometer reading (closing − previous closing),
+      // shown once per day on its last shift. Without a reading, fall back to the shift's own km if sane.
+      const finalTotalKm = dayOdoKm > 0
+        ? isLastOfDay
+          ? dayOdoKm
+          : 0
+        : explicitSessionKm > 0 && explicitSessionKm < 1000
+        ? explicitSessionKm
+        : tripsKm;
 
       // Navy Contract Revenue attribution
       let baseRevenue: number | undefined;
