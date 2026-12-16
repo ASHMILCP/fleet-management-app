@@ -463,7 +463,10 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
           <Button
             variant="outline"
             size="sm"
-            onClick={loadCalendarData}
+            onClick={() => {
+              FleetStore.markDataChanged();
+              loadCalendarData();
+            }}
             isLoading={isLoading}
             leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />}
           >

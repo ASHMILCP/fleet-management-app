@@ -757,7 +757,30 @@ export class FleetStore {
     }
   }
 
-  static async syncWithSupabase(): Promise<void> {
+  // ---- Sync throttle: one shared sync at a time, reuse a fresh one for a short while ----
+  private static syncInFlight: Promise<void> | null = null;
+  private static lastSyncAt = 0;
+  private static readonly SYNC_FRESH_MS = 20000;
+
+  /** Call after any change so the next sync fetches fresh data. */
+  static markDataChanged(): void {
+    FleetStore.lastSyncAt = 0;
+  }
+
+  static async syncWithSupabase(options?: { force?: boolean }): Promise<void> {
+    if (FleetStore.syncInFlight) return FleetStore.syncInFlight;
+    if (!options?.force && Date.now() - FleetStore.lastSyncAt < FleetStore.SYNC_FRESH_MS) return;
+    FleetStore.syncInFlight = FleetStore.syncWithSupabaseNow()
+      .then(() => {
+        FleetStore.lastSyncAt = Date.now();
+      })
+      .finally(() => {
+        FleetStore.syncInFlight = null;
+      });
+    return FleetStore.syncInFlight;
+  }
+
+  private static async syncWithSupabaseNow(): Promise<void> {
     if (typeof window === 'undefined' || !isLiveSupabaseConfigured()) return;
     if (!isDeviceOnline()) return;
     try {
@@ -1575,6 +1598,7 @@ export class FleetStore {
   }
 
   static async saveDriverAsync(driver: Partial<Profile> & { full_name: string }): Promise<Profile> {
+    FleetStore.markDataChanged();
     const drivers = this.getDrivers();
     let resultDriver: Profile;
     const cleanUser = driver.username?.trim().toLowerCase();
@@ -1715,6 +1739,7 @@ export class FleetStore {
   }
 
   static async deleteDriverAsync(id: string): Promise<boolean> {
+    FleetStore.markDataChanged();
     const drivers = this.getDrivers();
     const filteredDrivers = drivers.filter((d) => d.id !== id);
     setItem(STORAGE_KEYS.DRIVERS, filteredDrivers);
@@ -1828,6 +1853,7 @@ export class FleetStore {
   static async saveNavyContractSettingsAsync(
     settings: NavyContractSettings
   ): Promise<NavyContractSettings> {
+    FleetStore.markDataChanged();
     const clean: NavyContractSettings = {
       baseHours: Number(settings.baseHours) > 0 ? Number(settings.baseHours) : 10,
       baseRevenue: Number(settings.baseRevenue) >= 0 ? Number(settings.baseRevenue) : 1800,
@@ -1967,6 +1993,7 @@ export class FleetStore {
       navyEndEntrySource?: EntrySource;
     }
   ): Promise<DutySession> {
+    FleetStore.markDataChanged();
     const nowIso = new Date().toISOString();
     const startIstDate = getDateISTFromTimestamp(nowIso);
     const parsedStartOdo =
@@ -2316,6 +2343,7 @@ export class FleetStore {
     odometerReading?: number,
     entrySource?: EntrySource
   ): Promise<DutySession | null> {
+    FleetStore.markDataChanged();
     const sessions = this.getDutySessions();
     const active = sessions.find((s) => s.driver_id === driverId && s.status === 'ACTIVE');
     const nowIso = new Date().toISOString();
@@ -2585,6 +2613,7 @@ export class FleetStore {
       notes?: string;
     }
   ): Promise<DutySession | null> {
+    FleetStore.markDataChanged();
     const sessions = this.getDutySessions();
     const idx = sessions.findIndex((s) => s.id === sessionId);
     const existing = idx !== -1 ? sessions[idx] : undefined;
@@ -2677,6 +2706,7 @@ export class FleetStore {
     total_km?: number;
     notes?: string;
   }): Promise<DutySession> {
+    FleetStore.markDataChanged();
     const dutyType: DutyType = params.duty_type || 'NAVY';
     const calc = calculateWorkingHours(params.start_time, params.end_time);
     const totalMinutes = calc.totalMinutes;
@@ -2760,6 +2790,7 @@ export class FleetStore {
   }
 
   static async deleteDutySessionAsync(sessionId: string): Promise<void> {
+    FleetStore.markDataChanged();
     const prevSession = this.getDutySessions().find((s) => s.id === sessionId);
     markEntityDeleted(sessionId);
     const sessions = this.getDutySessions().filter((s) => s.id !== sessionId);
@@ -2874,6 +2905,7 @@ export class FleetStore {
   }
 
   static async addTripAsync(trip: Omit<Trip, 'id' | 'created_at'> & { created_at?: string }): Promise<Trip> {
+    FleetStore.markDataChanged();
     const newId = generateUUID();
     const today = trip.trip_date || this.resolveShiftDateIST(trip.driver_id, trip.duty_session_id);
     const currentTime24 = trip.trip_time || getCurrentTime24IST();
@@ -3029,6 +3061,7 @@ export class FleetStore {
       notes?: string;
     }
   ): Promise<Trip | null> {
+    FleetStore.markDataChanged();
     const cleanId = tripId.startsWith('uber-') ? tripId.replace('uber-', '') : tripId;
     const trips = this.getTrips();
     const idx = trips.findIndex((t) => t.id === cleanId || t.id === tripId);
@@ -3179,6 +3212,7 @@ export class FleetStore {
   }
 
   static async deleteTripAsync(tripId: string): Promise<boolean> {
+    FleetStore.markDataChanged();
     const cleanId = tripId.startsWith('uber-') ? tripId.replace('uber-', '') : (tripId.startsWith('fuel-') ? tripId.replace('fuel-', '') : tripId);
     markEntityDeleted(cleanId);
     markEntityDeleted(tripId);
@@ -3270,6 +3304,7 @@ export class FleetStore {
   }
 
   static async addFuelLogAsync(fuel: Omit<FuelLog, 'id' | 'created_at'> & { created_at?: string }): Promise<FuelLog> {
+    FleetStore.markDataChanged();
     const newId = generateUUID();
     const today = fuel.log_date || this.resolveShiftDateIST(fuel.driver_id, fuel.duty_session_id);
     const parsedOdo =
@@ -3399,6 +3434,7 @@ export class FleetStore {
     updates: Partial<FuelLog>,
     editor?: { id: string; name?: string; role: 'ADMIN' | 'DRIVER' }
   ): Promise<FuelLog | null> {
+    FleetStore.markDataChanged();
     const cleanId = id.startsWith('fuel-') ? id.replace('fuel-', '') : id;
     const all = this.getFuelLogs();
     const idx = all.findIndex((f) => f.id === cleanId || f.id === id);
@@ -3477,6 +3513,7 @@ export class FleetStore {
   }
 
   static async deleteFuelLogAsync(id: string): Promise<boolean> {
+    FleetStore.markDataChanged();
     const cleanId = id.startsWith('fuel-') ? id.replace('fuel-', '') : id;
     markEntityDeleted(cleanId);
     markEntityDeleted(id);
@@ -3637,6 +3674,7 @@ export class FleetStore {
     editorId?: string;
     editorName?: string;
   }): Promise<{ log: VehicleOdometerLog; dailyKm: number; previousOdometer: number | null }> {
+    FleetStore.markDataChanged();
     const logDate = params.log_date || this.resolveShiftDateIST(params.driver_id, params.duty_session_id);
     const closingOdo = parseFloat(Number(params.closing_odometer).toFixed(1));
     if (isNaN(closingOdo) || closingOdo <= 0) {
@@ -3819,6 +3857,7 @@ export class FleetStore {
   }
 
   static async deleteOdometerLogAsync(id: string): Promise<boolean> {
+    FleetStore.markDataChanged();
     markEntityDeleted(id);
     const allLogs = this.getOdometerLogs();
     const target = allLogs.find((l) => l.id === id);
@@ -3967,6 +4006,7 @@ export class FleetStore {
     notes?: string;
     entry_source?: EntrySource;
   }): Promise<VehicleServiceLog> {
+    FleetStore.markDataChanged();
     const vehicles = this.getVehicles();
     const vehicle = vehicles.find((v) => v.id === params.vehicle_id);
     if (!vehicle) {
@@ -4099,6 +4139,7 @@ export class FleetStore {
   }
 
   static async deleteServiceLogAsync(id: string): Promise<boolean> {
+    FleetStore.markDataChanged();
     markEntityDeleted(id);
     const allLogs = this.getServiceLogs();
     const target = allLogs.find((s) => s.id === id);
@@ -4244,6 +4285,7 @@ export class FleetStore {
   }
 
   static async addUberEarningAsync(earning: Omit<UberEarning, 'id' | 'created_at'>): Promise<UberEarning> {
+    FleetStore.markDataChanged();
     const newId = generateUUID();
     const today = earning.earnings_date || this.resolveShiftDateIST(earning.driver_id, earning.duty_session_id);
     const category: UberEntryType = earning.category || 'UBER_EARNINGS';
@@ -4439,6 +4481,7 @@ export class FleetStore {
     },
     editor?: { id: string; name?: string; role: 'ADMIN' | 'DRIVER' }
   ): Promise<UberEarning | null> {
+    FleetStore.markDataChanged();
     const cleanId = id.startsWith('uber-') ? id.replace('uber-', '') : id;
     const all = this.getUberEarnings();
     const idx = all.findIndex((u) => u.id === cleanId || u.id === id);
@@ -4543,6 +4586,7 @@ export class FleetStore {
   }
 
   static async deleteUberEarningAsync(id: string): Promise<void> {
+    FleetStore.markDataChanged();
     const cleanId = id.startsWith('uber-') ? id.replace('uber-', '') : id;
     markEntityDeleted(cleanId);
     markEntityDeleted(id);
@@ -6385,6 +6429,7 @@ export class FleetStore {
     note?: string | null;
     entry_source?: EntrySource;
   }): Promise<DriverExpense> {
+    FleetStore.markDataChanged();
     const parsedAmt = parseFloat(Number(params.amount).toFixed(2));
     if (isNaN(parsedAmt) || parsedAmt <= 0) {
       throw new Error('Please enter a valid expense amount greater than ₹0');
@@ -6478,6 +6523,7 @@ export class FleetStore {
     updates: Partial<Pick<DriverExpense, 'expense_type' | 'amount' | 'note' | 'bill_number' | 'expense_date' | 'status'>>,
     editor: { id: string; name?: string; role: 'ADMIN' | 'DRIVER' }
   ): Promise<DriverExpense | null> {
+    FleetStore.markDataChanged();
     const list = this.getDriverExpenses();
     const idx = list.findIndex((e) => e.id === id);
     if (idx === -1) return null;
@@ -6544,6 +6590,7 @@ export class FleetStore {
     reviewer: { id: string; name?: string },
     rejectionReason?: string
   ): Promise<DriverExpense | null> {
+    FleetStore.markDataChanged();
     const list = this.getDriverExpenses();
     const idx = list.findIndex((e) => e.id === id);
     if (idx === -1) return null;
@@ -6593,6 +6640,7 @@ export class FleetStore {
   }
 
   static async deleteDriverExpenseAsync(id: string): Promise<boolean> {
+    FleetStore.markDataChanged();
     markEntityDeleted(id);
     setItem(
       STORAGE_KEYS.DRIVER_EXPENSES,
@@ -6710,6 +6758,7 @@ export class FleetStore {
     note?: string | null;
     entry_source?: EntrySource;
   }): Promise<ServiceIssueReport> {
+    FleetStore.markDataChanged();
     const parsedOdo = parseFloat(Number(params.odometer).toFixed(1));
     if (isNaN(parsedOdo) || parsedOdo <= 0) {
       throw new Error('Please enter a valid odometer reading');
@@ -6814,6 +6863,7 @@ export class FleetStore {
     adminName?: string;
     entry_source?: EntrySource;
   }): Promise<{ issue: ServiceIssueReport; serviceLog: VehicleServiceLog } | null> {
+    FleetStore.markDataChanged();
     const list = this.getServiceIssues();
     const idx = list.findIndex((i) => i.id === params.issueId);
     if (idx === -1) return null;
@@ -6900,6 +6950,7 @@ export class FleetStore {
   }
 
   static async deleteServiceIssueAsync(id: string): Promise<boolean> {
+    FleetStore.markDataChanged();
     markEntityDeleted(id);
     setItem(
       STORAGE_KEYS.SERVICE_ISSUES,

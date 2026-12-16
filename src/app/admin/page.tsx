@@ -188,6 +188,7 @@ export default function AdminDashboard() {
 
     // Live instant refresh when driver starts or ends session
     const unsubscribeDuty = subscribeToDutyNotifications(() => {
+      FleetStore.markDataChanged();
       loadDashboardData();
     });
 

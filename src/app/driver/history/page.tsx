@@ -148,7 +148,10 @@ export default function DriverHistoryPage() {
           <Button
             variant="outline"
             size="sm"
-            onClick={loadTrips}
+            onClick={() => {
+              FleetStore.markDataChanged();
+              loadTrips();
+            }}
             isLoading={isRefreshing}
             leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />}
           >

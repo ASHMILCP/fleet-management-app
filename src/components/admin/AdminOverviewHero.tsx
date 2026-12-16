@@ -166,6 +166,7 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
             type="button"
             className="h-11 px-4 rounded-xl bg-fp-basic text-white text-sm font-semibold flex items-center gap-2 hover:opacity-90 disabled:opacity-50"
             onClick={() => {
+              FleetStore.markDataChanged();
               p.onRefresh();
               load();
             }}

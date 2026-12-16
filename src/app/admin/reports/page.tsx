@@ -221,6 +221,7 @@ export default function AdminReportsPage() {
 
     // Live refresh when a driver starts or ends session
     const unsubscribeDuty = subscribeToDutyNotifications(() => {
+      FleetStore.markDataChanged();
       refreshReportData();
     });
 
@@ -916,7 +917,10 @@ export default function AdminReportsPage() {
           <Button
             variant="outline"
             size="sm"
-            onClick={refreshReportData}
+            onClick={() => {
+              FleetStore.markDataChanged();
+              refreshReportData();
+            }}
             disabled={isRefreshing}
             leftIcon={<RefreshCw className={`w-4 h-4 text-slate-600 ${isRefreshing ? 'animate-spin' : ''}`} />}
           >
