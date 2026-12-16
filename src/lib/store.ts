@@ -6069,6 +6069,33 @@ export class FleetStore {
       }
     }
 
+    // 3b. Navy-only / Uber-only view: a day whose share of fuel had no km row to sit on (e.g. an Uber
+    // earnings-only evening after a Navy shift) puts its share on that day's first row of the shown type,
+    // so the filtered totals still add up to the real fuel bought.
+    if (onlyType) {
+      for (const it of items) {
+        const dk = `${it.driver_id}_${it.trip_date}`;
+        if (assignedFuelDates.has(dk)) continue;
+        const share = fuelShare(dk);
+        if (share <= 0) continue;
+        const dayFuel = fuelLogs
+          .filter(
+            (f: any) =>
+              !deletedIds.has(f.id) &&
+              f.driver_id === it.driver_id &&
+              (f.expense_date === it.trip_date || f.log_date === it.trip_date) &&
+              (!filters.startDate || it.trip_date >= filters.startDate) &&
+              (!filters.endDate || it.trip_date <= filters.endDate)
+          )
+          .reduce((sum: number, f: any) => sum + Number(f.amount || 0), 0);
+        assignedFuelDates.add(dk);
+        if (dayFuel <= 0) continue;
+        const add = parseFloat((dayFuel * share).toFixed(2));
+        it.fuel_amount = parseFloat((Number(it.fuel_amount || 0) + add).toFixed(2));
+        it.net_profit = parseFloat((Number(it.net_profit || 0) - add).toFixed(2));
+      }
+    }
+
     // 4. Standalone fuel expenses on days where no Navy/UberKM/Legacy trip claimed that dateKey
     if (filters.companyId === 'ALL' && (!filters.dutyType || filters.dutyType === 'ALL')) {
       const filteredFuel = fuelLogs.filter((f: any) => {

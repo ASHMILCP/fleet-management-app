@@ -391,6 +391,7 @@ export default function AdminReportsPage() {
     selectedCompanyId === 'ALL' &&
     selectedDutyType === 'ALL';
   const [periodDriverPay, setPeriodDriverPay] = useState<number | null>(null);
+  const [payLoading, setPayLoading] = useState(false);
   const [payRefreshTick, setPayRefreshTick] = useState<number>(0);
   useEffect(() => {
     if (!isWholeMonth) {
@@ -404,6 +405,7 @@ export default function AdminReportsPage() {
     const ids = scopedDrivers.map((d) => d.id);
     if (!ids.length) return;
     let alive = true;
+    setPayLoading(true);
     Promise.all(
       ids.map((id) =>
         fetch(`/api/accounts/pay-summary?driverId=${encodeURIComponent(id)}&month=${payMonth}&view=driver_mtd`)
@@ -424,6 +426,7 @@ export default function AdminReportsPage() {
             Number(j.totals.reimbursements || 0)
         );
       setPeriodDriverPay(vals.length ? parseFloat(vals.reduce((x, y) => x + y, 0).toFixed(2)) : null);
+      setPayLoading(false);
     });
     return () => {
       alive = false;
@@ -1448,6 +1451,8 @@ export default function AdminReportsPage() {
                 ? 'Salary + incentives + bonus + reimbursements'
                 : !showsAll
                 ? 'Shown for Navy and Uber together'
+                : isWholeMonth && payLoading
+                ? 'Loading…'
                 : isWholeMonth
                 ? 'No pay plan for this month'
                 : 'Pick This month or Last month',
@@ -1475,7 +1480,12 @@ export default function AdminReportsPage() {
           },
         ];
         return (
-          <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-2.5 sm:gap-4">
+          <div
+            className={`grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-2.5 sm:gap-4 transition-opacity ${
+              isRefreshing ? 'opacity-40 pointer-events-none' : ''
+            }`}
+            aria-busy={isRefreshing}
+          >
             {tiles.map((t) => (
               <div key={t.label} className="bg-white p-3.5 sm:p-4 rounded-2xl border border-fp-border">
                 <div className="text-[11px] sm:text-xs font-bold text-slate-500 uppercase">{t.label}</div>
