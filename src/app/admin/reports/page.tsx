@@ -202,6 +202,10 @@ export default function AdminReportsPage() {
     if (typeof window !== 'undefined') {
       const sp = new URLSearchParams(window.location.search);
       const tabParam = sp.get('tab');
+      if (tabParam === 'calendar') {
+        window.location.href = '/admin/navy-calendar';
+        return;
+      }
       if (
         tabParam === 'trips' ||
         tabParam === 'hours' ||
@@ -225,15 +229,10 @@ export default function AdminReportsPage() {
       refreshReportData();
     });
 
-    // Auto refresh every 20 seconds
-    const interval = setInterval(refreshReportData, 20000);
-    const handleFocus = () => refreshReportData();
-    window.addEventListener('focus', handleFocus);
+    // No timed auto-refresh: data updates on Sync, on any change, and when a driver starts/ends a shift
 
     return () => {
       unsubscribeDuty();
-      clearInterval(interval);
-      window.removeEventListener('focus', handleFocus);
     };
   }, [filterCriteria]);
 
@@ -376,6 +375,47 @@ export default function AdminReportsPage() {
   );
   const netProfit = parseFloat((totalEarnings - totalFuel - uberRentTotal).toFixed(2));
 
+  // Driver pay for the period, from the same pay engine as the driver app and Accounts.
+  // Only exact for a whole month (1st → today, or 1st → last day of a past month).
+  const payMonth = startDate.slice(0, 7);
+  const payMonthLastDay = useMemo(() => {
+    const [y, m] = payMonth.split('-').map(Number);
+    return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  }, [payMonth]);
+  const isWholeMonth =
+    startDate === `${payMonth}-01` &&
+    endDate.slice(0, 7) === payMonth &&
+    (endDate === payMonthLastDay || (payMonth === today.slice(0, 7) && endDate === today));
+  const [periodDriverPay, setPeriodDriverPay] = useState<number | null>(null);
+  useEffect(() => {
+    if (!isWholeMonth) {
+      setPeriodDriverPay(null);
+      return;
+    }
+    const ids = selectedDriverId !== 'ALL' ? [selectedDriverId] : drivers.map((d) => d.id);
+    if (!ids.length) return;
+    let alive = true;
+    Promise.all(
+      ids.map((id) =>
+        fetch(`/api/accounts/pay-summary?driverId=${encodeURIComponent(id)}&month=${payMonth}&view=driver_mtd`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+      )
+    ).then((rows) => {
+      if (!alive) return;
+      const vals = rows
+        .filter((j: any) => j?.totals)
+        .map(
+          (j: any) =>
+            Number(j.totals.salary_earned || 0) + Number(j.totals.incentives || 0) + Number(j.totals.reimbursements || 0)
+        );
+      setPeriodDriverPay(vals.length ? parseFloat(vals.reduce((x, y) => x + y, 0).toFixed(2)) : null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [isWholeMonth, payMonth, selectedDriverId, drivers]);
+
   // Aggregate metrics - Working Hours
   const totalWorkingMinutes = useMemo(
     () => workingHoursItems.reduce((sum, item) => sum + item.total_minutes, 0),
@@ -416,6 +456,19 @@ export default function AdminReportsPage() {
   const handleSetToday = () => {
     setStartDate(today);
     setEndDate(today);
+  };
+
+  const handleSetThisMonth = () => {
+    setStartDate(`${today.slice(0, 7)}-01`);
+    setEndDate(today);
+  };
+
+  const handleSetLastMonth = () => {
+    const [y, m] = today.slice(0, 7).split('-').map(Number);
+    const first = new Date(Date.UTC(y, m - 2, 1));
+    const last = new Date(Date.UTC(y, m - 1, 0));
+    setStartDate(first.toISOString().slice(0, 10));
+    setEndDate(last.toISOString().slice(0, 10));
   };
 
   const handleSetLast7Days = () => {
@@ -899,7 +952,7 @@ export default function AdminReportsPage() {
           <div className="flex flex-wrap items-center gap-2 mb-1">
             <h1 className="text-2xl sm:text-[26px] font-extrabold text-fp-text tracking-tight flex items-center gap-2">
               <FileSpreadsheet className="w-6 h-6 text-blue-500" />
-              <span>Fleet &amp; Driver Operations Reports</span>
+              <span>Reports</span>
             </h1>
             {activeSelectedDriver && (
               <Badge variant="purple" size="md">
@@ -908,11 +961,11 @@ export default function AdminReportsPage() {
             )}
           </div>
           <p className="text-xs text-slate-500">
-            Audit trip ledgers, driver working hours &amp; duty sessions, and user login details with export support.
+            Day-by-day income, shifts, vehicle and expenses for any period. Export what you see.
           </p>
         </div>
 
-        {/* EXPORTS & SYNC */}
+        {/* SYNC · EXPORT · ADD */}
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
@@ -927,203 +980,139 @@ export default function AdminReportsPage() {
             {isRefreshing ? 'Syncing...' : 'Sync'}
           </Button>
 
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleExportCSV}
-            leftIcon={<Download className="w-4 h-4 text-slate-600" />}
-          >
-            CSV
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleExportExcel}
-            className="border-emerald-300 text-emerald-700 hover:bg-emerald-50"
-            leftIcon={<FileSpreadsheet className="w-4 h-4 text-emerald-600" />}
-          >
-            Excel
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setEditingServiceLog(null);
-              setIsServiceDialogOpen(true);
-            }}
-            className="border-emerald-300 text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 hover:text-emerald-800 font-bold"
-            leftIcon={<Wrench className="w-4 h-4 text-emerald-600" />}
-          >
-            + Log Service
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setEditingOdometerLog(null);
-              setIsOdometerDialogOpen(true);
-            }}
-            className="border-blue-300 text-blue-700 bg-blue-50/70 hover:bg-blue-100 hover:text-blue-800 font-bold"
-            leftIcon={<Gauge className="w-4 h-4 text-blue-600" />}
-          >
-            + Add Odometer
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setIsUberDialogOpen(true)}
-            className="border-emerald-300 text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 hover:text-emerald-800 font-bold"
-            leftIcon={<Car className="w-4 h-4 text-emerald-600" />}
-          >
-            + Log Uber
-          </Button>
+          <details className="relative group">
+            <summary className="list-none cursor-pointer h-9 px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 [&::-webkit-details-marker]:hidden">
+              <Download className="w-4 h-4 text-slate-600" /> Export ▾
+            </summary>
+            <div className="absolute right-0 mt-1.5 z-30 w-44 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 flex flex-col">
+              {(
+                [
+                  ['Excel', handleExportExcel],
+                  ['PDF', handleExportPDF],
+                  ['CSV', handleExportCSV],
+                ] as const
+              ).map(([label, fn]) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={(e) => {
+                    (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                    fn();
+                  }}
+                  className="h-9 px-3 rounded-lg text-left text-sm font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  {label} (this view)
+                </button>
+              ))}
+            </div>
+          </details>
 
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={handleExportPDF}
-            className="bg-blue-500 hover:bg-blue-600"
-            leftIcon={<FileText className="w-4 h-4 text-white" />}
-          >
-            PDF
-          </Button>
+          <details className="relative">
+            <summary className="list-none cursor-pointer h-9 px-3.5 rounded-xl bg-blue-500 text-white text-sm font-semibold hover:bg-blue-600 flex items-center gap-1.5 [&::-webkit-details-marker]:hidden">
+              + Add ▾
+            </summary>
+            <div className="absolute right-0 mt-1.5 z-30 w-48 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 flex flex-col">
+              {(
+                [
+                  ['Uber earnings', () => setIsUberDialogOpen(true)],
+                  [
+                    'Odometer reading',
+                    () => {
+                      setEditingOdometerLog(null);
+                      setIsOdometerDialogOpen(true);
+                    },
+                  ],
+                  [
+                    'Service',
+                    () => {
+                      setEditingServiceLog(null);
+                      setIsServiceDialogOpen(true);
+                    },
+                  ],
+                ] as const
+              ).map(([label, fn]) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={(e) => {
+                    (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+                    fn();
+                  }}
+                  className="h-9 px-3 rounded-lg text-left text-sm font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </details>
         </div>
       </div>
 
-      {/* 2. REPORT MODE TABS (TRIPS / WORKING HOURS / LOGIN DETAILS) */}
+      {/* 2. REPORT TABS: 4 main views (+ login history link) */}
       <div className="bg-white p-1.5 sm:p-2 rounded-2xl border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            onClick={() => setActiveTab('trips')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-              activeTab === 'trips'
-                ? 'bg-blue-500 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <Car className="w-4 h-4" />
-            <span>Trip &amp; Financial Ledger</span>
-            <span
-              className={`text-xs px-2 py-0.5 rounded-full ${
-                activeTab === 'trips' ? 'bg-blue-700 text-blue-100' : 'bg-slate-200/70 text-slate-600'
-              }`}
-            >
-              {reportItems.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('hours')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-              activeTab === 'hours'
-                ? 'bg-blue-500 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <Clock className="w-4 h-4" />
-            <span>Driver Working Hours</span>
-            <span
-              className={`text-xs px-2 py-0.5 rounded-full ${
-                activeTab === 'hours' ? 'bg-blue-800 text-blue-200' : 'bg-slate-200/70 text-slate-600'
-              }`}
-            >
-              {workingHoursItems.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('odometer')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-              activeTab === 'odometer'
-                ? 'bg-blue-500 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <Gauge className="w-4 h-4" />
-            <span>Odometer &amp; Daily KM</span>
-            <span
-              className={`text-xs px-2 py-0.5 rounded-full ${
-                activeTab === 'odometer' ? 'bg-blue-700 text-blue-100' : 'bg-slate-200/70 text-slate-600'
-              }`}
-            >
-              {odometerRows.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('service')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-              activeTab === 'service'
-                ? 'bg-blue-500 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <Wrench className="w-4 h-4" />
-            <span>Service History</span>
-            <span
-              className={`text-xs px-2 py-0.5 rounded-full ${
-                activeTab === 'service' ? 'bg-blue-700 text-blue-100' : 'bg-slate-200/70 text-slate-600'
-              }`}
-            >
-              {serviceRows.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('expenses')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-              activeTab === 'expenses'
-                ? 'bg-blue-500 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <Receipt className="w-4 h-4" />
-            <span>Expenses</span>
-            <span
-              className={`text-xs px-2 py-0.5 rounded-full ${
-                activeTab === 'expenses'
-                  ? 'bg-blue-700 text-blue-100'
-                  : expenseKpis.pendingCount > 0
-                  ? 'bg-amber-200 text-amber-900'
-                  : 'bg-slate-200/70 text-slate-600'
-              }`}
-            >
-              {expenseKpis.pendingCount > 0 ? `${expenseKpis.pendingCount} pending` : filteredExpenses.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('calendar')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-              activeTab === 'calendar'
-                ? 'bg-blue-500 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <CalendarDays className="w-4 h-4" />
-            <span>Calendar</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('logins')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-              activeTab === 'logins'
-                ? 'bg-blue-500 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <KeyRound className="w-4 h-4" />
-            <span>Login Details &amp; Audit</span>
-            <span
-              className={`text-xs px-2 py-0.5 rounded-full ${
-                activeTab === 'logins' ? 'bg-blue-700 text-blue-100' : 'bg-slate-200/70 text-slate-600'
-              }`}
-            >
-              {loginAuditItems.length}
-            </span>
-          </button>
+          {(
+            [
+              { key: 'trips', label: 'Day-by-day', Icon: Car, count: reportItems.length, match: ['trips'] },
+              { key: 'hours', label: 'Shifts & hours', Icon: Clock, count: workingHoursItems.length, match: ['hours'] },
+              { key: 'odometer', label: 'Vehicle', Icon: Gauge, count: null, match: ['odometer', 'service'] },
+              { key: 'expenses', label: 'Expenses', Icon: Receipt, count: rawExpenses.filter((e) => e.status === 'PENDING').length || null, match: ['expenses'] },
+            ] as const
+          ).map((tab) => {
+            const on = (tab.match as readonly string[]).includes(activeTab);
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveTab(tab.key)}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
+                  on ? 'bg-blue-500 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <tab.Icon className="w-4 h-4" />
+                <span>{tab.label}</span>
+                {tab.count !== null && tab.count !== undefined && (
+                  <span className={`text-xs px-2 py-0.5 rounded-full ${on ? 'bg-blue-700 text-blue-100' : 'bg-slate-200/70 text-slate-600'}`}>
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
+        <button
+          type="button"
+          onClick={() => setActiveTab('logins')}
+          className={`px-3 py-2 rounded-xl text-xs font-semibold ${
+            activeTab === 'logins' ? 'bg-slate-900 text-white' : 'text-slate-500 hover:bg-slate-100'
+          }`}
+        >
+          Login history
+        </button>
       </div>
+
+      {/* Vehicle sub-views */}
+      {(activeTab === 'odometer' || activeTab === 'service') && (
+        <div className="flex items-center gap-1.5 bg-white p-1.5 rounded-2xl border border-slate-200/80 w-fit">
+          {(
+            [
+              ['odometer', 'Odometer & fuel'],
+              ['service', 'Service & car problems'],
+            ] as const
+          ).map(([k, l]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setActiveTab(k)}
+              className={`h-9 px-3.5 rounded-xl text-xs sm:text-sm font-semibold ${
+                activeTab === k ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {l}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* 3. DEDICATED DRIVER SPOTLIGHT CARD (When a driver is filtered) */}
       {activeSelectedDriver && (
@@ -1332,146 +1321,89 @@ export default function AdminReportsPage() {
           ) : (
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1.5 uppercase">
-                Operation Mode / History
+                Show
               </label>
               <select
                 value={selectedCompanyId}
                 onChange={(e) => setSelectedCompanyId(e.target.value)}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
               >
-                <option value="ALL">All Operations &amp; History</option>
-                <optgroup label="Active Fleet Modes (2)">
-                  <option value="NAVY">🛡️ Navy Contract (₹1,800 + Extra Hrs)</option>
-                  <option value="UBER">🚕 Uber Platform (Earnings, Rent &amp; KM)</option>
-                </optgroup>
-                <optgroup label="Legacy">
-                  <option value="LEGACY">📁 Legacy (TransAsia, Carnival, EY, Dodge, Cognizant)</option>
-                  {(showLegacyClients || !['ALL', 'NAVY', 'UBER', 'LEGACY'].includes(selectedCompanyId)) &&
-                    companies
-                      .filter((c) => !c.name.toLowerCase().includes('uber'))
-                      .map((c) => (
-                        <option key={c.id} value={c.id}>
-                          &nbsp;&nbsp;{c.name}
-                        </option>
-                      ))}
-                </optgroup>
+                <option value="ALL">Navy and Uber</option>
+                <option value="NAVY">Navy only</option>
+                <option value="UBER">Uber only</option>
               </select>
-              {companies.some((c) => !c.name.toLowerCase().includes('uber')) && (
-                <button
-                  type="button"
-                  onClick={() => setShowLegacyClients((prev) => !prev)}
-                  className="mt-1 text-[11px] font-semibold text-blue-600 hover:underline"
-                >
-                  {showLegacyClients ? 'Hide individual legacy clients' : 'Filter individual legacy clients'}
-                </button>
-              )}
             </div>
           )}
         </div>
 
         {/* Quick Date Presets */}
         <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
-          <span className="text-xs text-slate-400 font-medium">Quick date ranges:</span>
-          <button
-            onClick={handleSetToday}
-            className="px-2.5 py-1 text-xs rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
-          >
-            Today
-          </button>
-          <button
-            onClick={handleSetLast7Days}
-            className="px-2.5 py-1 text-xs rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
-          >
-            Last 7 Days
-          </button>
+          <span className="text-xs text-slate-400 font-medium">Period:</span>
+          {(
+            [
+              ['This month', handleSetThisMonth, startDate === `${today.slice(0, 7)}-01` && endDate === today],
+              ['Last month', handleSetLastMonth, false],
+              ['Today', handleSetToday, startDate === today && endDate === today],
+            ] as const
+          ).map(([label, fn, on]) => (
+            <button
+              key={label}
+              type="button"
+              onClick={fn}
+              className={`px-2.5 py-1 text-xs rounded-lg transition-colors ${
+                on ? 'bg-blue-500 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </Card>
       )}
 
-      {/* 5. DYNAMIC METRICS STRIP BASED ON ACTIVE TAB */}
-      {activeTab === 'trips' && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-2.5 sm:gap-4">
-          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs">
-            <div className="text-[11px] sm:text-xs font-bold text-slate-500 uppercase">Filtered Trips</div>
-            <div className="text-xl sm:text-2xl font-black text-slate-900 font-mono mt-1">
-              {reportItems.length}
-            </div>
-            <div className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 sm:mt-1 truncate">Matching criteria</div>
+      {/* 5. TOTALS: same numbers as Overview and Accounts */}
+      {activeTab === 'trips' && (() => {
+        const runningCosts = totalFuel + uberRentTotal;
+        const net = periodDriverPay !== null ? totalEarnings - runningCosts - periodDriverPay : null;
+        const tiles: Array<{ label: string; value: string; note: string; tone?: string }> = [
+          {
+            label: 'Income',
+            value: formatCurrencyINR(totalEarnings),
+            note: `Navy ${formatCurrencyINR(navyRevenueTotal)} · Uber ${formatCurrencyINR(uberEarningsTotal)}`,
+          },
+          { label: 'Fuel & running costs', value: formatCurrencyINR(runningCosts), note: 'Fuel logged in this period' },
+          {
+            label: 'Driver pay',
+            value: periodDriverPay !== null ? formatCurrencyINR(periodDriverPay) : '—',
+            note: periodDriverPay !== null ? 'Salary earned + incentives + reimbursements' : 'Pick This month or Last month to see',
+          },
+          {
+            label: 'Net profit',
+            value: net !== null ? formatCurrencyINR(net) : '—',
+            note: net !== null ? 'Income − running costs − driver pay' : `Before driver pay: ${formatCurrencyINR(netProfit)}`,
+            tone: net !== null && net < 0 ? 'text-rose-700' : 'text-fp-text',
+          },
+          { label: 'Distance', value: `${totalKm.toFixed(0)} km`, note: 'From odometer readings' },
+          {
+            label: 'Fuel cost per km',
+            value: totalKm > 0 ? `${formatCurrencyINR(totalFuel / totalKm)}` : '—',
+            note: 'Fuel ÷ distance',
+          },
+        ];
+        return (
+          <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-2.5 sm:gap-4">
+            {tiles.map((t) => (
+              <div key={t.label} className="bg-white p-3.5 sm:p-4 rounded-2xl border border-fp-border">
+                <div className="text-[11px] sm:text-xs font-bold text-slate-500 uppercase">{t.label}</div>
+                <div className={`text-xl sm:text-2xl font-extrabold mt-1 break-words tabular-nums ${t.tone || 'text-fp-text'}`}>
+                  {t.value}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1">{t.note}</div>
+              </div>
+            ))}
           </div>
-
-          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs">
-            <div className="text-[11px] sm:text-xs font-bold text-blue-600 uppercase">Total Distance</div>
-            <div className="text-xl sm:text-2xl font-black text-blue-950 font-mono mt-1 break-words">
-              {displayTotalKm.toFixed(1)} <span className="text-xs sm:text-sm font-semibold">KM</span>
-            </div>
-            <div className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 sm:mt-1 truncate">
-              {useOdometerDistance ? 'Odometer (closing − prev)' : 'Sum of trip distance'}
-            </div>
-          </div>
-
-          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-emerald-200 shadow-xs bg-emerald-50/30">
-            <div className="text-[11px] sm:text-xs font-bold text-emerald-700 uppercase flex items-center gap-1">
-              <TrendingUp className="w-3.5 h-3.5" />
-              <span>Gross Earnings</span>
-            </div>
-            <div className="text-xl sm:text-2xl font-black text-emerald-950 font-mono mt-1 break-words">
-              {formatCurrencyINR(totalEarnings)}
-            </div>
-            <div className="text-[10px] sm:text-[11px] text-emerald-600 mt-0.5 sm:mt-1 truncate">
-              {navyRevenueTotal > 0 || uberEarningsTotal > 0
-                ? `Navy: ${formatCurrencyINR(navyRevenueTotal)} | Uber: ${formatCurrencyINR(uberEarningsTotal)}`
-                : 'Trips & Platform revenue'}
-            </div>
-          </div>
-
-          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-amber-200 shadow-xs">
-            <div className="text-[11px] sm:text-xs font-bold text-amber-600 uppercase">Fuel Logged</div>
-            <div className="text-xl sm:text-2xl font-black text-amber-950 font-mono mt-1 break-words">
-              {formatCurrencyINR(totalFuel)}
-            </div>
-            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 sm:mt-1 truncate">
-              CNG: {formatCurrencyINR(periodFuelBreakdown.cngTotal)} &bull; Petrol: {formatCurrencyINR(periodFuelBreakdown.petrolTotal)}
-            </div>
-          </div>
-
-          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-amber-300 shadow-xs bg-amber-50/30">
-            <div className="text-[11px] sm:text-xs font-bold text-amber-700 uppercase flex items-center gap-1">
-              <Fuel className="w-3.5 h-3.5 text-amber-600" />
-              <span>Fuel Cost / KM</span>
-            </div>
-            <div className="text-xl sm:text-2xl font-black text-amber-950 font-mono mt-1 break-words">
-              ₹{avgCostPerKm.toFixed(2)} <span className="text-xs sm:text-sm font-semibold text-slate-500">/KM</span>
-            </div>
-            <div className="text-[10px] sm:text-[11px] text-amber-700 mt-0.5 sm:mt-1 truncate">
-              {odometerTotalKm > 0 ? 'Fuel ÷ Odometer KM' : 'Fuel ÷ Total distance'}
-            </div>
-          </div>
-
-          <div
-            className={`p-3.5 sm:p-4 rounded-2xl border shadow-xs ${
-              netProfit >= 0 ? 'border-indigo-200 bg-indigo-50/30' : 'border-rose-200 bg-rose-50/30'
-            }`}
-          >
-            <div
-              className={`text-[11px] sm:text-xs font-bold uppercase ${
-                netProfit >= 0 ? 'text-indigo-700' : 'text-rose-700'
-              }`}
-            >
-              Margin before driver pay
-            </div>
-            <div
-              className={`text-xl sm:text-2xl font-black font-mono mt-1 break-words ${
-                netProfit >= 0 ? 'text-indigo-950' : 'text-rose-950'
-              }`}
-            >
-              {formatCurrencyINR(netProfit)}
-            </div>
-            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 sm:mt-1 truncate">
-              Income − fuel{uberRentTotal > 0 ? ' − rent' : ''} · driver salary not included (see Overview)
-            </div>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {activeTab === 'hours' && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-4">
