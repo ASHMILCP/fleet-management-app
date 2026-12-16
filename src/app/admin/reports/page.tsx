@@ -207,7 +207,7 @@ export default function AdminReportsPage() {
       const sp = new URLSearchParams(window.location.search);
       const tabParam = sp.get('tab');
       if (tabParam === 'calendar') {
-        window.location.href = '/admin/navy-calendar';
+        window.location.href = '/admin/calendar';
         return;
       }
       if (

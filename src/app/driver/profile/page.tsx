@@ -189,7 +189,7 @@ export default function DriverProfilePage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <button
             type="button"
-            onClick={() => router.push('/driver/navy-calendar')}
+            onClick={() => router.push('/driver/calendar')}
             className="h-12 px-4 rounded-xl border border-slate-200 bg-white text-left text-sm font-semibold text-slate-800 flex items-center gap-2.5"
           >
             <CalendarDays className="w-4 h-4 text-blue-600" /> {lang === 'en' ? 'Calendar' : 'കലണ്ടർ'}

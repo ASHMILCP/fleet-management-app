@@ -76,6 +76,9 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
   const [viewMonth, setViewMonth] = useState<string>(todayIST.slice(0, 7)); // YYYY-MM
   const [sessions, setSessions] = useState<DutySession[]>([]);
   const [expenses, setExpenses] = useState<DriverExpense[]>([]);
+  const [fuelLogs, setFuelLogs] = useState<any[]>([]);
+  const [serviceLogs, setServiceLogs] = useState<any[]>([]);
+  const [odoLogs, setOdoLogs] = useState<any[]>([]);
   const [drivers, setDrivers] = useState<Profile[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [navySettings, setNavySettings] = useState<NavyContractSettings>(
@@ -104,13 +107,19 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     setIsLoading(true);
     try {
       await FleetStore.syncWithSupabase();
-      const [allSessions, settings, allExpenses] = await Promise.all([
+      const [allSessions, settings, allExpenses, allFuel, allService, allOdo] = await Promise.all([
         FleetStore.fetchDutySessionsAsync(),
         FleetStore.fetchNavyContractSettingsAsync(),
         FleetStore.fetchDriverExpensesAsync(),
+        FleetStore.fetchFuelLogsAsync().catch(() => []),
+        FleetStore.fetchServiceLogsAsync().catch(() => []),
+        FleetStore.fetchOdometerLogsAsync().catch(() => []),
       ]);
       setSessions(allSessions);
       setExpenses(allExpenses);
+      setFuelLogs(allFuel as any[]);
+      setServiceLogs(allService as any[]);
+      setOdoLogs(allOdo as any[]);
       setNavySettings(settings);
       const drvList = FleetStore.getDrivers();
       setDrivers(drvList);
@@ -123,7 +132,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
         setFormDriverId(drvList[0].id);
       }
     } catch (err) {
-      console.error('Error loading Navy calendar data:', err);
+      console.error('Error loading calendar data:', err);
     } finally {
       setHasLoadedOnce(true);
       setIsLoading(false);
@@ -146,7 +155,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     regIds: string[];
     hasOverride: boolean;
   };
-  const [statusData, setStatusData] = useState<{ days: any[]; leaves: any[]; regs: any[] } | null>(null);
+  const [statusData, setStatusData] = useState<{ days: any[]; leaves: any[]; regs: any[]; totals?: any } | null>(null);
   const [statusTick, setStatusTick] = useState(0);
   const statusDriverId = !isAdmin
     ? driverId || ''
@@ -170,7 +179,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
       .then((j) => {
         if (!alive) return;
         setStatusData(
-          j ? { days: j.days || [], leaves: j.leave_requests || [], regs: j.regularisations || [] } : null
+          j ? { days: j.days || [], leaves: j.leave_requests || [], regs: j.regularisations || [], totals: j.totals } : null
         );
       })
       .catch(() => alive && setStatusData(null));
@@ -221,6 +230,48 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     }
     return map;
   }, [statusData, viewMonth]);
+
+  // ---------- Everything else that happened on each day (fuel, service, expense claims, odometer) ----------
+  type DayExtras = { fuel: number; service: number; expensePending: number; expenseApproved: number; km: number; hasReading: boolean };
+  const extrasByDate = useMemo(() => {
+    const map = new Map<string, DayExtras>();
+    const who = !isAdmin ? driverId || '' : statusDriverId;
+    const vehOfDriver = who ? (drivers.find((d) => d.id === who) as any)?.assigned_vehicle_id : null;
+    const get = (d: string) => {
+      let v = map.get(d);
+      if (!v) {
+        v = { fuel: 0, service: 0, expensePending: 0, expenseApproved: 0, km: 0, hasReading: false };
+        map.set(d, v);
+      }
+      return v;
+    };
+    const inMonth = (d?: string | null) => Boolean(d && d.slice(0, 7) === viewMonth);
+    for (const f of fuelLogs) {
+      const d = f.log_date || (f.created_at ? getDateISTFromTimestamp(f.created_at) : null);
+      if (!inMonth(d)) continue;
+      if (who && f.driver_id && f.driver_id !== who) continue;
+      get(d).fuel += Number(f.amount || 0);
+    }
+    for (const sv of serviceLogs) {
+      if (!inMonth(sv.service_date)) continue;
+      if (vehOfDriver && sv.vehicle_id && sv.vehicle_id !== vehOfDriver) continue;
+      get(sv.service_date).service += Number(sv.bill_amount || 0);
+    }
+    for (const e of expenses as any[]) {
+      if (!inMonth(e.expense_date)) continue;
+      if (who && e.driver_id !== who) continue;
+      if (e.status === 'PENDING') get(e.expense_date).expensePending += Number(e.amount || 0);
+      if (e.status === 'APPROVED') get(e.expense_date).expenseApproved += Number(e.amount || 0);
+    }
+    for (const o of odoLogs) {
+      if (!inMonth(o.log_date)) continue;
+      if (vehOfDriver && o.vehicle_id && o.vehicle_id !== vehOfDriver) continue;
+      const v = get(o.log_date);
+      v.km += Number(o.daily_km || 0);
+      v.hasReading = true;
+    }
+    return map;
+  }, [fuelLogs, serviceLogs, expenses, odoLogs, viewMonth, isAdmin, driverId, statusDriverId, drivers]);
 
   const driverMap = useMemo(() => new Map(drivers.map((d) => [d.id, d])), [drivers]);
   const vehicleMap = useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
@@ -641,10 +692,10 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
         title={
           <div className="flex items-center gap-2">
             <CalendarDays className="w-5 h-5 text-blue-600" />
-            <span className="font-bold text-slate-900">Work calendar</span>
+            <span className="font-bold text-slate-900">Calendar</span>
           </div>
         }
-        subtitle="Navy, Uber, leave and LOP days in one view. Tap a date to mark Navy duty (IST)."
+        subtitle="Every day at a glance: shifts, leave, earnings, fuel and service (IST)."
         action={
           <Button
             variant="outline"
@@ -729,49 +780,89 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
               </div>
               <div className="border border-slate-200 rounded-2xl bg-slate-50/70 py-16 flex flex-col items-center justify-center gap-3 text-slate-500">
                 <Loader2 className="w-7 h-7 text-blue-600 animate-spin" />
-                <span className="text-xs sm:text-sm font-semibold">Loading Navy duty calendar &amp; driver records...</span>
+                <span className="text-xs sm:text-sm font-semibold">Loading the calendar…</span>
               </div>
             </div>
           ) : (
             <>
-          {/* MONTH KPI SUMMARY STRIP */}
-          <div className={`grid grid-cols-2 ${isAdmin ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-3`}>
-            <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200">
-              <div className="text-[11px] font-bold text-blue-700 uppercase">Navy Duty Days</div>
-              <div className="text-xl font-black text-blue-950 font-mono mt-0.5">
-                {selectedDriverFilter === 'ALL' && isAdmin
-                  ? monthSummary.navyDriverDaysCount
-                  : monthSummary.navyDaysCount}{' '}
-                <span className="text-xs font-semibold text-blue-700">days</span>
+          {/* MONTH SUMMARY: whole month, not just Navy */}
+          {(() => {
+            const days = statusData?.days || [];
+            const navyDays = days.filter((d: any) => d.day_type === 'NAVY').length;
+            const uberDays = days.filter((d: any) => d.day_type === 'UBER').length;
+            const leaveDays = days.filter((d: any) => d.day_type === 'PAID_LEAVE').length;
+            const lopDays = days.filter((d: any) => d.day_type === 'LOP').length;
+            const uberIncome = days.reduce((acc: number, d: any) => acc + Number(d.uber_earnings || 0), 0);
+            const totals = statusData?.totals || {};
+            const payToDate = Number(totals.salary_earned || 0) + Number(totals.incentives || 0) + Number(totals.reimbursements || 0);
+            let pendingReq = 0;
+            let missing = 0;
+            dayInfoByDate.forEach((v, d) => {
+              pendingReq += v.leaveIds.length + v.regIds.length;
+              if (v.type === 'UBER' && v.uber === 0 && d < todayIST) missing += 1;
+            });
+            const pendingClaims = Array.from(extrasByDate.values()).filter((x) => x.expensePending > 0).length;
+            const needs = pendingReq + missing + (isAdmin ? pendingClaims : 0);
+            const Tile = (p: { label: string; value: React.ReactNode; note?: React.ReactNode; tone?: string }) => (
+              <div className={`p-3.5 rounded-2xl border ${p.tone || 'bg-white border-slate-200'}`}>
+                <div className="text-[11px] font-bold uppercase text-slate-500">{p.label}</div>
+                <div className="text-xl font-extrabold text-slate-900 mt-0.5 tabular-nums">{p.value}</div>
+                {p.note && <div className="text-[11px] font-semibold text-slate-500 mt-0.5">{p.note}</div>}
               </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
-              <div className="text-[11px] font-bold text-slate-600 uppercase">Total Navy Hours</div>
-              <div className="text-xl font-black text-slate-900 font-mono mt-0.5">
-                {monthSummary.totalHoursText}
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200">
-              <div className="text-[11px] font-bold text-amber-800 uppercase">Extra Hours (&gt;{navySettings.baseHours}h)</div>
-              <div className="text-xl font-black text-amber-950 font-mono mt-0.5">
-                +{monthSummary.extraHoursText}
-              </div>
-            </div>
-
-            {isAdmin && (
-              <div className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200">
-                <div className="text-[11px] font-bold text-emerald-700 uppercase">Navy income (paid to you)</div>
-                <div className="text-xl font-black text-emerald-950 font-mono mt-0.5">
-                  {formatCurrencyINR(monthSummary.totalRevenue)}
+            );
+            if (!statusData) {
+              return (
+                <div className="p-3.5 rounded-2xl border border-amber-200 bg-amber-50 text-amber-900 text-sm font-semibold">
+                  {isAdmin && !statusDriverId ? 'Pick a driver at the top to see the month summary.' : 'Loading the month summary…'}
                 </div>
-                <div className="text-[10px] font-semibold text-emerald-800 mt-0.5">
-                  ₹1,800 a day + extra hours, from Navy duty days
-                </div>
+              );
+            }
+            return (
+              <div className={`grid grid-cols-2 ${isAdmin ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3`}>
+                <Tile
+                  label="Worked days"
+                  value={navyDays + uberDays}
+                  note={`Navy ${navyDays} · Uber ${uberDays}`}
+                  tone="bg-blue-50/70 border-blue-200"
+                />
+                <Tile
+                  label="Leave / LOP"
+                  value={`${leaveDays} / ${lopDays}`}
+                  note={lopDays > 0 ? `₹${(lopDays * Number(totals.lop_per_day || 500)).toLocaleString('en-IN')} cut for LOP` : 'No LOP'}
+                  tone={lopDays > 0 ? 'bg-rose-50/70 border-rose-200' : 'bg-white border-slate-200'}
+                />
+                {isAdmin && (
+                  <Tile
+                    label="Income"
+                    value={formatCurrencyINR(monthSummary.totalRevenue + uberIncome).replace('.00', '')}
+                    note={`Navy ${formatCurrencyINR(monthSummary.totalRevenue).replace('.00', '')} · Uber ${formatCurrencyINR(uberIncome).replace('.00', '')}`}
+                    tone="bg-emerald-50/70 border-emerald-200"
+                  />
+                )}
+                <Tile
+                  label={isAdmin ? 'Driver pay so far' : 'You earned so far'}
+                  value={formatCurrencyINR(payToDate).replace('.00', '')}
+                  note={`Salary ${formatCurrencyINR(Number(totals.salary_earned || 0)).replace('.00', '')} · Incentive ${formatCurrencyINR(Number(totals.incentives || 0)).replace('.00', '')}`}
+                />
+                <Tile
+                  label="Needs action"
+                  value={needs}
+                  note={
+                    needs === 0
+                      ? 'All clear'
+                      : [
+                          pendingReq ? `${pendingReq} request${pendingReq > 1 ? 's' : ''}` : '',
+                          missing ? `${missing} day${missing > 1 ? 's' : ''} missing earnings` : '',
+                          isAdmin && pendingClaims ? `${pendingClaims} expense claim${pendingClaims > 1 ? 's' : ''}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                  }
+                  tone={needs > 0 ? 'bg-amber-50/70 border-amber-200' : 'bg-white border-slate-200'}
+                />
               </div>
-            )}
-          </div>
+            );
+          })()}
 
           {/* LEGEND */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 px-1">
@@ -779,19 +870,21 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
               ['bg-blue-600', 'Navy'],
               ['bg-emerald-500', 'Uber'],
               ['bg-violet-500', 'Leave'],
-              ['bg-rose-500', 'LOP (no shift, no leave)'],
-              ['bg-amber-400', 'Request pending'],
-              ['bg-amber-100 border border-amber-300', 'Extra hours / incentive'],
+              ['bg-rose-500', 'LOP'],
+              ['bg-amber-400', 'Request waiting'],
             ].map(([c, l]) => (
               <span key={l} className="inline-flex items-center gap-1.5">
                 <span className={`w-3 h-3 rounded inline-block ${c}`}></span>
                 <span>{l}</span>
               </span>
             ))}
-            {isAdmin && !statusDriverId && (
-              <span className="text-[11px] text-amber-700 font-semibold">Pick one driver to see Uber, leave and LOP days</span>
-            )}
-            <span className="text-[11px] text-slate-400 sm:ml-auto">{isAdmin ? 'Tap a date to mark or edit Navy duty' : 'Tap a date to apply leave or regularise a missed day'}</span>
+            <span>⛽ Fuel</span>
+            <span>🔧 Service</span>
+            {isAdmin && <span>💸 Expense claim</span>}
+            <span>⚠️ Something missing</span>
+            <span className="text-[11px] text-slate-400 sm:ml-auto">
+              {isAdmin ? 'Tap a day to see everything and make changes' : 'Tap a day to apply leave or regularise'}
+            </span>
           </div>
 
           {/* 7-COLUMN CALENDAR GRID */}
@@ -840,117 +933,92 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                 const hasUber = uberList.length > 0;
                 const singleNavy = navyList.length === 1 ? navyList[0] : null;
                 const info = dayInfoByDate.get(dateStr);
+                const ex = extrasByDate.get(dateStr);
+                const isPast = dateStr < todayIST;
+                const isLeave = info?.type === 'PAID_LEAVE' || (info?.leaveApproved && !hasNavy && info?.type !== 'UBER');
+                const isUberDay = !hasNavy && (info?.type === 'UBER' || (!info && uberList.length > 0));
+                const missingEarnings = isUberDay && info?.type === 'UBER' && info.uber === 0 && isPast;
+                const missingReading = (hasNavy || isUberDay) && isPast && ex !== undefined && !ex.hasReading;
+                const rs = (n: number) => formatCurrencyINR(n).replace('.00', '');
 
                 return (
                   <button
                     key={dateStr}
                     type="button"
                     onClick={() => handleOpenDate(dateStr)}
-                    className={`min-h-[76px] sm:min-h-[98px] p-1.5 sm:p-2 text-left flex flex-col justify-between transition-colors relative group hover:bg-blue-50/60 focus:outline-none ${
+                    className={`min-h-[84px] sm:min-h-[104px] p-1.5 sm:p-2 text-left flex flex-col gap-1 transition-colors relative hover:bg-blue-50/60 focus:outline-none ${
                       hasNavy
                         ? 'bg-blue-50/40'
-                        : info?.type === 'UBER'
+                        : isUberDay
                         ? 'bg-emerald-50/50'
                         : info?.type === 'LOP'
                         ? 'bg-rose-50/60'
-                        : info?.type === 'PAID_LEAVE' || info?.leaveApproved
+                        : isLeave
                         ? 'bg-violet-50/60'
                         : 'bg-white'
                     } ${isToday ? 'ring-2 ring-inset ring-blue-500' : ''}`}
                   >
-                    <div className="flex items-center justify-between w-full">
-                      <span
-                        className={`text-xs font-extrabold leading-none px-1.5 py-0.5 rounded-md ${
-                          isToday
-                            ? 'bg-blue-600 text-white'
-                            : hasNavy
-                            ? 'text-blue-900'
-                            : 'text-slate-700'
-                        }`}
-                      >
-                        {dayNum}
-                      </span>
-                      {hasUber && !info && (
-                        <span
-                          className="w-2 h-2 rounded-full bg-emerald-500"
-                          title="Uber duty logged"
-                        />
-                      )}
-                    </div>
+                    <span
+                      className={`text-xs font-extrabold leading-none px-1.5 py-0.5 rounded-md w-fit ${
+                        isToday ? 'bg-blue-600 text-white' : 'text-slate-700'
+                      }`}
+                    >
+                      {dayNum}
+                    </span>
 
+                    {/* One label for the type of day, with its key number */}
                     {hasNavy ? (
-                      <div className="mt-1 space-y-0.5 w-full">
-                        <div className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-bold flex items-center justify-between gap-1 truncate">
-                          <span>NAVY</span>
-                          <span className="font-mono">{formatDurationMinutes(dayTotalMins)}</span>
-                        </div>
-
-                        {singleNavy && (selectedDriverFilter !== 'ALL' || !isAdmin) && (
-                          <div className="hidden sm:block text-[9px] font-mono text-slate-600 truncate px-0.5">
-                            {formatTimeIST(singleNavy.start_time)}–
-                            {singleNavy.end_time ? formatTimeIST(singleNavy.end_time) : 'Active'}
-                          </div>
-                        )}
-
-                        {dayExtraMins > 0 && (
-                          <div className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold font-mono truncate">
-                            +{formatDurationMinutes(dayExtraMins)} ext
-                          </div>
-                        )}
-
-                        {isAdmin && (
-                          <div className="text-[10px] font-mono font-black text-emerald-700 truncate px-0.5">
-                            {formatCurrencyINR(dayNavyRevenue)}
-                          </div>
-                        )}
+                      <div className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-bold flex items-center justify-between gap-1 truncate">
+                        <span>NAVY</span>
+                        <span className="font-mono">{formatDurationMinutes(dayTotalMins)}</span>
                       </div>
-                    ) : info && (info.type === 'UBER' || info.type === 'PAID_LEAVE' || info.type === 'LOP' || info.leaveApproved) ? null : !info?.leavePending && !info?.regPending ? (
-                      <div className="mt-auto text-[10px] text-slate-300 group-hover:text-blue-500 font-semibold hidden sm:block">
-                        {isAdmin ? '+ Mark Navy' : ''}
+                    ) : isUberDay ? (
+                      <div className="px-1.5 py-0.5 rounded-md bg-emerald-500 text-white text-[10px] font-bold flex items-center justify-between gap-1 truncate">
+                        <span>UBER</span>
+                        <span className="font-mono hidden sm:inline">{info ? rs(info.uber) : ''}</span>
                       </div>
+                    ) : info?.type === 'LOP' ? (
+                      <div className="px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[10px] font-bold">LOP</div>
+                    ) : isLeave ? (
+                      <div className="px-1.5 py-0.5 rounded-md bg-violet-500 text-white text-[10px] font-bold">LEAVE</div>
                     ) : null}
 
-                    {/* Whole-day status chips */}
-                    {info && (
-                      <div className="mt-1 space-y-0.5 w-full">
-                        {info.type === 'UBER' && (
-                          <div className="px-1.5 py-0.5 rounded-md bg-emerald-500 text-white text-[10px] font-bold flex items-center justify-between gap-1 truncate">
-                            <span>UBER</span>
-                            <span className="font-mono hidden sm:inline">{formatCurrencyINR(info.uber).replace('.00', '')}</span>
-                          </div>
-                        )}
-                        {info.type === 'NAVY' && info.uber > 0 && (
-                          <div className="px-1 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold font-mono truncate">
-                            Uber {formatCurrencyINR(info.uber).replace('.00', '')}
-                          </div>
-                        )}
-                        {info.incentive > 0 && (
-                          <div className="hidden sm:block px-1 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold font-mono truncate">
-                            +{formatCurrencyINR(info.incentive).replace('.00', '')} inc.
-                          </div>
-                        )}
-                        {(info.type === 'PAID_LEAVE' || (info.leaveApproved && info.type !== 'LOP' && info.type !== 'NAVY' && info.type !== 'UBER')) && (
-                          <div className="px-1.5 py-0.5 rounded-md bg-violet-500 text-white text-[10px] font-bold truncate">
-                            LEAVE
-                          </div>
-                        )}
-                        {info.type === 'LOP' && (
-                          <div className="px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[10px] font-bold truncate">
-                            LOP
-                          </div>
-                        )}
-                        {info.leavePending && (
-                          <div className="px-1 rounded bg-amber-400 text-amber-950 text-[9px] font-extrabold truncate">
-                            Leave pending
-                          </div>
-                        )}
-                        {info.regPending && (
-                          <div className="px-1 rounded bg-amber-400 text-amber-950 text-[9px] font-extrabold truncate">
-                            Reg. pending
-                          </div>
-                        )}
+                    {/* Extra lines (desktop) */}
+                    {hasNavy && info && info.uber > 0 && (
+                      <div className="hidden sm:block px-1 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold font-mono truncate">
+                        + Uber {rs(info.uber)}
                       </div>
                     )}
+                    {hasNavy && dayExtraMins > 0 && (
+                      <div className="hidden sm:block px-1 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold font-mono truncate">
+                        +{formatDurationMinutes(dayExtraMins)} extra
+                      </div>
+                    )}
+                    {info && info.incentive > 0 && (
+                      <div className="hidden sm:block px-1 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold font-mono truncate">
+                        +{rs(info.incentive)} incentive
+                      </div>
+                    )}
+                    {(info?.leavePending || info?.regPending) && (
+                      <div className="px-1 rounded bg-amber-400 text-amber-950 text-[9px] font-extrabold truncate">
+                        {info?.leavePending ? 'Leave asked' : 'Reg. asked'}
+                      </div>
+                    )}
+
+                    {/* Small icons: what else happened that day */}
+                    {(ex?.fuel || ex?.service || (isAdmin && ex?.expensePending) || missingEarnings || missingReading) ? (
+                      <div className="mt-auto flex flex-wrap items-center gap-1 text-[11px] leading-none">
+                        {ex?.fuel ? <span title={`Fuel ${rs(ex.fuel)}`}>⛽</span> : null}
+                        {ex?.service ? <span title={`Service ${rs(ex.service)}`}>🔧</span> : null}
+                        {isAdmin && ex?.expensePending ? <span title={`Expense claim ${rs(ex.expensePending)} waiting`}>💸</span> : null}
+                        {missingEarnings || missingReading ? (
+                          <span title={missingEarnings ? 'Uber earnings missing' : 'No odometer reading'}>⚠️</span>
+                        ) : null}
+                        {ex?.km ? <span className="hidden sm:inline text-[9px] font-mono text-slate-500">{Math.round(ex.km)} km</span> : null}
+                      </div>
+                    ) : ex?.km ? (
+                      <div className="mt-auto hidden sm:block text-[9px] font-mono text-slate-500">{Math.round(ex.km)} km</div>
+                    ) : null}
                   </button>
                 );
               })}

@@ -155,7 +155,7 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
           <h1 className="text-2xl sm:text-[26px] font-extrabold text-fp-text">Fleet overview</h1>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link href="/admin/navy-calendar" className={smallBtn}>
+          <Link href="/admin/calendar" className={smallBtn}>
             <CalendarDays className="w-4 h-4" /> Calendar
           </Link>
           <button type="button" className={smallBtn} onClick={p.onLogService}>

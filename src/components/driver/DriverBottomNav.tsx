@@ -140,7 +140,7 @@ export const DriverBottomNav: React.FC = () => {
       label: t.navProfile,
       href: '/driver/profile',
       icon: User,
-      isActive: pathname.startsWith('/driver/profile') || pathname.startsWith('/driver/navy-calendar'),
+      isActive: pathname.startsWith('/driver/profile') || pathname.startsWith('/driver/calendar'),
     },
   ];
 

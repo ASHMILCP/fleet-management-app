@@ -78,7 +78,7 @@ interface AccountsLedgerTabProps {
 function getSourceHref(sourceTable?: string | null): { href: string; label: string } {
   switch (sourceTable) {
     case 'navy_duty_day':
-      return { href: '/admin/navy-calendar', label: 'Navy Calendar' };
+      return { href: '/admin/calendar', label: 'Calendar' };
     case 'uber_earnings':
       return { href: '/admin/reports', label: 'Reports Ledger' };
     case 'fuel_expenses':

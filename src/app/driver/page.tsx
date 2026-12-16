@@ -406,7 +406,7 @@ export default function DriverDashboard() {
         `${lopDays.length} ദിവസം ഷിഫ്റ്റോ ലീവോ ഇല്ല (${lopDays.map((d) => shortDate(d.date)).join(', ')}) — ശമ്പളം കുറയും`
       ),
       action: L('Fix', 'ശരിയാക്കുക'),
-      onClick: () => router.push('/driver/navy-calendar'),
+      onClick: () => router.push('/driver/calendar'),
       tone: 'warn',
     });
   }
@@ -727,7 +727,7 @@ export default function DriverDashboard() {
 
           <button
             type="button"
-            onClick={() => router.push('/driver/navy-calendar')}
+            onClick={() => router.push('/driver/calendar')}
             className="min-h-[54px] px-3 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-2 active:scale-95 transition-all"
           >
             <CalendarDays className="w-4 h-4 text-blue-600 shrink-0" />

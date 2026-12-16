@@ -22,7 +22,7 @@ import { NotificationBell, NotificationToastContainer } from '@/components/notif
 
 const ITEMS = [
   { label: 'Overview', href: '/admin', Icon: Gauge },
-  { label: 'Calendar', href: '/admin/navy-calendar', Icon: CalendarDays },
+  { label: 'Calendar', href: '/admin/calendar', Icon: CalendarDays },
   { label: 'Drivers', href: '/admin/drivers', Icon: Users },
   { label: 'Vehicles', href: '/admin/vehicles', Icon: Truck },
   { label: 'Reports', href: '/admin/reports', Icon: FileSpreadsheet },
