@@ -144,6 +144,21 @@ const MIGRATION_KEYS = {
 
 export const DRIVER_EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+function triggerLedgerSync(payload: {
+  source_table: 'fuel_expenses' | 'uber_earnings' | 'navy_duty_day' | 'vehicle_service_logs' | 'driver_expenses';
+  source_id?: string;
+  driver_id?: string;
+  day_ist?: string;
+  start_time?: string;
+}) {
+  if (typeof window === 'undefined' || !isDeviceOnline()) return;
+  fetch('/api/accounts/ledger-sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => null);
+}
+
 export function isWithin24Hours(createdAt?: string | null): boolean {
   if (!createdAt) return false;
   const ts = new Date(createdAt).getTime();
@@ -2549,6 +2564,13 @@ export class FleetStore {
         }
       }
     }
+    if (active && (active.duty_type || 'NAVY') === 'NAVY') {
+      triggerLedgerSync({
+        source_table: 'navy_duty_day',
+        driver_id: active.driver_id,
+        day_ist: shiftDate,
+      });
+    }
     return active || null;
   }
 
@@ -2625,6 +2647,21 @@ export class FleetStore {
       } catch (err) {
         console.error('Supabase updateDutySessionAsync error:', err);
       }
+    }
+
+    if (existing?.driver_id && existing.start_time) {
+      triggerLedgerSync({
+        source_table: 'navy_duty_day',
+        driver_id: existing.driver_id,
+        start_time: existing.start_time,
+      });
+    }
+    if (idx !== -1 && sessions[idx]?.driver_id) {
+      triggerLedgerSync({
+        source_table: 'navy_duty_day',
+        driver_id: sessions[idx].driver_id,
+        day_ist: nextSessionDate,
+      });
     }
 
     return idx !== -1 ? sessions[idx] : null;
@@ -2712,10 +2749,18 @@ export class FleetStore {
     const sessions = this.getDutySessions();
     sessions.unshift(newSession);
     setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
+    if (newSession.duty_type === 'NAVY') {
+      triggerLedgerSync({
+        source_table: 'navy_duty_day',
+        driver_id: newSession.driver_id,
+        day_ist: newSession.session_date || getDateISTFromTimestamp(newSession.start_time),
+      });
+    }
     return newSession;
   }
 
   static async deleteDutySessionAsync(sessionId: string): Promise<void> {
+    const prevSession = this.getDutySessions().find((s) => s.id === sessionId);
     markEntityDeleted(sessionId);
     const sessions = this.getDutySessions().filter((s) => s.id !== sessionId);
     setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
@@ -2726,6 +2771,13 @@ export class FleetStore {
       } catch (err) {
         console.warn('Supabase deleteDutySessionAsync error:', err);
       }
+    }
+    if (prevSession && (prevSession.duty_type || 'NAVY') === 'NAVY') {
+      triggerLedgerSync({
+        source_table: 'navy_duty_day',
+        driver_id: prevSession.driver_id,
+        start_time: prevSession.start_time,
+      });
     }
   }
 
@@ -3335,6 +3387,10 @@ export class FleetStore {
       });
     }
 
+    if (!queuedOffline) {
+      triggerLedgerSync({ source_table: 'fuel_expenses', source_id: newFuel.id });
+    }
+
     return newFuel;
   }
 
@@ -3402,6 +3458,7 @@ export class FleetStore {
         console.warn('Supabase updateFuelLogAsync warning:', err);
       }
     }
+    triggerLedgerSync({ source_table: 'fuel_expenses', source_id: cleanId });
     return updated;
   }
 
@@ -3415,6 +3472,7 @@ export class FleetStore {
     };
     fuelLogs.unshift(newFuel);
     setItem(STORAGE_KEYS.FUEL_LOGS, fuelLogs);
+
     return newFuel;
   }
 
@@ -3433,6 +3491,7 @@ export class FleetStore {
           await supabase.from('fuel_expenses').delete().eq('driver_id', drvId).eq('expense_date', expDate);
         } else {
           await supabase.from('fuel_expenses').delete().eq('id', cleanId);
+          triggerLedgerSync({ source_table: 'fuel_expenses', source_id: cleanId });
         }
         return true;
       } catch (err) {
@@ -3992,6 +4051,7 @@ export class FleetStore {
           error = retrySvc.error;
         }
         if (error) console.warn('Supabase vehicle_service_logs upsert skipped/error:', error.message);
+        else triggerLedgerSync({ source_table: 'vehicle_service_logs', source_id: record.id });
       } catch (err) {
         console.warn('Supabase recordVehicleServiceAsync warning:', err);
       }
@@ -4049,6 +4109,7 @@ export class FleetStore {
       try {
         const supabase = createClient();
         await supabase.from('vehicle_service_logs').delete().eq('id', id);
+        triggerLedgerSync({ source_table: 'vehicle_service_logs', source_id: id });
       } catch (err) {
         console.warn('Supabase deleteServiceLogAsync error:', err);
       }
@@ -4340,6 +4401,10 @@ export class FleetStore {
       });
     }
 
+    if (!queuedOffline) {
+      triggerLedgerSync({ source_table: 'uber_earnings', source_id: newUber.id });
+    }
+
     return newUber;
   }
 
@@ -4354,6 +4419,7 @@ export class FleetStore {
     };
     all.unshift(newUber);
     setItem(STORAGE_KEYS.UBER_EARNINGS, all);
+
     return newUber;
   }
 
@@ -4472,6 +4538,7 @@ export class FleetStore {
         console.warn('Supabase updateUberEarningAsync error:', err);
       }
     }
+    triggerLedgerSync({ source_table: 'uber_earnings', source_id: cleanId });
     return updated;
   }
 
@@ -4498,6 +4565,7 @@ export class FleetStore {
         if (tDel.error) {
           console.warn('Supabase trips uber delete warning:', tDel.error.message);
         }
+        triggerLedgerSync({ source_table: 'uber_earnings', source_id: cleanId });
       } catch (err) {
         console.warn('Supabase deleteUberEarningAsync error:', err);
       }
@@ -6516,6 +6584,7 @@ export class FleetStore {
             updated_at: nowIso,
           })
           .eq('id', id);
+        triggerLedgerSync({ source_table: 'driver_expenses', source_id: id });
       } catch (err) {
         console.warn('Supabase reviewDriverExpenseAsync warning:', err);
       }
@@ -6533,6 +6602,7 @@ export class FleetStore {
       try {
         const supabase = createClient();
         await supabase.from('driver_expenses').delete().eq('id', id);
+        triggerLedgerSync({ source_table: 'driver_expenses', source_id: id });
       } catch {
         // ignore offline delete warning
       }

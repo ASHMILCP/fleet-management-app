@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient, requireAdminSession } from '@/lib/supabase/admin';
+import {
+  syncFuelLogToLedger,
+  syncNavyDayToLedger,
+  syncUberEarningToLedger,
+} from '@/lib/server/ledgerSync';
 import { getDateISTFromTimestamp, getTodayDateIST } from '@/lib/timezone';
 
 export const runtime = 'nodejs';
@@ -727,20 +732,33 @@ export async function PATCH(req: NextRequest) {
       }
       if (uErr) {
         console.warn('uber_earnings regularisation insert warning:', uErr.message);
+      } else if (uRow?.id) {
+        await syncUberEarningToLedger(uRow.id).catch(() => null);
       }
     }
 
+    if (upperDutyType === 'NAVY') {
+      await syncNavyDayToLedger(regReq.driver_id, regReq.work_date).catch(() => null);
+    }
+
     if (regReq.fuel_amount !== null && Number(regReq.fuel_amount) > 0) {
-      await adminClient.from('fuel_expenses').insert({
-        driver_id: regReq.driver_id,
-        vehicle_id: vehicleId,
-        fuel_type: 'CNG',
-        amount: Number(regReq.fuel_amount),
-        expense_date: regReq.work_date,
-        odometer_reading: Number(regReq.end_odometer),
-        entry_source: regReq.entry_source || 'manual',
-        notes: regNoteTag,
-      });
+      const { data: fRow } = await adminClient
+        .from('fuel_expenses')
+        .insert({
+          driver_id: regReq.driver_id,
+          vehicle_id: vehicleId,
+          fuel_type: 'CNG',
+          amount: Number(regReq.fuel_amount),
+          expense_date: regReq.work_date,
+          odometer_reading: Number(regReq.end_odometer),
+          entry_source: regReq.entry_source || 'manual',
+          notes: regNoteTag,
+        })
+        .select('id')
+        .single();
+      if (fRow?.id) {
+        await syncFuelLogToLedger(fRow.id).catch(() => null);
+      }
     }
 
     const { data: updatedReq, error: finalUpdErr } = await adminClient
