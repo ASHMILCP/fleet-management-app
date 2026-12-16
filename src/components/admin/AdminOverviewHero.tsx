@@ -163,7 +163,7 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
     attention.push({
       text: `${billsNoAmount.length} recurring bill(s) have no amount yet (${billsNoAmount
         .slice(0, 3)
-        .map((b) => String(b.name || b.category_name || 'Bill').split(' – ')[0])
+        .map((b) => String(b.title || b.name || 'Bill').split(' – ')[0])
         .join(', ')}${billsNoAmount.length > 3 ? '…' : ''})`,
       href: '/admin/accounts',
       tone: 'info',
