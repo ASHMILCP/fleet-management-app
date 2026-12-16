@@ -239,6 +239,7 @@ export default function DriverDashboard() {
       try {
         await FleetStore.syncOfflineQueueAsync();
       } finally {
+        FleetStore.markDataChanged();
         setIsSyncingQueue(false);
         setRefreshIndex((prev) => prev + 1);
       }
@@ -267,6 +268,7 @@ export default function DriverDashboard() {
   };
 
   const handleStateChange = () => {
+    FleetStore.markDataChanged();
     setRefreshIndex((prev) => prev + 1);
   };
 
@@ -408,7 +410,9 @@ export default function DriverDashboard() {
       tone: 'warn',
     });
   }
-  for (const d of pastDays.filter((x) => x.day_type === 'UBER' && Number(x.uber_earnings || 0) === 0).slice(-2)) {
+  for (const d of pastDays
+    .filter((x) => x.day_type === 'UBER' && !x.has_uber_entry && Number(x.uber_earnings || 0) === 0)
+    .slice(-2)) {
     const canEdit = d.date === yesterdayIST;
     todoItems.push({
       key: `uber-${d.date}`,
@@ -736,7 +740,7 @@ export default function DriverDashboard() {
             className="min-h-[54px] px-3 py-3 rounded-2xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-950 font-bold text-xs flex items-center justify-center gap-2 active:scale-95 transition-all"
           >
             <CalendarOff className="w-4 h-4 text-orange-600 shrink-0" />
-            <span className="truncate">Apply leave</span>
+            <span className="truncate">{t.applyLeaveBtn}</span>
           </button>
 
           <button
@@ -748,7 +752,7 @@ export default function DriverDashboard() {
             className="min-h-[54px] px-3 py-3 rounded-2xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-950 font-bold text-xs flex items-center justify-center gap-2 active:scale-95 transition-all"
           >
             <Clock className="w-4 h-4 text-indigo-600 shrink-0" />
-            <span className="truncate">Regularise a day</span>
+            <span className="truncate">{t.regulariseDayBtn}</span>
           </button>
         </div>
       </div>

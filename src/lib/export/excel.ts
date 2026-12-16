@@ -94,8 +94,9 @@ export function exportToExcel(items: DetailedReportItem[], filename: string = 'f
     { wch: 14 }, // Rate/KM
     { wch: 18 }, // Gross Earnings
     { wch: 16 }, // Fuel Amount (₹)
+    { wch: 16 }, // Uber Rent (₹)
     { wch: 16 }, // Fuel Cost/KM (₹)
-    { wch: 16 }, // Net Profit (₹)
+    { wch: 24 }, // Net Margin (₹)
     { wch: 30 }, // Notes
   ];
 
@@ -292,3 +293,57 @@ export function exportServiceLogsToExcel(
 }
 
 
+
+
+export function exportDriverExpensesToExcel(
+  items: Array<{
+    expense_date: string;
+    driver_name: string;
+    vehicle_reg: string;
+    category: string;
+    amount: number;
+    status: string;
+    bill_number?: string | null;
+    notes?: string | null;
+  }>,
+  filename: string = 'driver-expenses-report.xlsx'
+) {
+  if (!items || items.length === 0) {
+    alert('No driver expense records available to export');
+    return;
+  }
+  const rows = items.map((e) => ({
+    Date: e.expense_date,
+    Driver: e.driver_name,
+    Vehicle: e.vehicle_reg,
+    Category: e.category,
+    'Amount (₹)': Number(e.amount || 0),
+    Status: e.status,
+    'Bill Ref': e.bill_number || '',
+    Notes: e.notes || '',
+  }));
+  rows.push({
+    Date: 'TOTAL',
+    Driver: `${items.length} Records`,
+    Vehicle: '',
+    Category: '',
+    'Amount (₹)': items.reduce((s, e) => s + Number(e.amount || 0), 0),
+    Status: '',
+    'Bill Ref': '',
+    Notes: '',
+  });
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = [
+    { wch: 12 },
+    { wch: 22 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 12 },
+    { wch: 18 },
+    { wch: 30 },
+  ];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Driver Expenses');
+  XLSX.writeFile(wb, filename);
+}

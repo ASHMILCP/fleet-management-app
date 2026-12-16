@@ -126,7 +126,10 @@ export const ReportServiceIssueDialog: React.FC<ReportServiceIssueDialogProps> =
       data.notes || '',
     ].filter(Boolean);
     if (extraParts.length > 0) {
-      setNote(extraParts.join(' | '));
+      setNote((prev) => {
+        const scanned = extraParts.join(' | ');
+        return prev && prev.trim() ? `${prev.trim()} | ${scanned}` : scanned;
+      });
       filled.add('notes');
     }
     if (filled.size > 0) {

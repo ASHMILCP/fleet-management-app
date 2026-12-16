@@ -50,7 +50,8 @@ function formatShortDayMonth(dateStr: string): string {
 
 export default function DriverMyEarningsPage() {
   const router = useRouter();
-  const { t } = useDriverLang();
+  const { lang, t } = useDriverLang();
+  const L = (en: string, ml: string) => (lang === 'ml' ? ml : en);
   const [user, setUser] = useState<Profile | null>(null);
   const [month, setMonth] = useState<string>(getTodayDateIST().slice(0, 7));
   const [layout, setLayout] = useState<EarningsLayoutPreference>('minimal');
@@ -119,6 +120,7 @@ export default function DriverMyEarningsPage() {
 
   const handleToggleLayout = async () => {
     if (!user?.id || savingLayout) return;
+    const prev = layout;
     const next: EarningsLayoutPreference = layout === 'minimal' ? 'detailed' : 'minimal';
     setLayout(next);
     if (typeof window !== 'undefined') {
@@ -126,13 +128,19 @@ export default function DriverMyEarningsPage() {
     }
     setSavingLayout(true);
     try {
-      await fetch('/api/driver/preferences', {
+      const res = await fetch('/api/driver/preferences', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ earnings_layout: next }),
       });
+      if (!res.ok) {
+        throw new Error('Could not save view preference to server');
+      }
     } catch {
-      // ignore network failure cleanly; local cache holds latest choice
+      setLayout(prev);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(`fleet_earnings_layout_${user.id}`, prev);
+      }
     } finally {
       setSavingLayout(false);
     }
@@ -218,10 +226,10 @@ export default function DriverMyEarningsPage() {
             </div>
             <p className="text-xs font-semibold text-[#b45309]">
               {!(today.is_on_shift || Number(today.uber_earnings || 0) > 0)
-                ? 'Start an Uber shift to earn incentive today'
+                ? L('Start an Uber shift to earn incentive today', 'ഇൻസെന്റീവ് നേടാൻ Uber ഷിഫ്റ്റ് തുടങ്ങുക')
                 : today.next_pct !== null
-                ? `${formatINRWhole(today.amount_to_next)} more to reach ${today.next_pct}%`
-                : `Top ${today.current_pct}% slab reached`}
+                ? L(`${formatINRWhole(today.amount_to_next)} more to reach ${today.next_pct}%`, `${today.next_pct}% ആകാൻ ${formatINRWhole(today.amount_to_next)} കൂടി വേണം`)
+                : L(`Top ${today.current_pct}% slab reached`, `ഏറ്റവും ഉയർന്ന ${today.current_pct}% സ്ലാബിൽ എത്തി`)}
             </p>
           </div>
 
@@ -230,7 +238,7 @@ export default function DriverMyEarningsPage() {
           {/* One-line Monthly Bonus Status */}
           <div className="flex items-center justify-between py-1 text-sm">
             <span className="text-[#475569] font-medium">
-              {formatINRWhole(plan.monthly_bonus)} monthly bonus
+              {formatINRWhole(plan.monthly_bonus)} {L('monthly bonus', 'മാസ ബോണസ്')}
             </span>
             <span
               className={`font-bold ${
@@ -295,7 +303,7 @@ export default function DriverMyEarningsPage() {
       {/* Header */}
       <div className="flex items-center justify-between gap-3">
         <div>
-          <p className="text-xs font-medium text-[#475569]">Hi {firstName}</p>
+          <p className="text-xs font-medium text-[#475569]">{L(`Hi ${firstName}`, `നമസ്കാരം ${firstName}`)}</p>
           <h1 className="text-[22px] leading-tight font-extrabold text-[#0f172a]">
             {t.myEarningsTitle}
           </h1>
@@ -328,7 +336,7 @@ export default function DriverMyEarningsPage() {
         <div className="flex items-center justify-between gap-2">
           <span className="text-sm font-bold text-[#0f172a]">
             {t.todayLabel} &middot;{' '}
-            {today.day_type === 'NAVY' ? t.navyDutyLabel : 'Uber day'}
+            {today.day_type === 'NAVY' ? t.navyDutyLabel : L('Uber day', 'Uber ദിവസം')}
           </span>
           {today.is_on_shift ? (
             <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#dcfce7] text-[#166534]">
@@ -336,7 +344,7 @@ export default function DriverMyEarningsPage() {
             </span>
           ) : (
             <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-[#475569]">
-              {today.uber_earnings > 0 ? 'Logged' : t.offDuty}
+              {today.uber_earnings > 0 ? L('Logged', 'രേഖപ്പെടുത്തി') : t.offDuty}
             </span>
           )}
         </div>
@@ -375,8 +383,14 @@ export default function DriverMyEarningsPage() {
         {/* Tip Panel (#fff7ed bg, #7c2d12 text) */}
         <div className="bg-[#fff7ed] text-[#7c2d12] rounded-[12px] px-3.5 py-2.5 text-xs font-semibold leading-snug">
           {today.next_pct !== null
-            ? `${formatINRWhole(today.amount_to_next)} more and every extra rupee pays you ${today.next_pct}%`
-            : `Every extra rupee pays you ${today.current_pct}% (top slab reached)`}
+            ? L(
+                `${formatINRWhole(today.amount_to_next)} more and every extra rupee pays you ${today.next_pct}%`,
+                `${formatINRWhole(today.amount_to_next)} കൂടി ആയാൽ അധിക തുകയ്ക്ക് ${today.next_pct}% ലഭിക്കും`
+              )
+            : L(
+                `Every extra rupee pays you ${today.current_pct}% (top slab reached)`,
+                `അധിക വരുമാനത്തിന് ${today.current_pct}% ലഭിക്കും (ഉയർന്ന സ്ലാബ്)`
+              )}
         </div>
       </div>
 
@@ -384,7 +398,7 @@ export default function DriverMyEarningsPage() {
       <div className="fp-card space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-sm font-bold text-[#0f172a]">
-            {formatINRWhole(plan.monthly_bonus)} monthly bonus
+            {formatINRWhole(plan.monthly_bonus)} {L('monthly bonus', 'മാസ ബോണസ്')}
           </span>
           <span
             className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
@@ -397,7 +411,7 @@ export default function DriverMyEarningsPage() {
           </span>
         </div>
 
-        <p className="text-xs text-[#475569]">Paid once a month with salary</p>
+        <p className="text-xs text-[#475569]">{L('Paid once a month with salary', 'ശമ്പളത്തോടൊപ്പം മാസത്തിൽ ഒരിക്കൽ')}</p>
 
         <div className="flex items-center gap-2 pt-0.5 text-xs font-semibold text-[#0f172a]">
           {totals.lop_days === 0 ? (
@@ -405,16 +419,18 @@ export default function DriverMyEarningsPage() {
           ) : (
             <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           )}
-          <span>No LOP days this month</span>
+          <span>{L('No LOP days this month', 'ഈ മാസം LOP ദിവസം ഇല്ല')}</span>
         </div>
       </div>
 
       {/* 4. Leave & Regularisation Card */}
       <div className="fp-card space-y-3">
         <div className="text-xs font-semibold text-[#0f172a]">
-          Paid leave used {totals.paid_leave_days} of {totals.paid_leaves_allowed} &middot; LOP{' '}
-          {totals.lop_days} day{totals.lop_days === 1 ? '' : 's'} (&minus;
-          {formatINRWhole(totals.lop_deduction)})
+          {L(
+            `Paid leave used ${totals.paid_leave_days} of ${totals.paid_leaves_allowed} · LOP ${totals.lop_days} day${totals.lop_days === 1 ? '' : 's'}`,
+            `ശമ്പള ലീവ് ${totals.paid_leaves_allowed}-ൽ ${totals.paid_leave_days} · LOP ${totals.lop_days} ദിവസം`
+          )}{' '}
+          (&minus;{formatINRWhole(totals.lop_deduction)})
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
@@ -464,16 +480,16 @@ export default function DriverMyEarningsPage() {
             {insights.best_day ? formatINRWhole(insights.best_day.uber_earnings) : '₹0'}
           </p>
           <p className="text-xs text-[#475569]">
-            {insights.best_day ? formatShortDayMonth(insights.best_day.date) : 'No days yet'}
+            {insights.best_day ? formatShortDayMonth(insights.best_day.date) : L('No days yet', 'ദിവസങ്ങൾ ഇല്ല')}
           </p>
         </div>
 
         <div className="fp-card space-y-1">
           <p className="text-xs font-medium text-[#475569]">{t.loggingStreakLabel}</p>
           <p className="text-[22px] leading-tight font-extrabold text-[#0f172a] tabular-nums">
-            {insights.logging_streak} day{insights.logging_streak === 1 ? '' : 's'}
+            {insights.logging_streak} {L(`day${insights.logging_streak === 1 ? '' : 's'}`, 'ദിവസം')}
           </p>
-          <p className="text-xs text-[#475569]">Keep it going</p>
+          <p className="text-xs text-[#475569]">{L('Keep it going', 'തുടരുക')}</p>
         </div>
       </div>
 
@@ -483,7 +499,7 @@ export default function DriverMyEarningsPage() {
           {t.recentDaysLabel}
         </h2>
         {recentWorkedDays.length === 0 ? (
-          <p className="text-xs text-[#475569]">No completed shifts yet this month.</p>
+          <p className="text-xs text-[#475569]">{L('No completed shifts yet this month.', 'ഈ മാസം പൂർത്തിയായ ഷിഫ്റ്റുകൾ ഇല്ല.')}</p>
         ) : (
           <div className="divide-y divide-[#e2e8f0]">
             {recentWorkedDays.map((day) => (
@@ -495,15 +511,15 @@ export default function DriverMyEarningsPage() {
                     </span>
                     {day.is_regularised && (
                       <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
-                        Regularised
+                        {L('Regularised', 'റെഗുലറൈസ് ചെയ്തു')}
                       </span>
                     )}
                   </div>
                   <p className="text-xs text-[#475569]">
                     {day.day_type === 'NAVY'
                       ? day.uber_earnings > 0
-                        ? `Navy + evening Uber · ${formatINRWhole(day.uber_earnings)}`
-                        : 'Navy duty'
+                        ? `${L('Navy + evening Uber', 'നേവി + വൈകുന്നേരം Uber')} · ${formatINRWhole(day.uber_earnings)}`
+                        : L('Navy duty', 'നേവി ഡ്യൂട്ടി')
                       : `Uber · ${formatINRWhole(day.uber_earnings)}`}
                   </p>
                 </div>

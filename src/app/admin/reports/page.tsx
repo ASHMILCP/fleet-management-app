@@ -28,6 +28,7 @@ import {
   exportLoginDetailsToExcel,
   exportOdometerLogsToExcel,
   exportServiceLogsToExcel,
+  exportDriverExpensesToExcel,
 } from '@/lib/export/excel';
 import {
   exportToCSV,
@@ -35,6 +36,7 @@ import {
   exportLoginDetailsToCSV,
   exportOdometerLogsToCSV,
   exportServiceLogsToCSV,
+  exportDriverExpensesToCSV,
 } from '@/lib/export/csv';
 import {
   exportToPDF,
@@ -42,6 +44,7 @@ import {
   exportLoginDetailsToPDF,
   exportOdometerLogsToPDF,
   exportServiceLogsToPDF,
+  exportDriverExpensesToPDF,
 } from '@/lib/export/pdf';
 import { subscribeToDutyNotifications } from '@/lib/notifications';
 import { Card } from '@/components/ui/Card';
@@ -195,6 +198,7 @@ export default function AdminReportsPage() {
       console.error('Error refreshing report data:', err);
     } finally {
       setIsRefreshing(false);
+      setPayRefreshTick((t) => t + 1);
     }
   };
 
@@ -385,14 +389,21 @@ export default function AdminReportsPage() {
   const isWholeMonth =
     startDate === `${payMonth}-01` &&
     endDate.slice(0, 7) === payMonth &&
-    (endDate === payMonthLastDay || (payMonth === today.slice(0, 7) && endDate === today));
+    (endDate === payMonthLastDay || (payMonth === today.slice(0, 7) && endDate === today)) &&
+    selectedCompanyId === 'ALL' &&
+    selectedDutyType === 'ALL';
   const [periodDriverPay, setPeriodDriverPay] = useState<number | null>(null);
+  const [payRefreshTick, setPayRefreshTick] = useState<number>(0);
   useEffect(() => {
     if (!isWholeMonth) {
       setPeriodDriverPay(null);
       return;
     }
-    const ids = selectedDriverId !== 'ALL' ? [selectedDriverId] : drivers.map((d) => d.id);
+    const scopedDrivers =
+      selectedDriverId !== 'ALL'
+        ? drivers.filter((d) => d.id === selectedDriverId)
+        : drivers.filter((d) => d.is_active !== false);
+    const ids = scopedDrivers.map((d) => d.id);
     if (!ids.length) return;
     let alive = true;
     Promise.all(
@@ -407,14 +418,17 @@ export default function AdminReportsPage() {
         .filter((j: any) => j?.totals)
         .map(
           (j: any) =>
-            Number(j.totals.salary_earned || 0) + Number(j.totals.incentives || 0) + Number(j.totals.reimbursements || 0)
+            Number(j.totals.salary_earned || 0) +
+            Number(j.totals.incentives || 0) +
+            Number(j.totals.bonus_amount || 0) +
+            Number(j.totals.reimbursements || 0)
         );
       setPeriodDriverPay(vals.length ? parseFloat(vals.reduce((x, y) => x + y, 0).toFixed(2)) : null);
     });
     return () => {
       alive = false;
     };
-  }, [isWholeMonth, payMonth, selectedDriverId, drivers]);
+  }, [isWholeMonth, payMonth, selectedDriverId, drivers, payRefreshTick]);
 
   // Aggregate metrics - Working Hours
   const totalWorkingMinutes = useMemo(
@@ -472,9 +486,9 @@ export default function AdminReportsPage() {
   };
 
   const handleSetLast7Days = () => {
-    const d = new Date();
-    d.setDate(d.getDate() - 7);
-    setStartDate(d.toISOString().split('T')[0]);
+    const [y, m, d] = today.split('-').map(Number);
+    const start = new Date(Date.UTC(y, m - 1, d - 7)).toISOString().split('T')[0];
+    setStartDate(start);
     setEndDate(today);
   };
 
@@ -701,11 +715,11 @@ export default function AdminReportsPage() {
       if (startDate && e.expense_date < startDate) return false;
       if (endDate && e.expense_date > endDate) return false;
       if (selectedDriverId !== 'ALL' && e.driver_id !== selectedDriverId) return false;
-      if (selectedVehicleId !== 'ALL' && e.vehicle_id !== selectedVehicleId) return false;
+      if (activeTab === 'odometer' && selectedVehicleId !== 'ALL' && e.vehicle_id !== selectedVehicleId) return false;
       if (expenseStatusFilter !== 'ALL' && e.status !== expenseStatusFilter) return false;
       return true;
     });
-  }, [rawExpenses, startDate, endDate, selectedDriverId, selectedVehicleId, expenseStatusFilter]);
+  }, [rawExpenses, startDate, endDate, selectedDriverId, selectedVehicleId, activeTab, expenseStatusFilter]);
 
   const expenseKpis = useMemo(() => {
     let pendingCount = 0;
@@ -716,7 +730,7 @@ export default function AdminReportsPage() {
       if (startDate && e.expense_date < startDate) continue;
       if (endDate && e.expense_date > endDate) continue;
       if (selectedDriverId !== 'ALL' && e.driver_id !== selectedDriverId) continue;
-      if (selectedVehicleId !== 'ALL' && e.vehicle_id !== selectedVehicleId) continue;
+      if (activeTab === 'odometer' && selectedVehicleId !== 'ALL' && e.vehicle_id !== selectedVehicleId) continue;
       if (e.status === 'PENDING') {
         pendingCount += 1;
         pendingAmount += Number(e.amount || 0);
@@ -732,7 +746,7 @@ export default function AdminReportsPage() {
       approvedAmount: parseFloat(approvedAmount.toFixed(2)),
       rejectedCount,
     };
-  }, [rawExpenses, startDate, endDate, selectedDriverId, selectedVehicleId]);
+  }, [rawExpenses, startDate, endDate, selectedDriverId, selectedVehicleId, activeTab]);
 
   const driverMonthlyPayouts = useMemo(() => {
     const byDriver = new Map<
@@ -777,10 +791,10 @@ export default function AdminReportsPage() {
       if (startDate && i.report_date < startDate) return false;
       if (endDate && i.report_date > endDate) return false;
       if (selectedDriverId !== 'ALL' && i.driver_id !== selectedDriverId) return false;
-      if (selectedVehicleId !== 'ALL' && i.vehicle_id !== selectedVehicleId) return false;
+      if (activeTab === 'odometer' && selectedVehicleId !== 'ALL' && i.vehicle_id !== selectedVehicleId) return false;
       return true;
     });
-  }, [rawServiceIssues, startDate, endDate, selectedDriverId, selectedVehicleId]);
+  }, [rawServiceIssues, startDate, endDate, selectedDriverId, selectedVehicleId, activeTab]);
 
   const handleReviewExpense = async (expense: DriverExpense, decision: 'APPROVED' | 'REJECTED') => {
     let reason: string | undefined;
@@ -851,6 +865,21 @@ export default function AdminReportsPage() {
     ? `${activeSelectedDriver.username || activeSelectedDriver.full_name.toLowerCase().replace(/\s+/g, '-')}-`
     : '';
 
+  const formatExpenseExportRows = () => {
+    const drvMap = new Map(drivers.map((d) => [d.id, d.full_name]));
+    const vehMap = new Map(vehicles.map((v) => [v.id, v.registration_number]));
+    return filteredExpenses.map((e) => ({
+      expense_date: e.expense_date,
+      driver_name: drvMap.get(e.driver_id) || 'Driver',
+      vehicle_reg: e.vehicle_id ? vehMap.get(e.vehicle_id) || '-' : '-',
+      category: e.expense_type,
+      amount: Number(e.amount || 0),
+      status: e.status,
+      bill_number: e.bill_number || null,
+      notes: e.note || null,
+    }));
+  };
+
   // Context-Aware Export handlers
   const handleExportExcel = () => {
     if (activeTab === 'hours') {
@@ -867,6 +896,11 @@ export default function AdminReportsPage() {
       exportServiceLogsToExcel(
         serviceRows,
         `service-history-${driverFilePrefix}${startDate}-to-${endDate}.xlsx`
+      );
+    } else if (activeTab === 'expenses') {
+      exportDriverExpensesToExcel(
+        formatExpenseExportRows(),
+        `driver-expenses-${driverFilePrefix}${startDate}-to-${endDate}.xlsx`
       );
     } else if (activeTab === 'logins') {
       exportLoginDetailsToExcel(
@@ -896,6 +930,11 @@ export default function AdminReportsPage() {
       exportServiceLogsToCSV(
         serviceRows,
         `service-history-${driverFilePrefix}${startDate}-to-${endDate}.csv`
+      );
+    } else if (activeTab === 'expenses') {
+      exportDriverExpensesToCSV(
+        formatExpenseExportRows(),
+        `driver-expenses-${driverFilePrefix}${startDate}-to-${endDate}.csv`
       );
     } else if (activeTab === 'logins') {
       exportLoginDetailsToCSV(
@@ -928,6 +967,12 @@ export default function AdminReportsPage() {
         serviceRows,
         filterCriteria,
         `service-history-${driverFilePrefix}${startDate}-to-${endDate}.pdf`
+      );
+    } else if (activeTab === 'expenses') {
+      exportDriverExpensesToPDF(
+        formatExpenseExportRows(),
+        filterCriteria,
+        `driver-expenses-${driverFilePrefix}${startDate}-to-${endDate}.pdf`
       );
     } else if (activeTab === 'logins') {
       exportLoginDetailsToPDF(
@@ -1375,7 +1420,7 @@ export default function AdminReportsPage() {
           {
             label: 'Driver pay',
             value: periodDriverPay !== null ? formatCurrencyINR(periodDriverPay) : '—',
-            note: periodDriverPay !== null ? 'Salary earned + incentives + reimbursements' : 'Pick This month or Last month to see',
+            note: periodDriverPay !== null ? 'Salary + incentives + bonus + reimbursements' : 'Pick This/Last month (All Modes)',
           },
           {
             label: 'Net profit',
@@ -1383,11 +1428,11 @@ export default function AdminReportsPage() {
             note: net !== null ? 'Income − running costs − driver pay' : `Before driver pay: ${formatCurrencyINR(netProfit)}`,
             tone: net !== null && net < 0 ? 'text-rose-700' : 'text-fp-text',
           },
-          { label: 'Distance', value: `${totalKm.toFixed(0)} km`, note: 'From odometer readings' },
+          { label: 'Distance', value: `${displayTotalKm.toFixed(0)} km`, note: useOdometerDistance ? 'From odometer readings' : 'From logged trips' },
           {
             label: 'Fuel cost per km',
-            value: totalKm > 0 ? `${formatCurrencyINR(totalFuel / totalKm)}` : '—',
-            note: 'Fuel ÷ distance',
+            value: avgCostPerKm > 0 ? `${formatCurrencyINR(avgCostPerKm)}` : '—',
+            note: 'Fuel ÷ odometer distance',
           },
         ];
         return (

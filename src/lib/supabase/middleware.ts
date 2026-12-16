@@ -66,32 +66,47 @@ export async function updateSession(request: NextRequest) {
     return supabaseResponse;
   }
 
-  // Authoritative role & active check from public.profiles
-  const { data: profile } = await supabase
+  // Authoritative role & active check strictly from public.profiles (never fall back to mutable user_metadata.role)
+  let { data: profile } = await supabase
     .from('profiles')
-    .select('role, status')
+    .select('role, status, is_active')
     .eq('id', user.id)
     .maybeSingle();
 
-  const isInactive = profile?.status && profile.status !== 'ACTIVE';
-  if (isInactive) {
+  if (!profile) {
+    // Fallback query if schema uses only status (without is_active) or only is_active (without status)
+    const fallback = await supabase
+      .from('profiles')
+      .select('role, status')
+      .eq('id', user.id)
+      .maybeSingle();
+    if (fallback.data) {
+      profile = { ...fallback.data, is_active: true };
+    }
+  }
+
+  if (
+    !profile ||
+    (profile.status && profile.status !== 'ACTIVE') ||
+    profile.is_active === false
+  ) {
     if (isAdminApiPath) {
-      return NextResponse.json({ error: 'Account deactivated' }, { status: 403 });
+      return NextResponse.json({ error: 'Account inactive or profile missing' }, { status: 403 });
+    }
+    if (pathname === '/login') {
+      // Allow /login to render error state without creating a redirect loop
+      return supabaseResponse;
     }
     if (isProtectedPath || pathname === '/') {
       const url = request.nextUrl.clone();
       url.pathname = '/login';
-      url.searchParams.set('error', 'inactive');
+      url.searchParams.set('error', !profile ? 'missing_profile' : 'inactive');
       return NextResponse.redirect(url);
     }
     return supabaseResponse;
   }
 
-  const userRole =
-    profile?.role ||
-    (user.app_metadata?.role as string | undefined) ||
-    (user.user_metadata?.role as string | undefined) ||
-    'DRIVER';
+  const userRole: 'ADMIN' | 'DRIVER' = profile.role === 'ADMIN' ? 'ADMIN' : 'DRIVER';
 
   if (isAdminApiPath && userRole !== 'ADMIN') {
     return NextResponse.json({ error: 'Admin access required' }, { status: 403 });

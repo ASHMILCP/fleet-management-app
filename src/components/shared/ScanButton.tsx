@@ -8,6 +8,7 @@ import {
   ScanFormType,
   ScanResultMap,
 } from '@/lib/scan';
+import { useDriverLang } from '@/lib/i18n/driver';
 import { Camera, Loader2, AlertTriangle, Sparkles, Upload } from 'lucide-react';
 
 export interface SecondaryScanConfig<S extends ScanFormType = ScanFormType> {
@@ -42,6 +43,8 @@ export function ScanButton<T extends ScanFormType = ScanFormType>({
   secondaryScan,
   onFallbackToManual,
 }: ScanButtonProps<T>) {
+  const { lang } = useDriverLang();
+  const L = (en: string, ml: string) => (lang === 'ml' ? ml : en);
   // AI scan is the default way to enter data; manual is the fallback (offline, scan failed, or driver's choice)
   const defaultMode = (): 'manual' | 'scan' =>
     typeof navigator !== 'undefined' && navigator.onLine === false ? 'manual' : 'scan';
@@ -104,8 +107,19 @@ export function ScanButton<T extends ScanFormType = ScanFormType>({
         return;
       }
 
+      const values = Object.values(json.data as Record<string, unknown>);
+      const anyNonNull = values.some((v) => v !== null && v !== undefined && v !== '');
+      if (!anyNonNull) {
+        setScanError('Could not read fields clearly from the photo — please enter values manually.');
+        setMode('manual');
+        return;
+      }
+
       callback(json.data as ScanResultMap[F]);
-      setMode('manual');
+      // Keep Scan panel open if a secondaryScan button (e.g., Odometer Meter) exists and primary was just scanned
+      if (!(secondaryScan && (targetFormType as string) === (formType as string))) {
+        setMode('manual');
+      }
     } catch {
       handleUnavailableFallback();
     } finally {
@@ -129,7 +143,7 @@ export function ScanButton<T extends ScanFormType = ScanFormType>({
               : 'text-slate-700 hover:bg-amber-50 hover:text-amber-900'
           }`}
         >
-          <span>📷 Scan with AI</span>
+          <span>{L('📷 Scan with AI', '📷 AI വഴി സ്കാൻ ചെയ്യുക')}</span>
         </button>
 
         <button
@@ -144,7 +158,7 @@ export function ScanButton<T extends ScanFormType = ScanFormType>({
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <span>✏️ Enter manually</span>
+          <span>{L('✏️ Enter manually', '✏️ നേരിട്ട് നൽകുക')}</span>
         </button>
       </div>
 
@@ -213,12 +227,12 @@ export function ScanButton<T extends ScanFormType = ScanFormType>({
               {isScanning ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Scanning with AI...</span>
+                  <span>{L('Scanning with AI...', 'AI വഴി സ്കാൻ ചെയ്യുന്നു...')}</span>
                 </>
               ) : (
                 <>
                   <Camera className="w-4 h-4" />
-                  <span>{primaryScanLabel || 'Open Camera & Scan'}</span>
+                  <span>{primaryScanLabel || L('Open Camera & Scan', 'ക്യാമറ തുറന്ന് സ്കാൻ ചെയ്യുക')}</span>
                 </>
               )}
             </button>

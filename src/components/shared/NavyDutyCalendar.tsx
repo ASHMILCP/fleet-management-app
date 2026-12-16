@@ -451,7 +451,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     return () => {
       alive = false;
     };
-  }, [isAdmin]);
+  }, [isAdmin, viewMonth]);
   const isLockedDate = (d: string | null) => Boolean(d && lockedMonths.has(d.slice(0, 7)));
 
   const handleOpenDate = (dateStr: string) => {
@@ -944,7 +944,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                 : info?.type === 'PAID_LEAVE'
                 ? 'Paid leave'
                 : info?.type === 'LOP'
-                ? 'LOP (₹500 cut)'
+                ? 'LOP (Loss of Pay)'
                 : activeDate === todayIST
                 ? 'Today'
                 : 'Upcoming';

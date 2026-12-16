@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient, requireAdminSession } from '@/lib/supabase/admin';
+import { isMonthLocked, lockedMessage } from '@/lib/server/monthLock';
 import {
   DEFAULT_NAVY_EVENING_RULES,
   DEFAULT_UBER_DAY_SLABS,
@@ -128,6 +129,9 @@ export async function POST(req: NextRequest) {
     };
 
     const adminClient = createAdminClient();
+    if (await isMonthLocked(adminClient, effectiveFrom)) {
+      return NextResponse.json({ error: lockedMessage(effectiveFrom) }, { status: 423 });
+    }
     const { data, error } = await adminClient
       .from('driver_pay_plans')
       .upsert(
@@ -173,6 +177,14 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'id is required' }, { status: 400 });
     }
     const adminClient = createAdminClient();
+    const { data: existingPlan } = await adminClient
+      .from('driver_pay_plans')
+      .select('effective_from')
+      .eq('id', id)
+      .maybeSingle();
+    if (existingPlan?.effective_from && (await isMonthLocked(adminClient, existingPlan.effective_from))) {
+      return NextResponse.json({ error: lockedMessage(existingPlan.effective_from) }, { status: 423 });
+    }
     const { error } = await adminClient.from('driver_pay_plans').delete().eq('id', id);
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 400 });

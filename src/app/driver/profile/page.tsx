@@ -105,19 +105,24 @@ export default function DriverProfilePage() {
 
   const handleLayoutPreferenceChange = async (next: EarningsLayoutPreference) => {
     if (!user?.id || savingPref) return;
+    const prev = earningsLayout;
     setEarningsLayout(next);
     if (typeof window !== 'undefined') {
       localStorage.setItem(`fleet_earnings_layout_${user.id}`, next);
     }
     setSavingPref(true);
     try {
-      await fetch('/api/driver/preferences', {
+      const res = await fetch('/api/driver/preferences', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ earnings_layout: next }),
       });
+      if (!res.ok) throw new Error('Save failed');
     } catch {
-      // ignore offline
+      setEarningsLayout(prev);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(`fleet_earnings_layout_${user.id}`, prev);
+      }
     } finally {
       setSavingPref(false);
     }
@@ -226,58 +231,58 @@ export default function DriverProfilePage() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Card className="p-5 space-y-3">
           <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <IndianRupee className="w-4 h-4 text-emerald-600" /> Your Active Pay Plan
+            <IndianRupee className="w-4 h-4 text-emerald-600" /> {lang === 'ml' ? 'നിങ്ങളുടെ പേ പ്ലാൻ' : 'Your Active Pay Plan'}
           </h2>
           {plan ? (
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <p className="text-slate-500">Monthly Salary</p>
+                <p className="text-slate-500">{lang === 'ml' ? 'മാസ ശമ്പളം' : 'Monthly Salary'}</p>
                 <p className="text-base font-black text-slate-900">{formatCurrencyINR(plan.monthly_salary)}</p>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <p className="text-slate-500">Attendance Bonus</p>
+                <p className="text-slate-500">{lang === 'ml' ? 'അറ്റൻഡൻസ് ബോണസ്' : 'Attendance Bonus'}</p>
                 <p className="text-base font-black text-emerald-700">{formatCurrencyINR(plan.monthly_bonus)}</p>
-                <p className="text-[10px] text-slate-500">If 0 LOP days</p>
+                <p className="text-[10px] text-slate-500">{lang === 'ml' ? 'LOP 0 ആണെങ്കിൽ' : 'If 0 LOP days'}</p>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <p className="text-slate-500">Paid Leaves / Month</p>
-                <p className="text-base font-black text-slate-900">{plan.paid_leaves} days</p>
-                <p className="text-[10px] text-slate-500">No carry over</p>
+                <p className="text-slate-500">{lang === 'ml' ? 'ശമ്പളത്തോടുകൂടിയ ലീവ് / മാസം' : 'Paid Leaves / Month'}</p>
+                <p className="text-base font-black text-slate-900">{plan.paid_leaves} {lang === 'ml' ? 'ദിവസം' : 'days'}</p>
+                <p className="text-[10px] text-slate-500">{lang === 'ml' ? 'അടുത്ത മാസത്തേക്ക് കയറില്ല' : 'No carry over'}</p>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <p className="text-slate-500">LOP Deduction</p>
-                <p className="text-base font-black text-rose-700">{formatCurrencyINR(plan.lop_per_day)} / day</p>
+                <p className="text-slate-500">{lang === 'ml' ? 'LOP കുറവ്' : 'LOP Deduction'}</p>
+                <p className="text-base font-black text-rose-700">{formatCurrencyINR(plan.lop_per_day)} / {lang === 'ml' ? 'ദിവസം' : 'day'}</p>
               </div>
             </div>
           ) : (
-            <p className="text-xs text-slate-500">Standard fleet pay plan active.</p>
+            <p className="text-xs text-slate-500">{lang === 'ml' ? 'സ്റ്റാൻഡേർഡ് പേ പ്ലാൻ സജീവമാണ്.' : 'Standard fleet pay plan active.'}</p>
           )}
         </Card>
 
         <Card className="p-5 space-y-3">
           <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-blue-600" /> Monthly Quotas ({month})
+            <ShieldCheck className="w-4 h-4 text-blue-600" /> {lang === 'ml' ? 'മാസ ക്വാട്ടകൾ' : 'Monthly Quotas'} ({month})
           </h2>
           <div className="space-y-2.5 text-xs">
             <div className="p-3 rounded-xl bg-orange-50 border border-orange-200 flex items-center justify-between">
-              <span className="font-bold text-orange-950">Paid leave left this month</span>
+              <span className="font-bold text-orange-950">{lang === 'ml' ? 'ഈ മാസം ബാക്കിയുള്ള ശമ്പള ലീവ്' : 'Paid leave left this month'}</span>
               <Badge variant="warning" size="sm">
-                {leaveQuota.remaining_paid} of {leaveQuota.allowed}
+                {leaveQuota.remaining_paid} / {leaveQuota.allowed}
               </Badge>
             </div>
             <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-between">
-              <span className="font-bold text-indigo-950">Regularisations left this month</span>
+              <span className="font-bold text-indigo-950">{lang === 'ml' ? 'ഈ മാസം ബാക്കിയുള്ള റെഗുലറൈസേഷൻ' : 'Regularisations left this month'}</span>
               <Badge variant="info" size="sm">
-                {regQuota.remaining} of {regQuota.limit}
+                {regQuota.remaining} / {regQuota.limit}
               </Badge>
             </div>
             <p className="text-[11px] text-slate-500">
-              Regularisations apply only to past dates in this month (or the previous month before payroll approval).
+              {lang === 'ml' ? 'ഈ മാസത്തെ പഴയ തീയതികൾക്കോ അംഗീകരിക്കാത്ത കഴിഞ്ഞ മാസത്തെ തീയതികൾക്കോ മാത്രം.' : 'Regularisations apply only to past dates in this month (or the previous month before payroll approval).'}
             </p>
             <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-3">
               <div>
-                <span className="font-bold text-slate-900 block">My Earnings Screen View</span>
-                <span className="text-[11px] text-slate-500">Saved to your driver profile (default Minimal)</span>
+                <span className="font-bold text-slate-900 block">{lang === 'ml' ? 'വരുമാന സ്ക്രീൻ' : 'My Earnings Screen View'}</span>
+                <span className="text-[11px] text-slate-500">{lang === 'ml' ? 'പ്രൊഫൈലിൽ സേവ് ചെയ്യുന്നു' : 'Saved to your driver profile (default Minimal)'}</span>
               </div>
               <div className="flex rounded-xl border border-slate-200 bg-slate-100 p-1">
                 <button
@@ -290,7 +295,7 @@ export default function DriverProfilePage() {
                       : 'text-slate-600'
                   }`}
                 >
-                  Minimal
+                  {lang === 'ml' ? 'മിനിമൽ' : 'Minimal'}
                 </button>
                 <button
                   type="button"
@@ -302,7 +307,7 @@ export default function DriverProfilePage() {
                       : 'text-slate-600'
                   }`}
                 >
-                  Detailed
+                  {lang === 'ml' ? 'വിശദമായി' : 'Detailed'}
                 </button>
               </div>
             </div>
@@ -314,10 +319,10 @@ export default function DriverProfilePage() {
       <div id="requests" className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Card className="p-5">
           <h3 className="text-sm font-bold text-slate-900 mb-3 flex items-center gap-2">
-            <CalendarOff className="w-4 h-4 text-orange-600" /> Leave Applications
+            <CalendarOff className="w-4 h-4 text-orange-600" /> {lang === 'ml' ? 'ലീവ് അപേക്ഷകൾ' : 'Leave Applications'}
           </h3>
           {leaves.length === 0 ? (
-            <p className="text-xs text-slate-500">No leave requests submitted.</p>
+            <p className="text-xs text-slate-500">{lang === 'ml' ? 'ലീവ് അപേക്ഷകൾ ഒന്നും നൽകിയിട്ടില്ല.' : 'No leave requests submitted.'}</p>
           ) : (
             <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
               {leaves.map((l) => (
@@ -355,10 +360,10 @@ export default function DriverProfilePage() {
 
         <Card className="p-5">
           <h3 className="text-sm font-bold text-slate-900 mb-3 flex items-center gap-2">
-            <User className="w-4 h-4 text-indigo-600" /> Regularisation History
+            <User className="w-4 h-4 text-indigo-600" /> {lang === 'ml' ? 'റെഗുലറൈസേഷൻ ചരിത്രം' : 'Regularisation History'}
           </h3>
           {regs.length === 0 ? (
-            <p className="text-xs text-slate-500">No regularisation requests submitted.</p>
+            <p className="text-xs text-slate-500">{lang === 'ml' ? 'റെഗുലറൈസേഷൻ അപേക്ഷകൾ ഇല്ല.' : 'No regularisation requests submitted.'}</p>
           ) : (
             <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
               {regs.map((r) => (

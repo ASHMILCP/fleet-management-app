@@ -33,7 +33,8 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
   variant,
   onClick,
 }) => {
-  const { t } = useDriverLang();
+  const { lang, t } = useDriverLang();
+  const L = (en: string, ml: string) => (lang === 'ml' ? ml : en);
   const { totals, plan } = summary;
   const monthName = getMonthDisplayName(summary.month);
 
@@ -55,7 +56,7 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
         <div className="flex items-center justify-between gap-2 mb-2">
           <div>
             <span className="text-xs font-semibold text-[#475569] block">
-              {monthName} &middot; {totals.days_worked}/{totals.working_days_target} days
+              {monthName} &middot; {totals.days_worked}/{totals.working_days_target} {L('days', 'ദിവസം')}
             </span>
             <span className="text-[24px] leading-tight font-extrabold text-[#0f172a] tabular-nums">
               {formatINRWhole(totals.earned_so_far)}
@@ -63,7 +64,7 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
           </div>
           <div className="text-right">
             <span className="text-xs font-medium text-[#475569] block">
-              On track for {formatINRWhole(totals.projected_month_total)}
+              {L(`On track for ${formatINRWhole(totals.projected_month_total)}`, `പ്രതീക്ഷിക്കുന്ന മാസ വരുമാനം ${formatINRWhole(totals.projected_month_total)}`)}
             </span>
             <span className="inline-flex items-center gap-0.5 text-xs font-bold text-[#1d4ed8] mt-0.5">
               <span>{t.myEarningsTitle}</span>
@@ -103,7 +104,7 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
             </span>
           </div>
           <span>
-            {totals.payroll_approved ? 'Approved' : 'Estimated'}
+            {totals.payroll_approved ? L('Approved', 'അംഗീകരിച്ചു') : L('Estimated', 'ഏകദേശം')}
           </span>
         </div>
       </button>
@@ -119,7 +120,7 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
             {formatINRWhole(totals.earned_so_far)}
           </p>
           <p className="text-xs font-medium text-[#475569] mt-1">
-            On track for {formatINRWhole(totals.projected_month_total)}
+            {L(`On track for ${formatINRWhole(totals.projected_month_total)}`, `പ്രതീക്ഷിക്കുന്ന മാസ വരുമാനം ${formatINRWhole(totals.projected_month_total)}`)}
           </p>
         </div>
 
@@ -156,7 +157,7 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
         <p className="text-[11px] font-medium text-[#475569]">
           {totals.payroll_approved ? (
             <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#dcfce7] text-[#166534] font-bold">
-              Approved
+              {L('Approved', 'അംഗീകരിച്ചു')}
             </span>
           ) : (
             t.estimatedUntilApproved
@@ -170,9 +171,9 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
   return (
     <div className="bg-[#0f172a] text-white rounded-[20px] p-[18px] space-y-4">
       <div className="flex items-center justify-between gap-2 text-xs font-medium text-[#cbd5e1]">
-        <span>{monthName} so far</span>
+        <span>{L(`${monthName} so far`, `${monthName} ഇതുവരെ`)}</span>
         <span>
-          {totals.days_worked} of {totals.working_days_target} days worked
+          {L(`${totals.days_worked} of ${totals.working_days_target} days worked`, `${totals.working_days_target}-ൽ ${totals.days_worked} ദിവസം ജോലി ചെയ്തു`)}
         </span>
       </div>
 
@@ -198,9 +199,9 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
         </div>
 
         <div className="flex items-center justify-between gap-2 text-xs text-[#cbd5e1]">
-          <span>Earned {formatINRWhole(totals.earned_so_far)}</span>
+          <span>{L(`Earned ${formatINRWhole(totals.earned_so_far)}`, `ലഭിച്ചത് ${formatINRWhole(totals.earned_so_far)}`)}</span>
           <span>
-            On track for{' '}
+            {L('On track for', 'പ്രതീക്ഷിക്കുന്നത്')}{' '}
             <strong className="font-bold text-white">
               {formatINRWhole(totals.projected_month_total)}
             </strong>
@@ -248,7 +249,7 @@ export const MonthEarningsBarCard: React.FC<MonthEarningsBarCardProps> = ({
       <p className="text-[11px] font-medium text-[#cbd5e1]">
         {totals.payroll_approved ? (
           <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#dcfce7] text-[#166534] font-bold">
-            Approved
+            {L('Approved', 'അംഗീകരിച്ചു')}
           </span>
         ) : (
           t.estimatedUntilApproved

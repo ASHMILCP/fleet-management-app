@@ -93,6 +93,7 @@ export function exportToPDF(
       rate > 0 ? `₹${rate}` : '-',
       `₹${earnings.toFixed(2)}`,
       `₹${item.fuel_amount.toFixed(2)}`,
+      `₹${rentAmt.toFixed(2)}`,
       kmCost,
       `₹${net.toFixed(2)}`,
       item.notes || '-',
@@ -112,6 +113,7 @@ export function exportToPDF(
     '',
     `₹${totalEarnings.toFixed(2)}`,
     `₹${totalFuel.toFixed(2)}`,
+    `₹${totalUberRent.toFixed(2)}`,
     `₹${costPerKm}/km`,
     `₹${totalNet.toFixed(2)}`,
     `Fleet Avg: ₹${costPerKm}/KM`,
@@ -132,6 +134,7 @@ export function exportToPDF(
         'Rate/KM',
         'Gross (₹)',
         'Fuel (₹)',
+        'Rent (₹)',
         'Cost/KM',
         'Net (₹)',
         'Notes',
@@ -582,3 +585,63 @@ export function exportServiceLogsToPDF(
 }
 
 
+
+
+export function exportDriverExpensesToPDF(
+  items: Array<{
+    expense_date: string;
+    driver_name: string;
+    vehicle_reg: string;
+    category: string;
+    amount: number;
+    status: string;
+    bill_number?: string | null;
+    notes?: string | null;
+  }>,
+  filters?: ReportFilterCriteria,
+  filename: string = 'driver-expenses-report.pdf'
+) {
+  if (!items || items.length === 0) {
+    alert('No driver expense records available to export');
+    return;
+  }
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  doc.setFontSize(16);
+  doc.setTextColor(30, 41, 59);
+  doc.text('FLEET MANAGEMENT - DRIVER EXPENSES REPORT', 40, 40);
+  doc.setFontSize(10);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    filters ? `Date Range: ${filters.startDate} to ${filters.endDate} | Timezone: Asia/Kolkata (IST)` : 'Timezone: Asia/Kolkata (IST)',
+    40,
+    58
+  );
+  const totalAmt = items.reduce((s, e) => s + Number(e.amount || 0), 0);
+  const tableData = items.map((e) => [
+    e.expense_date,
+    e.driver_name,
+    e.vehicle_reg,
+    e.category,
+    `₹${Number(e.amount || 0).toFixed(2)}`,
+    e.status,
+    e.bill_number || '-',
+    e.notes || '-',
+  ]);
+  tableData.push(['TOTAL', `${items.length} Records`, '', '', `₹${totalAmt.toFixed(2)}`, '', '', '']);
+  autoTable(doc, {
+    startY: 75,
+    head: [['Date', 'Driver', 'Vehicle', 'Category', 'Amount (₹)', 'Status', 'Bill Ref', 'Notes']],
+    body: tableData,
+    theme: 'grid',
+    headStyles: { fillColor: [37, 99, 235], textColor: 255, fontStyle: 'bold', fontSize: 9 },
+    bodyStyles: { fontSize: 8, textColor: [51, 65, 85] },
+    margin: { left: 40, right: 40 },
+    didParseCell: function (data) {
+      if (data.row.index === tableData.length - 1) {
+        data.cell.styles.fontStyle = 'bold';
+        data.cell.styles.fillColor = [226, 232, 240];
+      }
+    },
+  });
+  doc.save(filename);
+}

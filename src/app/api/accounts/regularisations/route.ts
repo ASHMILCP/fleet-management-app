@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient, requireAdminSession } from '@/lib/supabase/admin';
+import { isMonthLocked, lockedMessage } from '@/lib/server/monthLock';
+import { recalculateOdometerChain } from '@/lib/odometer';
 import {
   syncFuelLogToLedger,
   syncNavyDayToLedger,
@@ -253,9 +255,18 @@ export async function POST(req: NextRequest) {
     }
     if (!Number.isFinite(startOdo) || startOdo < 0 || !Number.isFinite(endOdo) || endOdo < startOdo) {
       return NextResponse.json(
-        { error: 'End odometer must be a valid number >= Start odometer' },
+        { error: 'Odometer end must be >= start odometer (both >= 0)' },
         { status: 400 }
       );
+    }
+    if (uberEarnings !== null && (!Number.isFinite(uberEarnings) || uberEarnings < 0)) {
+      return NextResponse.json({ error: 'uber_earnings cannot be negative' }, { status: 400 });
+    }
+    if (cashCollected !== null && (!Number.isFinite(cashCollected) || cashCollected < 0)) {
+      return NextResponse.json({ error: 'cash_collected cannot be negative' }, { status: 400 });
+    }
+    if (fuelAmount !== null && (!Number.isFinite(fuelAmount) || fuelAmount < 0)) {
+      return NextResponse.json({ error: 'fuel_amount cannot be negative' }, { status: 400 });
     }
     if (dutyType === 'uber' && (uberEarnings === null || !Number.isFinite(uberEarnings) || uberEarnings < 0)) {
       return NextResponse.json(
@@ -286,6 +297,19 @@ export async function POST(req: NextRequest) {
     const prevMonth = getPreviousMonth(currentMonth);
 
     const adminClient = createAdminClient();
+    const { data: existingForDate } = await adminClient
+      .from('regularisation_requests')
+      .select('id, status')
+      .eq('driver_id', targetDriverId)
+      .eq('work_date', workDate)
+      .in('status', ['pending', 'approved'])
+      .limit(1);
+    if (existingForDate && existingForDate.length > 0) {
+      return NextResponse.json(
+        { error: `A regularisation request for ${workDate} is already ${existingForDate[0].status}.` },
+        { status: 400 }
+      );
+    }
     const [y, m] = workMonth.split('-').map(Number);
     const workMonthStart = `${workMonth}-01`;
     const workMonthEnd = `${workMonth}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
@@ -407,6 +431,9 @@ export async function PATCH(req: NextRequest) {
     if (regReq.status !== 'pending') {
       return NextResponse.json({ error: `Request is already ${regReq.status}` }, { status: 400 });
     }
+    if (action === 'approve' && (await isMonthLocked(adminClient, regReq.work_date))) {
+      return NextResponse.json({ error: lockedMessage(regReq.work_date) }, { status: 423 });
+    }
 
     const nowIso = new Date().toISOString();
     if (action === 'reject') {
@@ -486,9 +513,10 @@ export async function PATCH(req: NextRequest) {
 
       if (existingSess) {
         const sessDate = getDateISTFromTimestamp(existingSess.start_time);
+        const effectiveStartIso = sessDate !== regReq.work_date ? startIso : existingSess.start_time;
         const sessDuration = Math.max(
           0,
-          Math.round((new Date(endIso).getTime() - new Date(existingSess.start_time).getTime()) / 60000)
+          Math.round((new Date(endIso).getTime() - new Date(effectiveStartIso).getTime()) / 60000)
         );
         const updNavyRev =
           upperDutyType === 'NAVY' ? computeNavyRevenueServer(sessDuration) : null;
@@ -496,6 +524,7 @@ export async function PATCH(req: NextRequest) {
           .from('duty_sessions')
           .update({
             duty_type: upperDutyType,
+            ...(sessDate !== regReq.work_date ? { start_time: startIso } : {}),
             end_time: endIso,
             total_working_minutes: sessDuration || totalMinutes,
             odometer_start: Number(regReq.start_odometer),
@@ -518,10 +547,6 @@ export async function PATCH(req: NextRequest) {
           .eq('id', existingSess.id);
         if (sessUpdErr) {
           return NextResponse.json({ error: `Failed to close session: ${sessUpdErr.message}` }, { status: 400 });
-        }
-        // Also ensure work_date matches session start
-        if (sessDate !== regReq.work_date) {
-          // Keep existing session start_time date as anchor if it differed
         }
       } else {
         finalSessionId = null;
@@ -602,6 +627,32 @@ export async function PATCH(req: NextRequest) {
         },
         { onConflict: 'vehicle_id,log_date' }
       );
+
+      // Recalculate downstream odometer chain and update vehicles.current_odometer
+      const { data: vehLogs } = await adminClient
+        .from('vehicle_odometer_logs')
+        .select('*')
+        .eq('vehicle_id', vehicleId)
+        .order('log_date', { ascending: true });
+      if (vehLogs && vehLogs.length > 0) {
+        const chain = recalculateOdometerChain(vehLogs as any);
+        for (const ch of chain.changedLogs) {
+          await adminClient
+            .from('vehicle_odometer_logs')
+            .update({
+              opening_odometer: ch.opening_odometer ?? null,
+              daily_km: ch.daily_km,
+              updated_at: nowIso,
+            })
+            .eq('id', ch.id);
+        }
+        if (chain.latestClosingOdometer !== null) {
+          await adminClient
+            .from('vehicles')
+            .update({ current_odometer: chain.latestClosingOdometer, updated_at: nowIso })
+            .eq('id', vehicleId);
+        }
+      }
     }
 
     // Create trips & uber_earnings entries linked to this regularisation
@@ -666,54 +717,9 @@ export async function PATCH(req: NextRequest) {
         .select('id')
         .single();
 
-      await adminClient.from('trips').insert({
-        ...(uRow?.id ? { id: uRow.id } : {}),
-        driver_id: regReq.driver_id,
-        company_id: uberCompId,
-        vehicle_id: vehicleId,
-        duty_session_id: finalSessionId,
-        entered_km: 1,
-        trip_type: 'TWO_SIDE',
-        km_multiplier: 1,
-        total_km: earningsAmt,
-        trip_date: regReq.work_date,
-        trip_time: startTime24,
-        source: 'regularised',
-        regularisation_request_id: regReq.id,
-        entry_source: regReq.entry_source || 'manual',
-        notes: encodedNotes,
-      });
-
-      if (cashAmt > 0) {
-        const cashNotes = `[UBER_EARNINGS:${JSON.stringify({
-          amount: cashAmt,
-          cash_collected: cashAmt,
-          no_trips_today: false,
-          rides: 1,
-          category: 'CASH_COLLECTED',
-          notes: regNoteTag,
-        })}]`;
-        const { data: cRow } = await adminClient
-          .from('uber_earnings')
-          .insert({
-            driver_id: regReq.driver_id,
-            vehicle_id: vehicleId,
-            duty_session_id: finalSessionId,
-            amount: cashAmt,
-            cash_collected: cashAmt,
-            no_trips_today: false,
-            category: 'CASH_COLLECTED',
-            earnings_date: regReq.work_date,
-            source: 'regularised',
-            regularisation_request_id: regReq.id,
-            entry_source: regReq.entry_source || 'manual',
-            notes: cashNotes,
-          })
-          .select('id')
-          .single();
-
+      if (earningsAmt > 0) {
         await adminClient.from('trips').insert({
-          ...(cRow?.id ? { id: cRow.id } : {}),
+          ...(uRow?.id ? { id: uRow.id } : {}),
           driver_id: regReq.driver_id,
           company_id: uberCompId,
           vehicle_id: vehicleId,
@@ -721,15 +727,16 @@ export async function PATCH(req: NextRequest) {
           entered_km: 1,
           trip_type: 'TWO_SIDE',
           km_multiplier: 1,
-          total_km: cashAmt,
+          total_km: earningsAmt,
           trip_date: regReq.work_date,
           trip_time: startTime24,
           source: 'regularised',
           regularisation_request_id: regReq.id,
           entry_source: regReq.entry_source || 'manual',
-          notes: cashNotes,
+          notes: encodedNotes,
         });
       }
+
       if (uErr) {
         console.warn('uber_earnings regularisation insert warning:', uErr.message);
       } else if (uRow?.id) {

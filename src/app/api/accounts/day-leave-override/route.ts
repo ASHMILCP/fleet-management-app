@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient, requireAdminSession } from '@/lib/supabase/admin';
+import { isMonthLocked, lockedMessage } from '@/lib/server/monthLock';
 
 export const runtime = 'nodejs';
 
@@ -30,6 +31,9 @@ export async function POST(req: NextRequest) {
     }
 
     const adminClient = createAdminClient();
+    if (await isMonthLocked(adminClient, leaveDate)) {
+      return NextResponse.json({ error: lockedMessage(leaveDate) }, { status: 423 });
+    }
     const { data, error } = await adminClient
       .from('day_leave_overrides')
       .upsert(

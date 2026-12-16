@@ -1,10 +1,5 @@
-const CACHE_NAME = 'fleetpro-pwa-v3';
+const CACHE_NAME = 'fleetpro-pwa-v4';
 const STATIC_ASSETS = [
-  '/',
-  '/driver',
-  '/driver/fuel-history',
-  '/driver/history',
-  '/driver/navy-calendar',
   '/manifest.json',
   '/icons/icon-192x192.png',
   '/icons/icon-512x512.png',
@@ -63,19 +58,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // For navigational requests, network-first and cache on success for offline use
+  // For navigational requests, network-first and cache only non-redirected authenticated HTML
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          if (networkResponse && networkResponse.status === 200 && !networkResponse.redirected) {
+            const respUrl = new URL(networkResponse.url);
+            if (!respUrl.pathname.startsWith('/login')) {
+              const clone = networkResponse.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+            }
           }
           return networkResponse;
         })
         .catch(() => {
-          return caches.match(request).then((cached) => cached || caches.match('/driver') || caches.match('/'));
+          return caches
+            .match(request)
+            .then((cached) => cached || caches.match('/driver') || caches.match('/driver/earnings') || caches.match('/'));
         })
     );
     return;

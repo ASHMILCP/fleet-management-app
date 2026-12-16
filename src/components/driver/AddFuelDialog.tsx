@@ -78,12 +78,30 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
       setNotes('');
     }
 
+    const targetDate = editingFuel
+      ? editingFuel.log_date
+      : activeDuty?.start_time
+      ? getDateISTFromTimestamp(activeDuty.start_time)
+      : getTodayDateIST();
     if (vehicleId) {
-      FleetStore.getPreviousVehicleOdometerAsync(vehicleId, getTodayDateIST()).then((prev) => {
+      FleetStore.getPreviousVehicleOdometerAsync(vehicleId, targetDate).then((prev) => {
         setPreviousOdo(prev);
       });
     }
   }, [isOpen, editingFuel, driverId]);
+
+  useEffect(() => {
+    if (!isOpen || !date) return;
+    const activeDuty = FleetStore.getActiveDutySession(driverId);
+    const driver = FleetStore.getCurrentUser();
+    const driverFromList = FleetStore.getDrivers().find((d) => d.id === driverId);
+    const vehicleId = activeDuty?.vehicle_id || driver?.assigned_vehicle_id || driverFromList?.assigned_vehicle_id;
+    if (vehicleId) {
+      FleetStore.getPreviousVehicleOdometerAsync(vehicleId, date).then((prev) => {
+        setPreviousOdo(prev);
+      });
+    }
+  }, [isOpen, date, driverId]);
 
   const parsedOdo = parseFloat(odometerReading);
   const jumpKm =
@@ -345,7 +363,10 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
           </div>
         )}
 
-        <details className="rounded-2xl border border-slate-200 px-3.5 py-2.5">
+        <details
+          open={aiScannedFields.has('station') || aiScannedFields.has('bill_no') || aiScannedFields.has('date')}
+          className="rounded-2xl border border-slate-200 px-3.5 py-2.5"
+        >
           <summary className="text-sm font-semibold text-slate-600 cursor-pointer min-h-[32px] flex items-center">
             {lang === 'en' ? 'More details (optional): station, bill no., time, note' : 'കൂടുതൽ വിവരങ്ങൾ (ഐച്ഛികം)'}
           </summary>

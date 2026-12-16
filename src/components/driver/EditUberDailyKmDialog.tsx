@@ -101,6 +101,25 @@ export const EditUberDailyKmDialog: React.FC<EditUberDailyKmDialogProps> = ({
         });
       }
 
+      if (trip.vehicle_id) {
+        const odoForDate = FleetStore.getOdometerLogs().find(
+          (l) => l.vehicle_id === trip.vehicle_id && l.log_date === tripDate
+        );
+        if (odoForDate && odoForDate.opening_odometer != null) {
+          const updatedClosing = parseFloat((Number(odoForDate.opening_odometer) + parsedKm).toFixed(1));
+          await FleetStore.recordVehicleOdometerAsync({
+            vehicle_id: trip.vehicle_id,
+            driver_id: effectiveDriverId,
+            duty_session_id: trip.duty_session_id || null,
+            log_date: tripDate,
+            closing_odometer: updatedClosing,
+            source: 'MANUAL',
+            entry_source: entrySource,
+            notes: notes.trim() || `Synced from Daily KM edit (${parsedKm} km)`,
+          }).catch(() => null);
+        }
+      }
+
       if (onSaved) onSaved();
       onClose();
     } catch (err: any) {

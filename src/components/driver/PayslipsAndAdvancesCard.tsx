@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { formatINRWhole, getMonthDisplayName } from '@/components/driver/MonthEarningsBarCard';
+import { useDriverLang } from '@/lib/i18n/driver';
 import { FileDown, Receipt, Wallet } from 'lucide-react';
 
 interface DriverPayslipItem {
@@ -35,20 +36,24 @@ export const PayslipsAndAdvancesCard: React.FC<PayslipsAndAdvancesCardProps> = (
   driverId,
   variant = 'detailed',
 }) => {
+  const { lang } = useDriverLang();
+  const L = (en: string, ml: string) => (lang === 'ml' ? ml : en);
   const [payslips, setPayslips] = useState<DriverPayslipItem[]>([]);
   const [advances, setAdvances] = useState<DriverAdvanceItem[]>([]);
   const [openBalance, setOpenBalance] = useState<number>(0);
+  const [advFetchError, setAdvFetchError] = useState<boolean>(false);
 
   useEffect(() => {
     if (!driverId) return;
     let active = true;
+    setAdvFetchError(false);
     Promise.all([
       fetch(`/api/accounts/payroll-runs?driverId=${encodeURIComponent(driverId)}`)
-        .then((r) => (r.ok ? r.json() : { runs: [] }))
-        .catch(() => ({ runs: [] })),
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error('runs fetch failed'))))
+        .catch(() => ({ runs: [], __error: true })),
       fetch(`/api/accounts/advances?driverId=${encodeURIComponent(driverId)}`)
-        .then((r) => (r.ok ? r.json() : { advances: [], open_balance: 0 }))
-        .catch(() => ({ advances: [], open_balance: 0 })),
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error('advances fetch failed'))))
+        .catch(() => ({ advances: [], open_balance: 0, __error: true })),
     ]).then(([runsRes, advRes]) => {
       if (!active) return;
       setPayslips(Array.isArray(runsRes.runs) ? runsRes.runs : []);
@@ -57,6 +62,7 @@ export const PayslipsAndAdvancesCard: React.FC<PayslipsAndAdvancesCardProps> = (
           (a: DriverAdvanceItem) => a.status !== 'void'
         )
       );
+      setAdvFetchError(Boolean((advRes as any).__error));
       setOpenBalance(Number(advRes.open_balance || 0));
     });
     return () => {
@@ -76,15 +82,15 @@ export const PayslipsAndAdvancesCard: React.FC<PayslipsAndAdvancesCardProps> = (
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xs font-bold uppercase tracking-wider text-[#475569] flex items-center gap-1.5">
             <Receipt className="w-3.5 h-3.5 text-[#3b82f6]" />
-            <span>Payslips</span>
+            <span>{L('Payslips', 'പേസ്ലിപ്പുകൾ')}</span>
           </h2>
           <span className="text-[11px] font-medium text-[#475569]">
-            {payslips.length} approved
+            {payslips.length} {L('approved', 'അംഗീകരിച്ചത്')}
           </span>
         </div>
 
         {payslips.length === 0 ? (
-          <p className="text-xs text-[#475569]">No approved payslips yet.</p>
+          <p className="text-xs text-[#475569]">{L('No approved payslips yet.', 'അംഗീകരിച്ച പേസ്ലിപ്പുകൾ ഇതുവരെ ഇല്ല.')}</p>
         ) : (
           <div className="divide-y divide-[#e2e8f0]">
             {payslips.map((run) => {
@@ -106,12 +112,12 @@ export const PayslipsAndAdvancesCard: React.FC<PayslipsAndAdvancesCardProps> = (
                             : 'bg-[#eff6ff] text-[#1d4ed8]'
                         }`}
                       >
-                        {run.status === 'paid' ? 'Paid' : 'Approved'}
+                        {run.status === 'paid' ? L('Paid', 'നൽകി') : L('Approved', 'അംഗീകരിച്ചു')}
                       </span>
                     </div>
                     <p className="text-xs text-[#475569] mt-0.5 tabular-nums">
-                      Net {formatINRWhole(run.net)} &middot; Paid {formatINRWhole(run.paid_amount)}
-                      {balDue > 0 ? ` · Due ${formatINRWhole(balDue)}` : ''}
+                      {L('Net', 'ആകെ')} {formatINRWhole(run.net)} &middot; {L('Paid', 'നൽകിയത്')} {formatINRWhole(run.paid_amount)}
+                      {balDue > 0 ? ` · ${L('Due', 'ബാക്കി')} ${formatINRWhole(balDue)}` : ''}
                     </p>
                   </div>
 
@@ -136,19 +142,27 @@ export const PayslipsAndAdvancesCard: React.FC<PayslipsAndAdvancesCardProps> = (
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-bold uppercase tracking-wider text-[#475569] flex items-center gap-1.5">
             <Wallet className="w-3.5 h-3.5 text-[#b45309]" />
-            <span>Advances &amp; Running Balance</span>
+            <span>{L('Advances & Running Balance', 'അഡ്വാൻസും ബാലൻസും')}</span>
           </h3>
           <span
             className={`text-xs font-extrabold tabular-nums ${
-              openBalance > 0 ? 'text-[#b45309]' : 'text-[#166534]'
+              advFetchError
+                ? 'text-[#475569]'
+                : openBalance > 0
+                ? 'text-[#b45309]'
+                : 'text-[#166534]'
             }`}
           >
-            {openBalance > 0 ? `Balance ${formatINRWhole(openBalance)}` : 'Cleared (₹0)'}
+            {advFetchError
+              ? L('Offline / Unavailable', 'ഓഫ്‌ലൈൻ / ലഭ്യമല്ല')
+              : openBalance > 0
+              ? `${L('Balance', 'ബാക്കി')} ${formatINRWhole(openBalance)}`
+              : L('Cleared (₹0)', 'ബാക്കി ഇല്ല (₹0)')}
           </span>
         </div>
 
         {advances.length === 0 ? (
-          <p className="text-xs text-[#475569]">No salary advances taken.</p>
+          <p className="text-xs text-[#475569]">{L('No salary advances taken.', 'സാലറി അഡ്വാൻസ് എടുത്തിട്ടില്ല.')}</p>
         ) : (
           <div className="divide-y divide-[#e2e8f0]">
             {advances.map((adv) => {

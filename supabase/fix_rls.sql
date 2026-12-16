@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS public.uber_earnings (
     driver_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
     vehicle_id UUID REFERENCES public.vehicles(id) ON DELETE SET NULL,
     duty_session_id UUID REFERENCES public.duty_sessions(id) ON DELETE SET NULL,
-    amount NUMERIC(10, 2) NOT NULL CHECK (amount > 0),
+    amount NUMERIC(10, 2) NOT NULL CHECK (amount >= 0),
     rides_count INT DEFAULT 1,
     earnings_date DATE NOT NULL DEFAULT (timezone('Asia/Kolkata', now()))::date,
     notes TEXT,

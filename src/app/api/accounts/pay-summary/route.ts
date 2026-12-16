@@ -41,14 +41,17 @@ export async function GET(req: NextRequest) {
     }
 
     const isAdmin = profile.role === 'ADMIN';
-    const targetDriverId = isAdmin && requestedDriverId ? requestedDriverId : user.id;
-
-    if (!isAdmin && targetDriverId !== user.id) {
+    if (!isAdmin && requestedDriverId && requestedDriverId !== user.id) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+    const targetDriverId = isAdmin && requestedDriverId ? requestedDriverId : user.id;
 
-    const viewMode: 'admin' | 'driver_mtd' =
-      rawView === 'driver_mtd' || (!isAdmin && rawView !== 'admin') ? 'driver_mtd' : 'admin';
+    // Drivers are strictly scoped to 'driver_mtd'; only ADMIN can request 'admin' viewMode
+    const viewMode: 'admin' | 'driver_mtd' = isAdmin
+      ? rawView === 'driver_mtd'
+        ? 'driver_mtd'
+        : 'admin'
+      : 'driver_mtd';
 
     const summary = await fetchAndComputeDriverMonthlyPay({
       driverId: targetDriverId,

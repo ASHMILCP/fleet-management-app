@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient, requireAdminSession } from '@/lib/supabase/admin';
+import { isMonthLocked, lockedMessage } from '@/lib/server/monthLock';
 
 export const runtime = 'nodejs';
 
@@ -66,11 +67,10 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const requestedDriverId = (searchParams.get('driverId') || '').trim();
     const isAdmin = profile.role === 'ADMIN';
-    const targetDriverId = isAdmin && requestedDriverId ? requestedDriverId : user.id;
-
-    if (!isAdmin && targetDriverId !== user.id) {
+    if (!isAdmin && requestedDriverId && requestedDriverId !== user.id) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+    const targetDriverId = isAdmin && requestedDriverId ? requestedDriverId : user.id;
 
     const admin = createAdminClient();
     const { data: advances, error } = await admin
@@ -140,7 +140,10 @@ export async function POST(req: NextRequest) {
     }
 
     const adminClient = createAdminClient();
-    const fullInsert = {
+    if (await isMonthLocked(adminClient, givenDate)) {
+      return NextResponse.json({ error: lockedMessage(givenDate) }, { status: 423 });
+    }
+    const fullInsert: Record<string, any> = {
       driver_id: driverId,
       advance_date: givenDate,
       given_date: givenDate,
@@ -243,9 +246,14 @@ export async function DELETE(req: NextRequest) {
     const adminClient = createAdminClient();
     const { data: existing } = await adminClient
       .from('driver_advances')
-      .select('id, recovered_amount')
+      .select('id, recovered_amount, given_date, advance_date')
       .eq('id', id)
       .maybeSingle();
+
+    const advDate = existing?.given_date || existing?.advance_date || null;
+    if (advDate && (await isMonthLocked(adminClient, advDate))) {
+      return NextResponse.json({ error: lockedMessage(advDate) }, { status: 423 });
+    }
 
     if (existing && Number(existing.recovered_amount || 0) > 0) {
       return NextResponse.json(

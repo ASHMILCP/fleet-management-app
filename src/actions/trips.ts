@@ -1,6 +1,7 @@
 'use server';
 
 import { createClient } from '@/lib/supabase/server';
+import { requireActiveUserSession } from '@/lib/supabase/admin';
 import { TripType } from '@/types';
 import { getTodayDateIST, getCurrentTime24IST } from '@/lib/timezone';
 import { revalidatePath } from 'next/cache';
@@ -17,30 +18,20 @@ export async function createTripAction(params: {
   notes?: string;
 }) {
   try {
+    const gate = await requireActiveUserSession();
+    if (!gate.ok) return { success: false, error: gate.error };
+
+    const targetDriverId =
+      gate.user.role === 'ADMIN' && params.driverId ? params.driverId : gate.user.userId;
+
     const supabase = await createClient();
     const multiplier = params.tripType === 'ONE_SIDE' ? 2 : 1;
     const totalKm = parseFloat((params.oneSideKm * multiplier).toFixed(2));
-    // Ensure driver exists in drivers table to avoid foreign key violation
-    if (params.driverId) {
-      const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', params.driverId).maybeSingle();
-      if (!drvCheck) {
-        const { data: drvUserCheck } = await supabase.from('drivers').select('id').eq('user_id', params.driverId).maybeSingle();
-        if (!drvUserCheck) {
-          await supabase.from('drivers').insert({
-            id: params.driverId,
-            user_id: params.driverId,
-            driver_id_code: 'DRV-' + params.driverId.slice(0, 6).toUpperCase(),
-            status: 'ACTIVE',
-          });
-        }
-      }
-    }
-
     const cleanVehicleId = params.vehicleId && params.vehicleId !== 'null' && params.vehicleId !== 'undefined' ? params.vehicleId : null;
     const cleanNotes = params.notes && params.notes.trim() ? params.notes.trim() : null;
 
     const payload: Record<string, any> = {
-      driver_id: params.driverId,
+      driver_id: targetDriverId,
       company_id: params.companyId,
       vehicle_id: cleanVehicleId,
       entered_km: params.oneSideKm,
@@ -99,33 +90,41 @@ export async function updateTripAction(params: {
   notes?: string;
 }) {
   try {
+    const gate = await requireActiveUserSession();
+    if (!gate.ok) return { success: false, error: gate.error };
+
     const supabase = await createClient();
     const cleanId = params.id.startsWith('uber-') ? params.id.replace('uber-', '') : params.id;
-    const multiplier = params.multiplier || (params.tripType === 'ONE_SIDE' ? 2 : 1);
-    const totalKm = params.totalKm !== undefined ? params.totalKm : parseFloat((params.oneSideKm * multiplier).toFixed(2));
-    const tripDate = params.tripDate || getTodayDateIST();
 
-    // Ensure driver exists in drivers table to avoid foreign key violation
-    if (params.driverId) {
-      const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', params.driverId).maybeSingle();
-      if (!drvCheck) {
-        const { data: drvUserCheck } = await supabase.from('drivers').select('id').eq('user_id', params.driverId).maybeSingle();
-        if (!drvUserCheck) {
-          await supabase.from('drivers').insert({
-            id: params.driverId,
-            user_id: params.driverId,
-            driver_id_code: 'DRV-' + params.driverId.slice(0, 6).toUpperCase(),
-            status: 'ACTIVE',
-          });
-        }
+    const { data: existing } = await supabase
+      .from('trips')
+      .select('id, driver_id, created_at')
+      .eq('id', cleanId)
+      .maybeSingle();
+
+    if (!existing) {
+      return { success: false, error: 'Trip not found' };
+    }
+    if (gate.user.role !== 'ADMIN') {
+      if (existing.driver_id !== gate.user.userId) {
+        return { success: false, error: 'Forbidden' };
+      }
+      if (existing.created_at && Date.now() - Date.parse(existing.created_at) > 24 * 3600 * 1000) {
+        return { success: false, error: 'Drivers can only edit entries within 24 hours' };
       }
     }
 
+    const targetDriverId =
+      gate.user.role === 'ADMIN' && params.driverId ? params.driverId : existing.driver_id;
+
+    const multiplier = params.multiplier || (params.tripType === 'ONE_SIDE' ? 2 : 1);
+    const totalKm = params.totalKm !== undefined ? params.totalKm : parseFloat((params.oneSideKm * multiplier).toFixed(2));
+    const tripDate = params.tripDate || getTodayDateIST();
     const cleanVehicleId = params.vehicleId && params.vehicleId !== 'null' && params.vehicleId !== 'undefined' ? params.vehicleId : null;
     const cleanNotes = params.notes && params.notes.trim() ? params.notes.trim() : null;
 
     const payload: Record<string, any> = {
-      driver_id: params.driverId,
+      driver_id: targetDriverId,
       company_id: params.companyId,
       vehicle_id: cleanVehicleId,
       entered_km: params.oneSideKm,
@@ -162,17 +161,13 @@ export async function updateTripAction(params: {
       error = retry.error;
     }
 
-    if (error) {
-      console.error('updateTripAction error:', error);
-      throw error;
-    }
+    if (error) throw error;
 
-    // Also update uber_earnings if linked
     try {
       await supabase
         .from('uber_earnings')
         .update({
-          driver_id: params.driverId,
+          driver_id: targetDriverId,
           vehicle_id: cleanVehicleId,
           earnings_date: tripDate,
           amount: totalKm,
@@ -195,12 +190,32 @@ export async function updateTripAction(params: {
 
 export async function deleteTripAction(tripId: string) {
   try {
+    const gate = await requireActiveUserSession();
+    if (!gate.ok) return { success: false, error: gate.error };
+
     const supabase = await createClient();
     const cleanId = tripId.startsWith('uber-') ? tripId.replace('uber-', '') : tripId;
 
+    const { data: existing } = await supabase
+      .from('trips')
+      .select('id, driver_id, created_at')
+      .eq('id', cleanId)
+      .maybeSingle();
+
+    if (!existing) {
+      return { success: false, error: 'Trip not found' };
+    }
+    if (gate.user.role !== 'ADMIN') {
+      if (existing.driver_id !== gate.user.userId) {
+        return { success: false, error: 'Forbidden' };
+      }
+      if (existing.created_at && Date.now() - Date.parse(existing.created_at) > 24 * 3600 * 1000) {
+        return { success: false, error: 'Drivers can only delete entries within 24 hours' };
+      }
+    }
+
     const { error: tripErr } = await supabase.from('trips').delete().eq('id', cleanId);
     if (tripErr) {
-      console.error('Supabase deleteTripAction error:', tripErr);
       return { success: false, error: tripErr.message };
     }
     await supabase.from('uber_earnings').delete().eq('id', cleanId).then(() => null, () => null);

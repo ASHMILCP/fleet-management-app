@@ -137,6 +137,22 @@ export default function LoginPage() {
         created_at: profile.created_at || new Date().toISOString(),
       };
 
+      // Clear any previous user's cached local fleet_* tables before hydrating the signed-in session
+      try {
+        if (typeof window !== 'undefined') {
+          const prevUser = FleetStore.getCurrentUser();
+          if (prevUser && prevUser.id !== userProfile.id) {
+            for (const key of Object.keys(window.localStorage)) {
+              if (key.startsWith('fleet_') && key !== 'fleet_driver_lang_v1') {
+                window.localStorage.removeItem(key);
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+
       FleetStore.setCurrentUser(userProfile);
       FleetStore.recordLoginAuditAsync(userProfile, { device: getDeviceInfo() });
 

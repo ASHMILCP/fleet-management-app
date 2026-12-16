@@ -38,17 +38,45 @@ export async function checkAndNotifyPayUpdate(params: {
     );
     if (!res.ok) return;
     const summary = await res.json();
-    const todayEarned = Math.round(Number(summary?.today?.uber_earnings || 0));
-    const todayInc = Math.round(Number(summary?.today?.incentive || 0));
+    const isCurrentDay = !summary?.today?.date || summary.today.date === todayStr;
+    const matchedDay = Array.isArray(summary?.days)
+      ? summary.days.find((d: any) => d.date === todayStr)
+      : null;
+
+    const todayEarned = Math.round(
+      Number(isCurrentDay ? summary?.today?.uber_earnings : matchedDay?.uber_earnings || 0)
+    );
+    const todayInc = Math.round(
+      Number(isCurrentDay ? summary?.today?.incentive : matchedDay?.incentive || 0)
+    );
     const monthEarned = Math.round(Number(summary?.totals?.earned_so_far || 0));
-    const newPct = Number(summary?.today?.current_pct || 0);
+
+    let newPct = isCurrentDay ? Number(summary?.today?.current_pct || 0) : 0;
+    if (!isCurrentDay && matchedDay) {
+      const isNavyDay = matchedDay.day_type === 'NAVY';
+      const amt = Number(matchedDay.uber_earnings || 0);
+      if (isNavyDay) {
+        newPct = amt >= 1500 ? 50 : amt >= 1250 ? 40 : amt >= 1000 ? 25 : amt >= 500 ? 20 : 0;
+      } else {
+        const slabs = Array.isArray(summary?.plan?.uber_day_slabs) ? summary.plan.uber_day_slabs : [];
+        for (const s of slabs) {
+          if (amt > Number(s.from || 0) && Number(s.pct || 0) > newPct) {
+            newPct = Number(s.pct || 0);
+          }
+        }
+      }
+    }
+
+    const isMl = localStorage.getItem('fleet_driver_lang_v1') === 'ml';
 
     if (newPct > prevPct && newPct > 0) {
       localStorage.setItem(cacheKey, String(newPct));
       emitDriverToast({
         tone: 'amber',
-        message: `You reached ${newPct}%`,
-        subtext: `Today incentive ₹${todayInc.toLocaleString('en-IN')}`,
+        message: isMl ? `നിങ്ങൾ ${newPct}% സ്ലാബിൽ എത്തി` : `You reached ${newPct}%`,
+        subtext: isMl
+          ? `ഇന്നത്തെ ഇൻസെന്റീവ് ₹${todayInc.toLocaleString('en-IN')}`
+          : `Today incentive ₹${todayInc.toLocaleString('en-IN')}`,
       });
     } else if (newPct > 0) {
       localStorage.setItem(cacheKey, String(newPct));
@@ -57,9 +85,11 @@ export async function checkAndNotifyPayUpdate(params: {
     if (params.showLogoutSummary) {
       emitDriverToast({
         tone: 'info',
-        message: `Today ₹${todayEarned.toLocaleString('en-IN')} earned, ₹${todayInc.toLocaleString(
-          'en-IN'
-        )} incentive, month total ₹${monthEarned.toLocaleString('en-IN')}`,
+        message: isMl
+          ? `ഇന്ന് ₹${todayEarned.toLocaleString('en-IN')} വരുമാനം, ₹${todayInc.toLocaleString('en-IN')} ഇൻസെന്റീവ്, മാസ ആകെ ₹${monthEarned.toLocaleString('en-IN')}`
+          : `Today ₹${todayEarned.toLocaleString('en-IN')} earned, ₹${todayInc.toLocaleString(
+              'en-IN'
+            )} incentive, month total ₹${monthEarned.toLocaleString('en-IN')}`,
       });
     }
   } catch {

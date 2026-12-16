@@ -21,6 +21,14 @@ export function createAdminClient(): SupabaseClient {
   });
 }
 
+export interface VerifiedUserContext {
+  userId: string;
+  email: string;
+  role: 'ADMIN' | 'DRIVER';
+  username: string;
+  fullName: string;
+}
+
 export interface VerifiedAdminContext {
   userId: string;
   email: string;
@@ -28,8 +36,8 @@ export interface VerifiedAdminContext {
   fullName: string;
 }
 
-export async function requireAdminSession(): Promise<
-  | { ok: true; admin: VerifiedAdminContext }
+export async function requireActiveUserSession(): Promise<
+  | { ok: true; user: VerifiedUserContext }
   | { ok: false; status: 401 | 403; error: string }
 > {
   const supabase = await createServerSupabaseClient();
@@ -42,9 +50,15 @@ export async function requireAdminSession(): Promise<
     return { ok: false, status: 401, error: 'Authentication required' };
   }
 
-  const { data: profile, error: profileError } = await supabase
+  // Use service role if available to tolerate schema drift between status/is_active and name/full_name,
+  // falling back to user's own SSR client.
+  const queryClient = process.env.SUPABASE_SERVICE_ROLE_KEY
+    ? createAdminClient()
+    : supabase;
+
+  const { data: profile, error: profileError } = await queryClient
     .from('profiles')
-    .select('id, role, status, name, username')
+    .select('*')
     .eq('id', user.id)
     .maybeSingle();
 
@@ -52,21 +66,44 @@ export async function requireAdminSession(): Promise<
     return { ok: false, status: 403, error: 'Profile not found' };
   }
 
-  if (profile.status && profile.status !== 'ACTIVE') {
+  const isInactive =
+    (profile.status && profile.status !== 'ACTIVE') ||
+    profile.is_active === false;
+
+  if (isInactive) {
     return { ok: false, status: 403, error: 'Account is deactivated' };
   }
 
-  if (profile.role !== 'ADMIN') {
+  return {
+    ok: true,
+    user: {
+      userId: user.id,
+      email: user.email || '',
+      role: profile.role === 'ADMIN' ? 'ADMIN' : 'DRIVER',
+      username: profile.username || user.email?.split('@')[0] || 'user',
+      fullName: profile.full_name || profile.name || 'Fleet User',
+    },
+  };
+}
+
+export async function requireAdminSession(): Promise<
+  | { ok: true; admin: VerifiedAdminContext }
+  | { ok: false; status: 401 | 403; error: string }
+> {
+  const gate = await requireActiveUserSession();
+  if (!gate.ok) return gate;
+
+  if (gate.user.role !== 'ADMIN') {
     return { ok: false, status: 403, error: 'Admin access required' };
   }
 
   return {
     ok: true,
     admin: {
-      userId: user.id,
-      email: user.email || '',
-      username: profile.username || 'admin',
-      fullName: profile.name || 'Fleet Administrator',
+      userId: gate.user.userId,
+      email: gate.user.email,
+      username: gate.user.username,
+      fullName: gate.user.fullName,
     },
   };
 }

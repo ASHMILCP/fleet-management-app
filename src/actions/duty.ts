@@ -1,6 +1,7 @@
 'use server';
 
 import { createClient } from '@/lib/supabase/server';
+import { requireActiveUserSession } from '@/lib/supabase/admin';
 import { getTodayDateIST, formatTimeIST } from '@/lib/timezone';
 import { revalidatePath } from 'next/cache';
 import { DutyType } from '@/types';
@@ -12,26 +13,20 @@ export async function startDutySession(
   dutyType: DutyType = 'NAVY'
 ) {
   try {
+    const gate = await requireActiveUserSession();
+    if (!gate.ok) return { success: false, error: gate.error };
+
+    const targetDriverId =
+      gate.user.role === 'ADMIN' && driverId ? driverId : gate.user.userId;
+
     const supabase = await createClient();
     const nowIso = new Date().toISOString();
 
-    // Ensure driver exists in drivers table
-    const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', driverId).maybeSingle();
-    if (!drvCheck) {
-      await supabase.from('drivers').upsert({
-        id: driverId,
-        user_id: driverId,
-        driver_id_code: 'DRV-' + driverId.slice(0, 6).toUpperCase(),
-        status: 'ACTIVE',
-      }).then(() => null, () => null);
-    }
-
     // Close any existing active session (end_time is null)
-    // If starting UBER, explicitly mark any open NAVY session as auto-ended
     const { data: openSessions } = await supabase
       .from('duty_sessions')
       .select('id, start_time, duty_type, notes')
-      .eq('driver_id', driverId)
+      .eq('driver_id', targetDriverId)
       .is('end_time', null);
 
     if (openSessions && openSessions.length > 0) {
@@ -50,6 +45,7 @@ export async function startDutySession(
           .from('duty_sessions')
           .update({
             end_time: nowIso,
+            status: 'COMPLETED',
             total_working_minutes: totalMinutes,
             notes: autoNote || undefined,
           })
@@ -60,12 +56,13 @@ export async function startDutySession(
     const { data, error } = await supabase
       .from('duty_sessions')
       .insert({
-        driver_id: driverId,
+        driver_id: targetDriverId,
         vehicle_id: vehicleId || null,
         duty_type: dutyType,
         session_date: getTodayDateIST(),
         start_time: nowIso,
         end_time: null,
+        status: 'ACTIVE',
         notes: notes || null,
       })
       .select()
@@ -86,14 +83,24 @@ export async function endDutySession(
   notes?: string
 ) {
   try {
+    const gate = await requireActiveUserSession();
+    if (!gate.ok) return { success: false, error: gate.error };
+
     const supabase = await createClient();
     const nowIso = new Date().toISOString();
 
     const { data: session } = await supabase
       .from('duty_sessions')
-      .select('id, start_time, notes')
+      .select('id, driver_id, start_time, notes')
       .eq('id', sessionId)
       .maybeSingle();
+
+    if (!session) {
+      return { success: false, error: 'Duty session not found' };
+    }
+    if (gate.user.role !== 'ADMIN' && session.driver_id !== gate.user.userId) {
+      return { success: false, error: 'Forbidden' };
+    }
 
     const diffMs = session?.start_time ? new Date(nowIso).getTime() - new Date(session.start_time).getTime() : 0;
     const totalMinutes = Math.max(0, Math.floor(diffMs / (1000 * 60)));
@@ -104,6 +111,7 @@ export async function endDutySession(
 
     const updatePayload: Record<string, any> = {
       end_time: nowIso,
+      status: 'COMPLETED',
       total_working_minutes: totalMinutes,
     };
     if (totalKm !== undefined && totalKm !== null && !isNaN(totalKm)) {

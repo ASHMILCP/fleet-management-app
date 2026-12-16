@@ -1,10 +1,18 @@
 export type OfflineActionKind =
   | 'START_DUTY'
   | 'END_DUTY'
+  | 'ADD_TRIP'
   | 'ADD_FUEL'
+  | 'UPDATE_FUEL'
+  | 'DELETE_FUEL'
   | 'ADD_ODOMETER'
+  | 'DELETE_ODOMETER'
   | 'ADD_UBER_EARNING'
+  | 'UPDATE_UBER_EARNING'
+  | 'DELETE_UBER_EARNING'
   | 'ADD_EXPENSE'
+  | 'UPDATE_EXPENSE'
+  | 'DELETE_EXPENSE'
   | 'ADD_SERVICE_ISSUE';
 
 export interface OfflineQueueItem {

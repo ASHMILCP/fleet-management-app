@@ -282,6 +282,13 @@ export async function PATCH(req: NextRequest) {
           { status: 400 }
         );
       }
+      const paidTxnDate =
+        typeof body.txn_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.txn_date.trim())
+          ? body.txn_date.trim()
+          : getTodayDateIST();
+      if (await isMonthLocked(admin, paidTxnDate)) {
+        return NextResponse.json({ error: lockedMessage(paidTxnDate) }, { status: 423 });
+      }
       const { data: updated, error: updErr } = await admin
         .from('account_transactions')
         .update({
@@ -294,10 +301,7 @@ export async function PATCH(req: NextRequest) {
             body.payment_method !== undefined
               ? body.payment_method || null
               : existing.payment_method,
-          txn_date:
-            typeof body.txn_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.txn_date.trim())
-              ? body.txn_date.trim()
-              : getTodayDateIST(),
+          txn_date: paidTxnDate,
           updated_at: new Date().toISOString(),
         })
         .eq('id', id)
@@ -361,12 +365,22 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'amount must be > 0' }, { status: 400 });
     }
 
+    const accountUpdate =
+      body.account_id !== undefined
+        ? existing.kind === 'income'
+          ? { to_account_id: body.account_id || null }
+          : existing.kind === 'expense'
+          ? { from_account_id: body.account_id || null }
+          : {}
+        : {};
+
     const { data: updated, error: updErr } = await admin
       .from('account_transactions')
       .update({
         txn_date: txnDate,
         category_id: categoryId,
         amount: parseFloat(amount.toFixed(2)),
+        ...accountUpdate,
         vehicle_id:
           body.vehicle_id !== undefined ? body.vehicle_id || null : existing.vehicle_id,
         driver_id:

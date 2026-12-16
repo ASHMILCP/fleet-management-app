@@ -1,19 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { createAdminClient, requireAdminSession } from '@/lib/supabase/admin';
+import { createAdminClient, requireActiveUserSession, requireAdminSession } from '@/lib/supabase/admin';
 import { getTodayDateIST } from '@/lib/timezone';
 
 export const runtime = 'nodejs';
 
 export async function GET(req: NextRequest) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authErr,
-    } = await supabase.auth.getUser();
-    if (authErr || !user) {
-      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    const gate = await requireActiveUserSession();
+    if (!gate.ok) {
+      return NextResponse.json({ error: gate.error }, { status: gate.status });
     }
 
     const { searchParams } = new URL(req.url);

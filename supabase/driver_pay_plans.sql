@@ -285,7 +285,7 @@ CREATE OR REPLACE FUNCTION public.calculate_driver_monthly_pay(
 )
 RETURNS JSONB
 LANGUAGE plpgsql
-STABLE
+VOLATILE
 SECURITY DEFINER
 SET search_path = public
 AS $$

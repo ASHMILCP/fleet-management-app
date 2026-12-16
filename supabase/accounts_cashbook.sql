@@ -271,6 +271,63 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.fn_sync_fuel_to_ledger()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_cat TEXT;
+  v_cat_id UUID;
+  v_cash_acc UUID;
+  v_txn_date DATE;
+  v_bill TEXT;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    UPDATE public.account_transactions
+    SET status = 'void',
+        void_reason = 'Source fuel log deleted',
+        updated_at = NOW()
+    WHERE source_table = 'fuel_expenses'
+      AND source_id = OLD.id::text
+      AND status <> 'void';
+    RETURN OLD;
+  END IF;
+
+  v_cat := CASE WHEN UPPER(COALESCE(NEW.fuel_type::text, 'CNG')) = 'PETROL' THEN 'Petrol' ELSE 'CNG' END;
+  v_cat_id := public.fn_ledger_category_id(v_cat, 'expense');
+  v_cash_acc := public.fn_money_account_id('cash', NULL);
+  v_txn_date := COALESCE(NEW.expense_date, (NEW.created_at AT TIME ZONE 'Asia/Kolkata')::date);
+  v_bill := NULLIF(BTRIM(COALESCE(NEW.bill_number, '')), '');
+
+  INSERT INTO public.account_transactions (
+    txn_date, kind, category_id, amount, from_account_id, vehicle_id, driver_id,
+    payment_method, bill_ref, status, source_table, source_id, notes, created_by
+  )
+  VALUES (
+    v_txn_date, 'expense', v_cat_id, ROUND(COALESCE(NEW.amount, 0)::numeric, 2),
+    v_cash_acc, NEW.vehicle_id, NEW.driver_id, 'Cash', v_bill, 'posted',
+    'fuel_expenses', NEW.id::text, COALESCE(NEW.notes, 'Auto-posted fuel entry'), NEW.driver_id
+  )
+  ON CONFLICT (source_table, source_id) WHERE source_id IS NOT NULL
+  DO UPDATE SET
+    txn_date = EXCLUDED.txn_date,
+    category_id = EXCLUDED.category_id,
+    amount = EXCLUDED.amount,
+    from_account_id = COALESCE(public.account_transactions.from_account_id, EXCLUDED.from_account_id),
+    vehicle_id = EXCLUDED.vehicle_id,
+    driver_id = EXCLUDED.driver_id,
+    bill_ref = EXCLUDED.bill_ref,
+    notes = EXCLUDED.notes,
+    status = 'posted',
+    void_reason = NULL,
+    updated_at = NOW();
+
+  RETURN NEW;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.fn_recompute_navy_day_to_ledger(p_driver_id UUID, p_day_ist DATE)
 RETURNS VOID
 LANGUAGE plpgsql
@@ -282,6 +339,9 @@ DECLARE
   v_sess_count INTEGER := 0;
   v_vehicle_id UUID;
   v_rev NUMERIC(12, 2);
+  v_base_hours NUMERIC(5, 2) := 10.00;
+  v_base_rev NUMERIC(10, 2) := 1800.00;
+  v_extra_rate NUMERIC(10, 2) := 200.00;
   v_cat_id UUID;
   v_navy_acc UUID;
   v_source_id TEXT;
@@ -292,6 +352,14 @@ BEGIN
 
   v_source_id := p_driver_id::text || '_' || to_char(p_day_ist, 'YYYY-MM-DD');
 
+  IF to_regclass('public.navy_contract_settings') IS NOT NULL THEN
+    SELECT COALESCE(base_hours, 10.00), COALESCE(base_revenue, 1800.00), COALESCE(extra_hour_rate, 200.00)
+    INTO v_base_hours, v_base_rev, v_extra_rate
+    FROM public.navy_contract_settings
+    WHERE id = 1
+    LIMIT 1;
+  END IF;
+
   SELECT
     COUNT(*),
     COALESCE(SUM(COALESCE(total_working_minutes, 0)), 0),
@@ -300,18 +368,19 @@ BEGIN
   FROM public.duty_sessions
   WHERE driver_id = p_driver_id
     AND COALESCE(duty_type::text, 'NAVY') = 'NAVY'
+    AND (end_time IS NOT NULL OR status::text = 'COMPLETED')
     AND (start_time AT TIME ZONE 'Asia/Kolkata')::date = p_day_ist;
 
   IF COALESCE(v_sess_count, 0) = 0 THEN
     UPDATE public.account_transactions
     SET status = 'void',
-        void_reason = 'Navy duty session(s) removed for this date',
+        void_reason = 'Navy duty session(s) removed or incomplete for this date',
         updated_at = NOW()
     WHERE source_table = 'navy_duty_day' AND source_id = v_source_id AND status <> 'void';
     RETURN;
   END IF;
 
-  v_rev := ROUND((1800.0 + (GREATEST(0, v_total_mins - 600) / 60.0) * 200.0)::numeric, 2);
+  v_rev := ROUND((v_base_rev + (GREATEST(0, v_total_mins - ROUND(v_base_hours * 60.0)) / 60.0) * v_extra_rate)::numeric, 2);
   v_cat_id := public.fn_ledger_category_id('Navy Duty', 'income');
   v_navy_acc := public.fn_money_account_id('navy_receivable', NULL);
 

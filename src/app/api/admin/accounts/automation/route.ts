@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient, requireAdminSession } from '@/lib/supabase/admin';
+import { isMonthLocked, lockedMessage } from '@/lib/server/monthLock';
 import { getDateISTFromTimestamp, getTodayDateIST } from '@/lib/timezone';
 import { normVehicle } from '@/lib/server/rowNormalize';
 
@@ -20,10 +21,10 @@ function monthBounds(month: string) {
 
 async function computeNavyPreview(admin: ReturnType<typeof createAdminClient>, month: string) {
   const { start, end } = monthBounds(month);
-  const [{ data: txns }, { data: sessions }] = await Promise.all([
+  const [{ data: txns }, { data: sessions }, { data: settings }] = await Promise.all([
     admin
       .from('account_transactions')
-      .select('txn_date, amount, status, source_table')
+      .select('txn_date, driver_id, amount, status, source_table')
       .eq('source_table', 'navy_duty_day')
       .eq('status', 'posted')
       .gte('txn_date', start)
@@ -33,9 +34,14 @@ async function computeNavyPreview(admin: ReturnType<typeof createAdminClient>, m
       .select('*')
       .gte('start_time', `${start}T00:00:00+05:30`)
       .lte('start_time', `${end}T23:59:59+05:30`),
+    admin.from('navy_contract_settings').select('base_hours').eq('id', 1).maybeSingle(),
   ]);
+  const baseMinutes = Math.round(Number(settings?.base_hours ?? 10) * 60);
   const navyRows = (txns || []) as any[];
   const amount = Math.round(navyRows.reduce((s, t) => s + Number(t.amount || 0), 0) * 100) / 100;
+
+  // Group minutes per (driver_id, day) so multi-driver days don't merge overtime or collapse day counts
+  const minutesByDriverDay = new Map<string, number>();
   const minutesByDay = new Map<string, number>();
   for (const s of (sessions || []) as any[]) {
     if (String(s.duty_type || 'NAVY').toUpperCase() !== 'NAVY') continue;
@@ -44,15 +50,17 @@ async function computeNavyPreview(admin: ReturnType<typeof createAdminClient>, m
       mins = Math.max(0, Math.round((Date.parse(s.end_time) - Date.parse(s.start_time)) / 60000));
     }
     const day = getDateISTFromTimestamp(s.start_time);
+    const dk = `${s.driver_id || 'drv'}|${day}`;
+    minutesByDriverDay.set(dk, (minutesByDriverDay.get(dk) || 0) + mins);
     minutesByDay.set(day, (minutesByDay.get(day) || 0) + mins);
   }
   let totalMinutes = 0;
   let extraMinutes = 0;
-  for (const mins of minutesByDay.values()) {
+  for (const mins of minutesByDriverDay.values()) {
     totalMinutes += mins;
-    extraMinutes += Math.max(0, mins - 600);
+    extraMinutes += Math.max(0, mins - baseMinutes);
   }
-  const days = new Set(navyRows.map((t) => t.txn_date)).size;
+  const days = new Set(navyRows.map((t) => `${t.driver_id || 'drv'}|${t.txn_date}`)).size;
   return {
     month,
     duty_days: days,
@@ -60,7 +68,11 @@ async function computeNavyPreview(admin: ReturnType<typeof createAdminClient>, m
     extra_minutes: extraMinutes,
     amount,
     lines: navyRows
-      .map((t) => ({ date: t.txn_date, amount: Number(t.amount || 0), minutes: minutesByDay.get(t.txn_date) || 0 }))
+      .map((t) => ({
+        date: t.txn_date,
+        amount: Number(t.amount || 0),
+        minutes: minutesByDriverDay.get(`${t.driver_id || 'drv'}|${t.txn_date}`) ?? minutesByDay.get(t.txn_date) ?? 0,
+      }))
       .sort((a, b) => a.date.localeCompare(b.date)),
   };
 }
@@ -266,6 +278,9 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Navy receivable or Bank account is missing. Run the cashbook SQL first.' }, { status: 400 });
       }
       const receivedDate = str(body.date) || today;
+      if (await isMonthLocked(admin, receivedDate)) {
+        return NextResponse.json({ error: lockedMessage(receivedDate) }, { status: 423 });
+      }
       const txRow = {
           txn_date: receivedDate,
           kind: 'transfer',

@@ -480,13 +480,17 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
       ? getDateISTFromTimestamp(activeSession.start_time)
       : getTodayDateIST();
     const targetVehicleId = activeSession?.vehicle_id || selectedVehicleId;
-    if (targetVehicleId) {
+    if (targetVehicleId && activeSession?.id) {
       const hasDup = FleetStore.getTrips().some(
-        (t) => t.vehicle_id === targetVehicleId && t.trip_date === shiftDateStr && isDailyTotalKmNote(t.notes)
+        (t) =>
+          t.vehicle_id === targetVehicleId &&
+          t.trip_date === shiftDateStr &&
+          t.duty_session_id === activeSession.id &&
+          isDailyTotalKmNote(t.notes)
       );
       if (hasDup) {
         setKmError(
-          `A Daily KM entry already exists for this vehicle on ${shiftDateStr}. Delete or edit the existing entry instead of logging a second one.`
+          `A Daily KM entry already exists for this shift on ${shiftDateStr}. Delete or edit the existing entry instead.`
         );
         return;
       }
@@ -1441,8 +1445,13 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
                 checked={noUberEarningsToday}
                 onChange={(e) => {
                   setNoUberEarningsToday(e.target.checked);
-                  if (e.target.checked) setUberEarningsInput('0');
-                  else setUberEarningsInput('');
+                  if (e.target.checked) {
+                    setUberEarningsInput('0');
+                    setHadCashRides(false);
+                    setCashCollectedInput('0');
+                  } else {
+                    setUberEarningsInput('');
+                  }
                   setKmError('');
                 }}
                 className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"

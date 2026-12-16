@@ -230,7 +230,19 @@ export const AccountsAutomationTab: React.FC = () => {
                       </button>
                     </>
                   ) : (
-                    <button className={btnGhost} onClick={() => setPayFor({ id: b.id, account: '', method: 'UPI' })}>
+                    <button
+                      className={btnGhost}
+                      onClick={() =>
+                        setPayFor({
+                          id: b.id,
+                          account:
+                            accounts.find((a: any) => a.type === 'cash')?.id ||
+                            accounts[0]?.id ||
+                            '',
+                          method: 'Cash',
+                        })
+                      }
+                    >
                       <CheckCircle2 className="w-4 h-4" /> Mark paid
                     </button>
                   )}

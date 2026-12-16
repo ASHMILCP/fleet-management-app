@@ -19,8 +19,8 @@ CREATE TABLE IF NOT EXISTS public.vehicles (
     model VARCHAR(100) NOT NULL,
     fuel_type fuel_type_enum NOT NULL DEFAULT 'CNG',
     is_active BOOLEAN NOT NULL DEFAULT true,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('Asia/Kolkata', now()),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('Asia/Kolkata', now())
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- 2. COMPANIES (Clients for corporate/commute trips)
@@ -32,8 +32,8 @@ CREATE TABLE IF NOT EXISTS public.companies (
     email VARCHAR(100),
     billing_rate_per_km NUMERIC(10, 2) DEFAULT 0.00,
     is_active BOOLEAN NOT NULL DEFAULT true,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('Asia/Kolkata', now()),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('Asia/Kolkata', now())
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- 3. PROFILES TABLE (Extends Supabase auth.users)
@@ -47,8 +47,8 @@ CREATE TABLE IF NOT EXISTS public.profiles (
     license_number VARCHAR(50),
     assigned_vehicle_id UUID REFERENCES public.vehicles(id) ON DELETE SET NULL,
     is_active BOOLEAN NOT NULL DEFAULT true,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('Asia/Kolkata', now()),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('Asia/Kolkata', now())
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- 4. DUTY SESSIONS TABLE
@@ -57,13 +57,13 @@ CREATE TABLE IF NOT EXISTS public.duty_sessions (
     driver_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
     vehicle_id UUID REFERENCES public.vehicles(id) ON DELETE SET NULL,
     duty_type VARCHAR(20) NOT NULL DEFAULT 'NAVY',
-    start_time TIMESTAMPTZ NOT NULL DEFAULT timezone('Asia/Kolkata', now()),
+    start_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     end_time TIMESTAMPTZ,
     status duty_status_enum NOT NULL DEFAULT 'ACTIVE',
     total_km NUMERIC(10, 2) DEFAULT 0.00,
     notes TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('Asia/Kolkata', now()),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('Asia/Kolkata', now())
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- 5. TRIPS TABLE
@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS public.trips (
     total_km NUMERIC(10, 2) NOT NULL CHECK (total_km > 0),
     trip_date DATE NOT NULL DEFAULT (timezone('Asia/Kolkata', now()))::date,
     notes TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('Asia/Kolkata', now())
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- 6. FUEL LOGS TABLE
@@ -93,7 +93,7 @@ CREATE TABLE IF NOT EXISTS public.fuel_logs (
     liters_or_kg NUMERIC(10, 2),
     log_date DATE NOT NULL DEFAULT (timezone('Asia/Kolkata', now()))::date,
     notes TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('Asia/Kolkata', now())
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- INDEXES FOR PERFORMANCE

@@ -206,3 +206,44 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: err?.message || 'Failed to delete driver' }, { status: 500 });
   }
 }
+
+export async function PATCH(req: NextRequest) {
+  const gate = await requireAdminSession();
+  if (!gate.ok) {
+    return NextResponse.json({ error: gate.error }, { status: gate.status });
+  }
+
+  try {
+    const body = await req.json();
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    const isActive = body.isActive !== false;
+    if (!id) {
+      return NextResponse.json({ error: 'Driver id is required' }, { status: 400 });
+    }
+
+    const adminClient = createAdminClient();
+    await Promise.all([
+      adminClient
+        .from('profiles')
+        .update({
+          is_active: isActive,
+          status: isActive ? 'ACTIVE' : 'INACTIVE',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', id),
+      adminClient
+        .from('drivers')
+        .update({ status: isActive ? 'ACTIVE' : 'INACTIVE' })
+        .or(`id.eq.${id},user_id.eq.${id}`),
+      adminClient.auth.admin
+        .updateUserById(id, {
+          ban_duration: isActive ? 'none' : '876000h',
+        })
+        .catch(() => null),
+    ]);
+
+    return NextResponse.json({ success: true, isActive });
+  } catch (err: any) {
+    return NextResponse.json({ error: err?.message || 'Failed to update driver status' }, { status: 500 });
+  }
+}

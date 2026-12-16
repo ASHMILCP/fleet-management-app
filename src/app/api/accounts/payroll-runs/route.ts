@@ -51,11 +51,11 @@ async function computeUnsettledDriverCash(
     .eq('status', 'posted')
     .or(`from_account_id.eq.${driverCashAcc.id},to_account_id.eq.${driverCashAcc.id}`);
 
-  if (!cashTxns || cashTxns.length === 0) return suggestedMonthCash;
+  const nonAdvanceTxns = (cashTxns || []).filter((ct: any) => ct.source_table !== 'driver_advances');
+  if (nonAdvanceTxns.length === 0) return suggestedMonthCash;
 
   let ledgerCashBal = round2(Number(driverCashAcc.opening_balance || 0));
-  for (const ct of cashTxns) {
-    if (ct.source_table === 'driver_advances') continue;
+  for (const ct of nonAdvanceTxns) {
     if (ct.to_account_id === driverCashAcc.id) {
       ledgerCashBal = round2(ledgerCashBal + Number(ct.amount || 0));
     }
@@ -699,14 +699,16 @@ export async function PATCH(req: NextRequest) {
         }
       }
 
-      // Post Driver Salary, Driver Incentive, Driver Bonus, and Driver Reimbursement expenses to account_transactions
+      // Post each installment's proportional Driver Salary, Driver Incentive, Driver Bonus, and Driver Reimbursement expenses
+      // using a distinct per-installment source_id so earlier partial payment dates are preserved
       const lopDeductions = round2(
         (runLines || [])
           .filter((l: any) => l.type === 'deduction' && l.category_key === 'lop')
           .reduce((s: number, l: any) => s + Number(l.amount || 0), 0)
       );
       const netSalaryExpense = Math.max(0, round2(Number(run.salary || 0) - lopDeductions));
-      const ratio = netTotal > 0 ? Math.min(1, nextPaidAmount / netTotal) : 1;
+      const instRatio =
+        netTotal > 0 ? Math.min(1, payAmount / netTotal) : prevHistory.length === 0 ? 1 : 0;
 
       const expenseItems: Array<{
         categoryName: string;
@@ -716,22 +718,22 @@ export async function PATCH(req: NextRequest) {
         {
           categoryName: 'Driver Salary',
           sourceTable: 'payroll_run_salary',
-          amount: round2(netSalaryExpense * ratio),
+          amount: round2(netSalaryExpense * instRatio),
         },
         {
           categoryName: 'Driver Incentive',
           sourceTable: 'payroll_run_incentive',
-          amount: round2(Number(run.incentives || 0) * ratio),
+          amount: round2(Number(run.incentives || 0) * instRatio),
         },
         {
           categoryName: 'Driver Bonus',
           sourceTable: 'payroll_run_bonus',
-          amount: round2(Number(run.bonus || 0) * ratio),
+          amount: round2(Number(run.bonus || 0) * instRatio),
         },
         {
           categoryName: 'Driver Reimbursement',
           sourceTable: 'payroll_run_reimbursement',
-          amount: round2(Number(run.reimbursements || 0) * ratio),
+          amount: round2(Number(run.reimbursements || 0) * instRatio),
         },
       ];
 
@@ -740,6 +742,9 @@ export async function PATCH(req: NextRequest) {
         .select('id, name')
         .eq('kind', 'expense');
       const catMap = new Map((cats || []).map((c: any) => [c.name, c.id]));
+
+      const paymentSeqSourceId =
+        nextHistory.length <= 1 ? run.id : `${run.id}_p${nextHistory.length}`;
 
       for (const item of expenseItems) {
         if (item.amount <= 0) continue;
@@ -759,8 +764,8 @@ export async function PATCH(req: NextRequest) {
             status: 'posted',
             void_reason: null,
             source_table: item.sourceTable,
-            source_id: run.id,
-            notes: `Payroll ${run.month} · ${item.categoryName} (${isFullyPaid ? 'Paid' : 'Partial'})`,
+            source_id: paymentSeqSourceId,
+            notes: `Payroll ${run.month} · ${item.categoryName} (${isFullyPaid ? 'Paid' : `Installment ${nextHistory.length}`})`,
             created_by: gate.admin.userId,
             updated_at: nowIso,
           },

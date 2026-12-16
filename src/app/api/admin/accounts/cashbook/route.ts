@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient, requireAdminSession } from '@/lib/supabase/admin';
+import { isMonthLocked, lockedMessage } from '@/lib/server/monthLock';
 import { getTodayDateIST } from '@/lib/timezone';
 
 export const runtime = 'nodejs';
@@ -186,6 +187,9 @@ export async function POST(req: NextRequest) {
       if (!Number.isFinite(amount) || amount <= 0) {
         return NextResponse.json({ error: 'Amount must be greater than ₹0' }, { status: 400 });
       }
+      if (await isMonthLocked(admin, txnDate)) {
+        return NextResponse.json({ error: lockedMessage(txnDate) }, { status: 423 });
+      }
 
       const { data: involvedAccs } = await admin
         .from('money_accounts')
@@ -238,6 +242,9 @@ export async function POST(req: NextRequest) {
           { error: 'account_id and numeric real_balance are required' },
           { status: 400 }
         );
+      }
+      if (postAdjustment && (await isMonthLocked(admin, reconcileDate))) {
+        return NextResponse.json({ error: lockedMessage(reconcileDate) }, { status: 423 });
       }
 
       const [{ data: acc }, { data: txns }] = await Promise.all([

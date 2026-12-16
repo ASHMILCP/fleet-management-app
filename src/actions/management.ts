@@ -119,6 +119,9 @@ export async function updateDriverAction(params: {
 // Vehicle Management
 export async function toggleVehicleActive(vehicleId: string, currentStatus: boolean) {
   try {
+    const gate = await requireAdminSession();
+    if (!gate.ok) return { success: false, error: gate.error };
+
     const supabase = await createClient();
     const newStatus = !currentStatus;
     const { error } = await supabase
@@ -137,6 +140,9 @@ export async function toggleVehicleActive(vehicleId: string, currentStatus: bool
 // Company Management
 export async function toggleCompanyActive(companyId: string, currentStatus: boolean) {
   try {
+    const gate = await requireAdminSession();
+    if (!gate.ok) return { success: false, error: gate.error };
+
     const supabase = await createClient();
     const newStatus = !currentStatus;
     const { error } = await supabase

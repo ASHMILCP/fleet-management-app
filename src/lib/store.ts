@@ -453,6 +453,9 @@ export function parseUberTrip(trip: any): UberEarning | null {
         no_trips_today = Boolean(parsed.no_trips_today);
         rides_count = parsed.rides !== undefined ? parsed.rides : null;
         cleanNotes = parsed.notes || '';
+        if (parsed.category === 'CASH_COLLECTED') {
+          return null;
+        }
         if (parsed.category === 'UBER_RENT' || parsed.category === 'UBER_EARNINGS') {
           category = parsed.category;
         } else if (cleanNotes.toLowerCase().includes('rent') || rawNotes.toLowerCase().includes('rent')) {
@@ -478,7 +481,13 @@ export function parseUberTrip(trip: any): UberEarning | null {
     amount: amount,
     cash_collected,
     no_trips_today,
-    rides_count: rides_count || (Number(trip.entered_km) > 0 ? Number(trip.entered_km) : null),
+    rides_count: no_trips_today
+      ? 0
+      : rides_count !== null
+      ? rides_count
+      : Number(trip.entered_km) > 0
+      ? Number(trip.entered_km)
+      : null,
     category,
     earnings_date: trip.trip_date || (trip.created_at ? trip.created_at.split('T')[0] : getTodayDateIST()),
     notes: cleanNotes || undefined,
@@ -536,7 +545,17 @@ export class FleetStore {
       }
       const pastDate = 'Thu, 01 Jan 1970 00:00:00 GMT';
       const cookieNames = ['fleet_demo_role', 'sb-access-token', 'sb-refresh-token'];
-      cookieNames.forEach((name) => {
+      try {
+        document.cookie.split(';').forEach((c) => {
+          const name = c.split('=')[0]?.trim();
+          if (name && (name.startsWith('sb-') || name.startsWith('fleet_'))) {
+            cookieNames.push(name);
+          }
+        });
+      } catch {
+        // ignore cookie parse error
+      }
+      Array.from(new Set(cookieNames)).forEach((name) => {
         document.cookie = `${name}=; path=/; expires=${pastDate}; max-age=0`;
         document.cookie = `${name}=; path=/driver; expires=${pastDate}; max-age=0`;
         document.cookie = `${name}=; path=/admin; expires=${pastDate}; max-age=0`;
@@ -759,6 +778,7 @@ export class FleetStore {
 
   // ---- Sync throttle: one shared sync at a time, reuse a fresh one for a short while ----
   private static syncInFlight: Promise<void> | null = null;
+  private static offlineSyncInFlight: Promise<{ synced: number; remaining: number }> | null = null;
   private static lastSyncAt = 0;
   private static readonly SYNC_FRESH_MS = 20000;
 
@@ -771,8 +791,10 @@ export class FleetStore {
     if (FleetStore.syncInFlight) return FleetStore.syncInFlight;
     if (!options?.force && Date.now() - FleetStore.lastSyncAt < FleetStore.SYNC_FRESH_MS) return;
     FleetStore.syncInFlight = FleetStore.syncWithSupabaseNow()
-      .then(() => {
-        FleetStore.lastSyncAt = Date.now();
+      .then((didRunOnline) => {
+        if (didRunOnline) {
+          FleetStore.lastSyncAt = Date.now();
+        }
       })
       .finally(() => {
         FleetStore.syncInFlight = null;
@@ -780,9 +802,9 @@ export class FleetStore {
     return FleetStore.syncInFlight;
   }
 
-  private static async syncWithSupabaseNow(): Promise<void> {
-    if (typeof window === 'undefined' || !isLiveSupabaseConfigured()) return;
-    if (!isDeviceOnline()) return;
+  private static async syncWithSupabaseNow(): Promise<boolean> {
+    if (typeof window === 'undefined' || !isLiveSupabaseConfigured()) return false;
+    if (!isDeviceOnline()) return false;
     try {
       await this.syncOfflineQueueAsync();
       await this.migrateLocalUberAndLoginAuditsOnceAsync();
@@ -1141,6 +1163,7 @@ export class FleetStore {
       if (uRes && Array.isArray(uRes.data)) {
         for (const row of uRes.data) {
           if (!row || !row.id || deletedIds.has(row.id)) continue;
+          if (String(row.category || '').toUpperCase() === 'CASH_COLLECTED') continue;
           const isRent = (row.notes && String(row.notes).toLowerCase().includes('rent')) || row.category === 'UBER_RENT';
           const cat = (row.category || (isRent ? 'UBER_RENT' : 'UBER_EARNINGS')) as UberEntryType;
           const amt = Number(row.amount || 0);
@@ -1285,8 +1308,10 @@ export class FleetStore {
       }
 
       setItem(STORAGE_KEYS.INITIALIZED, 'true');
+      return true;
     } catch (err) {
       console.error('Error syncing with Supabase:', err);
+      return false;
     }
   }
 
@@ -1428,9 +1453,11 @@ export class FleetStore {
               if (fallbackErr) console.error('Supabase direct vehicle save error:', fallbackErr);
             }
           }
+          FleetStore.markDataChanged();
         });
     }
 
+    FleetStore.markDataChanged();
     return targetVehicle;
   }
 
@@ -1440,11 +1467,15 @@ export class FleetStore {
     if (idx !== -1) {
       vehicles[idx].is_active = !vehicles[idx].is_active;
       setItem(STORAGE_KEYS.VEHICLES, vehicles);
+      FleetStore.markDataChanged();
 
       if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
         const supabase = createClient();
-        supabase.from('vehicles').update({ status: vehicles[idx].is_active ? 'ACTIVE' : 'INACTIVE' }).eq('id', id).then(({ error }) => {
-          if (error) console.error('Supabase toggle vehicle status error:', error);
+        supabase.from('vehicles').update({ status: vehicles[idx].is_active ? 'ACTIVE' : 'INACTIVE', is_active: vehicles[idx].is_active }).eq('id', id).then(async ({ error }) => {
+          if (error) {
+            await supabase.from('vehicles').update({ status: vehicles[idx].is_active ? 'ACTIVE' : 'INACTIVE' }).eq('id', id);
+          }
+          FleetStore.markDataChanged();
         });
       }
     }
@@ -1454,11 +1485,14 @@ export class FleetStore {
     const vehicles = this.getVehicles();
     const filtered = vehicles.filter((v) => v.id !== id);
     setItem(STORAGE_KEYS.VEHICLES, filtered);
+    markEntityDeleted(id);
+    FleetStore.markDataChanged();
 
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
       const supabase = createClient();
       supabase.from('vehicles').delete().eq('id', id).then(({ error }) => {
         if (error) console.error('Supabase vehicle delete error:', error);
+        FleetStore.markDataChanged();
       });
     }
   }
@@ -1540,9 +1574,11 @@ export class FleetStore {
         notes: targetCompany.billing_rate_per_km ? String(targetCompany.billing_rate_per_km) : null,
       }).then(({ error }) => {
         if (error) console.error('Supabase direct company save error:', error);
+        FleetStore.markDataChanged();
       });
     }
 
+    FleetStore.markDataChanged();
     return targetCompany;
   }
 
@@ -1552,11 +1588,13 @@ export class FleetStore {
     if (idx !== -1) {
       companies[idx].is_active = !companies[idx].is_active;
       setItem(STORAGE_KEYS.COMPANIES, companies);
+      FleetStore.markDataChanged();
 
       if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
         const supabase = createClient();
         supabase.from('companies').update({ status: companies[idx].is_active ? 'ACTIVE' : 'INACTIVE' }).eq('id', id).then(({ error }) => {
           if (error) console.error('Supabase toggle company status error:', error);
+          FleetStore.markDataChanged();
         });
       }
     }
@@ -1566,11 +1604,14 @@ export class FleetStore {
     const companies = this.getCompanies();
     const filtered = companies.filter((c) => c.id !== id);
     setItem(STORAGE_KEYS.COMPANIES, filtered);
+    markEntityDeleted(id);
+    FleetStore.markDataChanged();
 
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
       const supabase = createClient();
       supabase.from('companies').delete().eq('id', id).then(({ error }) => {
         if (error) console.error('Supabase company delete error:', error);
+        FleetStore.markDataChanged();
       });
     }
   }
@@ -1793,16 +1834,17 @@ export class FleetStore {
     if (idx !== -1) {
       drivers[idx].is_active = !drivers[idx].is_active;
       setItem(STORAGE_KEYS.DRIVERS, drivers);
+      FleetStore.markDataChanged();
 
-      if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
-        const supabase = createClient();
-        const newStatus = drivers[idx].is_active ? 'ACTIVE' : 'INACTIVE';
-        supabase.from('profiles').update({ status: newStatus }).eq('id', id).then(({ error }) => {
-          if (error) console.error('Supabase toggle driver status error:', error);
-        });
-        supabase.from('drivers').update({ status: newStatus }).or(`id.eq.${id},user_id.eq.${id}`).then(({ error }) => {
-          if (error) console.error('Supabase toggle drivers table status error:', error);
-        });
+      if (typeof window !== 'undefined') {
+        const nextActive = Boolean(drivers[idx].is_active);
+        fetch('/api/admin/drivers', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, isActive: nextActive }),
+        })
+          .then(() => FleetStore.markDataChanged())
+          .catch(() => null);
       }
     }
   }
@@ -1957,10 +1999,15 @@ export class FleetStore {
             driver_id: data.driver_id,
             vehicle_id: data.vehicle_id,
             duty_type: (data.duty_type as DutyType) || 'NAVY',
+            session_date: data.session_date || getDateISTFromTimestamp(data.start_time),
             start_time: data.start_time,
             end_time: data.end_time,
             status: 'ACTIVE',
             total_km: Number(data.total_km || 0),
+            odometer_start:
+              data.odometer_start !== undefined && data.odometer_start !== null
+                ? Number(data.odometer_start)
+                : null,
             notes: data.notes,
             created_at: data.created_at || data.start_time,
           };
@@ -2245,6 +2292,8 @@ export class FleetStore {
       throw new Error('Please logout your active Uber shift with a closing odometer before starting Navy duty.');
     }
 
+    const offlineClosedNavyPayloads: Array<{ sessionId: string; driverId: string; payload: Record<string, any> }> = [];
+
     for (const s of sessions) {
       if (s.driver_id === driverId && s.status === 'ACTIVE') {
         s.status = 'COMPLETED';
@@ -2264,7 +2313,7 @@ export class FleetStore {
             if (s.odometer_start != null) {
               s.total_km = Math.max(0, parseFloat((parsedNavyEndOdo - Number(s.odometer_start)).toFixed(1)));
             }
-            if (resolvedVehId && !isLiveSupabaseConfigured()) {
+            if (resolvedVehId && queuedOffline) {
               await this.recordVehicleOdometerAsync({
                 vehicle_id: resolvedVehId,
                 driver_id: driverId,
@@ -2278,6 +2327,23 @@ export class FleetStore {
             }
           }
           s.notes = (s.notes ? `${s.notes} | ` : '') + `[Auto-ended: Switched to Uber at ${formatTimeIST(nowIso)}]`;
+          if (queuedOffline) {
+            offlineClosedNavyPayloads.push({
+              sessionId: s.id,
+              driverId,
+              payload: {
+                sessionId: s.id,
+                dutyType: 'NAVY',
+                startTime: s.start_time,
+                endTime: nowIso,
+                totalMinutes: mins,
+                totalKm: s.total_km || 0,
+                odometerEnd: parsedNavyEndOdo,
+                notes: s.notes,
+                navyRev: rev,
+              },
+            });
+          }
         }
       }
     }
@@ -2295,6 +2361,15 @@ export class FleetStore {
     setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
 
     if (queuedOffline) {
+      for (const closedNavy of offlineClosedNavyPayloads) {
+        enqueueOfflineAction({
+          id: generateUUID(),
+          kind: 'END_DUTY',
+          localEntityId: closedNavy.sessionId,
+          driverId: closedNavy.driverId,
+          payload: closedNavy.payload,
+        });
+      }
       enqueueOfflineAction({
         id: generateUUID(),
         kind: 'START_DUTY',
@@ -2345,7 +2420,15 @@ export class FleetStore {
   ): Promise<DutySession | null> {
     FleetStore.markDataChanged();
     const sessions = this.getDutySessions();
-    const active = sessions.find((s) => s.driver_id === driverId && s.status === 'ACTIVE');
+    let active = sessions.find((s) => s.driver_id === driverId && s.status === 'ACTIVE');
+    if (!active && isDeviceOnline()) {
+      const cloudActive = await this.getActiveDutySessionAsync(driverId);
+      if (cloudActive) {
+        active = cloudActive;
+        sessions.unshift(cloudActive);
+        setItem(STORAGE_KEYS.DUTY_SESSIONS, sessions);
+      }
+    }
     const nowIso = new Date().toISOString();
     const today = getTodayDateIST();
     // Anchor shift odometer & Uber Daily KM to shift START date (IST), so post-midnight logouts count on the shift's start day
@@ -2420,40 +2503,30 @@ export class FleetStore {
       );
     }
 
-    // Rule 3: Block duplicate Daily KM entry for the same vehicle + date
+    // Rule 3: For multiple Uber shifts on the same vehicle + date, only block if the SAME session already logged Daily KM;
+    // if a second Uber shift closes later the same day, update the vehicle's existing Daily KM trip instead of trapping the driver open
+    let existingDailyTripToUpdate: Trip | null = null;
     if (
       active?.duty_type === 'UBER' &&
       vehicleId &&
       (parsedOdo !== undefined || (parsedKm !== undefined && parsedKm > 0))
     ) {
       const deletedIds = getDeletedEntityIds();
-      const hasLocalDuplicate = this.getTrips().some(
+      const sameDayDailyTrips = this.getTrips().filter(
         (t) =>
           !deletedIds.has(t.id) &&
           t.vehicle_id === vehicleId &&
           t.trip_date === shiftDate &&
           isDailyTotalKmNote(t.notes)
       );
-      if (hasLocalDuplicate) {
+      const exactSameSessionDup = sameDayDailyTrips.find((t) => t.duty_session_id === active.id);
+      if (exactSameSessionDup) {
         throw new Error(
-          `A Daily KM entry already exists for this vehicle on ${shiftDate}. Delete or edit the existing entry instead of logging a second one.`
+          `A Daily KM entry already exists for this shift on ${shiftDate}. Edit the existing entry instead.`
         );
       }
-      if (typeof window !== 'undefined' && isLiveSupabaseConfigured() && isDeviceOnline()) {
-        const supabaseCheck = createClient();
-        const { data: existingDailyRows } = await supabaseCheck
-          .from('trips')
-          .select('id, notes')
-          .eq('vehicle_id', vehicleId)
-          .eq('trip_date', shiftDate);
-        const hasCloudDuplicate = (existingDailyRows || []).some(
-          (row: any) => !deletedIds.has(row.id) && isDailyTotalKmNote(row.notes)
-        );
-        if (hasCloudDuplicate) {
-          throw new Error(
-            `A Daily KM entry already exists for this vehicle on ${shiftDate}. Delete or edit the existing entry instead of logging a second one.`
-          );
-        }
+      if (sameDayDailyTrips.length > 0) {
+        existingDailyTripToUpdate = sameDayDailyTrips[0];
       }
     }
 
@@ -2566,27 +2639,45 @@ export class FleetStore {
         });
       }
 
-      // If logging out of Uber with calculated shift KM run, also record it as an Uber platform trip log
+      // If logging out of Uber with calculated shift KM run, record or update the Daily Total KM trip log
       if (active.duty_type === 'UBER' && parsedKm && parsedKm > 0) {
         const companies = this.getCompanies();
         const uberComp = companies.find((c) => (c.name || '').toLowerCase().includes('uber'));
         const uberCompId = uberComp?.id || '9047dffb-994d-459f-a221-334cb5296a38';
+        const dailyNote = `Daily Total KM Run (Uber Shift: ${formatTimeIST(active.start_time)} - ${formatTimeIST(nowIso)})` + (parsedOdo !== undefined ? ` | Odo: ${parsedOdo}` : '') + (notes ? ` | ${notes}` : '');
 
         try {
-          await this.addTripAsync({
-            driver_id: driverId,
-            company_id: uberCompId,
-            vehicle_id: active.vehicle_id,
-            duty_session_id: active.id,
-            one_side_km: parsedKm,
-            // Pass TWO_SIDE + multiplier 1 because Supabase's trips trigger doubles ONE_SIDE rows (km_multiplier=2)
-            trip_type: 'TWO_SIDE',
-            multiplier: 1,
-            total_km: parsedKm,
-            trip_date: shiftDate,
-            entry_source: entrySource || 'manual',
-            notes: `Daily Total KM Run (Uber Shift: ${formatTimeIST(active.start_time)} - ${formatTimeIST(nowIso)})` + (parsedOdo !== undefined ? ` | Odo: ${parsedOdo}` : '') + (notes ? ` | ${notes}` : ''),
-          });
+          if (existingDailyTripToUpdate) {
+            const odoDayLog = vehicleId
+              ? this.getOdometerLogs().find((l) => l.vehicle_id === vehicleId && l.log_date === shiftDate)
+              : undefined;
+            const mergedKm =
+              odoDayLog && odoDayLog.opening_odometer != null
+                ? Math.max(Number(odoDayLog.daily_km || 0), Number(existingDailyTripToUpdate.total_km || 0) + parsedKm)
+                : parseFloat((Number(existingDailyTripToUpdate.total_km || 0) + parsedKm).toFixed(1));
+            await this.updateTripAsync(existingDailyTripToUpdate.id, {
+              one_side_km: mergedKm,
+              trip_type: 'TWO_SIDE',
+              multiplier: 1,
+              total_km: mergedKm,
+              notes: dailyNote,
+            });
+          } else {
+            await this.addTripAsync({
+              driver_id: driverId,
+              company_id: uberCompId,
+              vehicle_id: active.vehicle_id,
+              duty_session_id: active.id,
+              one_side_km: parsedKm,
+              // Pass TWO_SIDE + multiplier 1 because Supabase's trips trigger doubles ONE_SIDE rows (km_multiplier=2)
+              trip_type: 'TWO_SIDE',
+              multiplier: 1,
+              total_km: parsedKm,
+              trip_date: shiftDate,
+              entry_source: entrySource || 'manual',
+              notes: dailyNote,
+            });
+          }
         } catch (err) {
           console.warn('Auto-log Uber daily KM error:', err);
         }
@@ -2843,7 +2934,7 @@ export class FleetStore {
   }
 
   static async fetchTripsAsync(): Promise<Trip[]> {
-    if (typeof window === 'undefined' || !isLiveSupabaseConfigured()) {
+    if (typeof window === 'undefined' || !isLiveSupabaseConfigured() || !isDeviceOnline()) {
       return this.getTrips();
     }
     try {
@@ -2970,63 +3061,81 @@ export class FleetStore {
       created_at: trip.created_at || nowIso,
     };
 
+    let queuedTripOffline = false;
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
-      const supabase = createClient();
+      if (!isDeviceOnline()) {
+        queuedTripOffline = true;
+      } else {
+        try {
+          const supabase = createClient();
 
-      // Ensure driver exists in drivers table to satisfy foreign key constraint
-      const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', newTrip.driver_id).maybeSingle();
-      if (!drvCheck) {
-        const { data: drvUserCheck } = await supabase.from('drivers').select('id').eq('user_id', newTrip.driver_id).maybeSingle();
-        if (!drvUserCheck) {
-          await supabase.from('drivers').insert({
-            id: newTrip.driver_id,
-            user_id: newTrip.driver_id,
-            driver_id_code: 'DRV-' + newTrip.driver_id.slice(0, 6).toUpperCase(),
-            status: 'ACTIVE',
-          });
+          // Ensure driver exists in drivers table to satisfy foreign key constraint
+          const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', newTrip.driver_id).maybeSingle();
+          if (!drvCheck) {
+            const { data: drvUserCheck } = await supabase.from('drivers').select('id').eq('user_id', newTrip.driver_id).maybeSingle();
+            if (!drvUserCheck) {
+              await supabase.from('drivers').insert({
+                id: newTrip.driver_id,
+                user_id: newTrip.driver_id,
+                driver_id_code: 'DRV-' + newTrip.driver_id.slice(0, 6).toUpperCase(),
+                status: 'ACTIVE',
+              }).then(() => null, () => null);
+            }
+          }
+
+          const coreTripInsert = {
+            id: newTrip.id,
+            driver_id: newTrip.driver_id,
+            company_id: newTrip.company_id,
+            vehicle_id: newTrip.vehicle_id || null,
+            entered_km: newTrip.one_side_km,
+            trip_type: newTrip.trip_type,
+            km_multiplier: newTrip.multiplier || (newTrip.trip_type === 'TWO_SIDE' ? 1 : 2),
+            total_km: newTrip.total_km,
+            trip_date: today,
+            trip_time: currentTime24,
+            created_at: nowIso,
+            notes: newTrip.notes || null,
+          };
+          let { data, error } = await supabase
+            .from('trips')
+            .insert({ ...coreTripInsert, entry_source: newTrip.entry_source || 'manual' })
+            .select()
+            .single();
+          if (error) {
+            const retryTrip = await supabase.from('trips').insert(coreTripInsert).select().single();
+            data = retryTrip.data;
+            error = retryTrip.error;
+          }
+
+          if (error) {
+            console.warn('Supabase trip insert queued offline:', error.message);
+            queuedTripOffline = true;
+          } else if (data) {
+            newTrip.id = data.id;
+            newTrip.trip_time = data.trip_time || newTrip.trip_time;
+            newTrip.created_at = data.created_at || newTrip.created_at;
+          }
+        } catch (err) {
+          console.warn('Supabase addTripAsync offline fallback:', err);
+          queuedTripOffline = true;
         }
-      }
-
-      const coreTripInsert = {
-        id: newTrip.id,
-        driver_id: newTrip.driver_id,
-        company_id: newTrip.company_id,
-        vehicle_id: newTrip.vehicle_id || null,
-        entered_km: newTrip.one_side_km,
-        trip_type: newTrip.trip_type,
-        km_multiplier: newTrip.multiplier || (newTrip.trip_type === 'TWO_SIDE' ? 1 : 2),
-        total_km: newTrip.total_km,
-        trip_date: today,
-        trip_time: currentTime24,
-        created_at: nowIso,
-        notes: newTrip.notes || null,
-      };
-      let { data, error } = await supabase
-        .from('trips')
-        .insert({ ...coreTripInsert, entry_source: newTrip.entry_source || 'manual' })
-        .select()
-        .single();
-      if (error) {
-        const retryTrip = await supabase.from('trips').insert(coreTripInsert).select().single();
-        data = retryTrip.data;
-        error = retryTrip.error;
-      }
-
-      if (error) {
-        console.error('Supabase direct trip insert error:', error);
-        throw new Error(error.message || 'Failed to save trip to cloud database');
-      }
-
-      if (data) {
-        newTrip.id = data.id;
-        newTrip.trip_time = data.trip_time || newTrip.trip_time;
-        newTrip.created_at = data.created_at || newTrip.created_at;
       }
     }
 
     const trips = this.getTrips();
     trips.unshift(newTrip);
     setItem(STORAGE_KEYS.TRIPS, trips);
+
+    if (queuedTripOffline) {
+      enqueueOfflineAction({
+        id: generateUUID(),
+        kind: 'ADD_TRIP',
+        localEntityId: newTrip.id,
+        driverId: newTrip.driver_id,
+        payload: { trip: newTrip },
+      });
+    }
 
     return newTrip;
   }
@@ -3253,7 +3362,7 @@ export class FleetStore {
   }
 
   static async fetchFuelLogsAsync(): Promise<FuelLog[]> {
-    if (typeof window === 'undefined' || !isLiveSupabaseConfigured()) {
+    if (typeof window === 'undefined' || !isLiveSupabaseConfigured() || !isDeviceOnline()) {
       return this.getFuelLogs();
     }
     try {
@@ -3315,11 +3424,25 @@ export class FleetStore {
     if (parsedOdo !== null && parsedOdo > 0 && fuel.vehicle_id) {
       const prevOdo = await this.getPreviousVehicleOdometerAsync(fuel.vehicle_id, today);
       const veh = this.getVehicles().find((v) => v.id === fuel.vehicle_id);
-      const sameDayLog = this.getOdometerLogs().find((l) => l.vehicle_id === fuel.vehicle_id && l.log_date === today);
-      const minReading = Math.max(prevOdo?.reading ?? 0, Number(sameDayLog?.closing_odometer ?? 0), Number(veh?.current_odometer ?? 0));
+      const allVehLogs = this.getOdometerLogs().filter((l) => l.vehicle_id === fuel.vehicle_id);
+      const sameDayLog = allVehLogs.find((l) => l.log_date === today);
+      const hasNewerLogs = allVehLogs.some((l) => l.log_date > today);
+      const minReading = Math.max(
+        prevOdo?.reading ?? 0,
+        Number(sameDayLog?.closing_odometer ?? 0),
+        hasNewerLogs ? 0 : Number(veh?.current_odometer ?? 0)
+      );
       if (minReading > 0 && parsedOdo < minReading) {
         throw new Error(
           `Odometer at fill (${parsedOdo.toLocaleString()} km) cannot be less than last reading (${minReading.toLocaleString()} km)`
+        );
+      }
+      const nextLogs = allVehLogs
+        .filter((l) => l.log_date > today)
+        .sort((a, b) => (a.log_date > b.log_date ? 1 : -1));
+      if (nextLogs.length > 0 && parsedOdo > Number(nextLogs[0].closing_odometer)) {
+        throw new Error(
+          `Odometer at fill (${parsedOdo.toLocaleString()} km) cannot exceed next day (${nextLogs[0].log_date}) reading (${Number(nextLogs[0].closing_odometer).toLocaleString()} km)`
         );
       }
     }
@@ -3466,35 +3589,52 @@ export class FleetStore {
     all[idx] = updated;
     setItem(STORAGE_KEYS.FUEL_LOGS, all);
 
-    if (typeof window !== 'undefined' && isLiveSupabaseConfigured() && isDeviceOnline()) {
-      try {
-        const supabase = createClient();
-        const cleanNotes = updated.liters_or_kg
-          ? (updated.notes ? `${updated.liters_or_kg} L/Kg | ${updated.notes}` : `${updated.liters_or_kg} L/Kg`)
-          : (updated.notes || null);
-        const corePayload = {
-          fuel_type: updated.fuel_type,
-          amount: updated.amount,
-          expense_date: updated.log_date,
-          notes: cleanNotes,
-        };
-        const fullPayload = {
-          ...corePayload,
-          odometer_reading: updated.odometer_reading ?? null,
-          fuel_station_name: updated.fuel_station_name ?? null,
-          bill_number: updated.bill_number ?? null,
-          entry_source: updated.entry_source || 'manual',
-          edit_history: nextHistory,
-        };
-        const { error } = await supabase.from('fuel_expenses').update(fullPayload).eq('id', cleanId);
-        if (error) {
-          await supabase.from('fuel_expenses').update(corePayload).eq('id', cleanId);
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      if (!isDeviceOnline()) {
+        enqueueOfflineAction({
+          id: generateUUID(),
+          kind: 'UPDATE_FUEL',
+          localEntityId: cleanId,
+          driverId: updated.driver_id,
+          payload: { fuel: updated },
+        });
+      } else {
+        try {
+          const supabase = createClient();
+          const cleanNotes = updated.liters_or_kg
+            ? (updated.notes ? `${updated.liters_or_kg} L/Kg | ${updated.notes}` : `${updated.liters_or_kg} L/Kg`)
+            : (updated.notes || null);
+          const corePayload = {
+            fuel_type: updated.fuel_type,
+            amount: updated.amount,
+            expense_date: updated.log_date,
+            notes: cleanNotes,
+          };
+          const fullPayload = {
+            ...corePayload,
+            odometer_reading: updated.odometer_reading ?? null,
+            fuel_station_name: updated.fuel_station_name ?? null,
+            bill_number: updated.bill_number ?? null,
+            entry_source: updated.entry_source || 'manual',
+            edit_history: nextHistory,
+          };
+          const { error } = await supabase.from('fuel_expenses').update(fullPayload).eq('id', cleanId);
+          if (error) {
+            await supabase.from('fuel_expenses').update(corePayload).eq('id', cleanId);
+          }
+          triggerLedgerSync({ source_table: 'fuel_expenses', source_id: cleanId });
+        } catch (err) {
+          console.warn('Supabase updateFuelLogAsync offline fallback:', err);
+          enqueueOfflineAction({
+            id: generateUUID(),
+            kind: 'UPDATE_FUEL',
+            localEntityId: cleanId,
+            driverId: updated.driver_id,
+            payload: { fuel: updated },
+          });
         }
-      } catch (err) {
-        console.warn('Supabase updateFuelLogAsync warning:', err);
       }
     }
-    triggerLedgerSync({ source_table: 'fuel_expenses', source_id: cleanId });
     return updated;
   }
 
@@ -3521,6 +3661,16 @@ export class FleetStore {
     setItem(STORAGE_KEYS.FUEL_LOGS, fuelLogs);
 
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      if (!isDeviceOnline()) {
+        enqueueOfflineAction({
+          id: generateUUID(),
+          kind: 'DELETE_FUEL',
+          localEntityId: cleanId,
+          driverId: '',
+          payload: { id: cleanId },
+        });
+        return true;
+      }
       try {
         const supabase = createClient();
         if (cleanId.includes('_')) {
@@ -3533,6 +3683,13 @@ export class FleetStore {
         return true;
       } catch (err) {
         console.error('Supabase deleteFuelLogAsync error:', err);
+        enqueueOfflineAction({
+          id: generateUUID(),
+          kind: 'DELETE_FUEL',
+          localEntityId: cleanId,
+          driverId: '',
+          payload: { id: cleanId },
+        });
         return false;
       }
     }
@@ -3560,7 +3717,7 @@ export class FleetStore {
   }
 
   static async fetchOdometerLogsAsync(): Promise<VehicleOdometerLog[]> {
-    if (typeof window === 'undefined' || !isLiveSupabaseConfigured()) {
+    if (typeof window === 'undefined' || !isLiveSupabaseConfigured() || !isDeviceOnline()) {
       return this.getOdometerLogs();
     }
     try {
@@ -3689,6 +3846,15 @@ export class FleetStore {
     }
 
     const allLogs = this.getOdometerLogs();
+    const nextLogs = allLogs
+      .filter((l) => l.vehicle_id === params.vehicle_id && l.log_date > logDate)
+      .sort((a, b) => (a.log_date > b.log_date ? 1 : -1));
+    if (nextLogs.length > 0 && closingOdo > Number(nextLogs[0].closing_odometer)) {
+      throw new Error(
+        `Closing odometer (${closingOdo.toLocaleString()} km) cannot exceed next day's (${nextLogs[0].log_date}) reading (${Number(nextLogs[0].closing_odometer).toLocaleString()} km)`
+      );
+    }
+
     const existingForDate = allLogs.find(
       (l) => l.vehicle_id === params.vehicle_id && l.log_date === logDate
     );
@@ -3802,7 +3968,8 @@ export class FleetStore {
               .from('vehicle_odometer_logs')
               .upsert(coreUpsertRows, { onConflict: 'vehicle_id,log_date' });
             if (retry.error) {
-              console.warn('Supabase vehicle_odometer_logs upsert skipped/error:', retry.error.message);
+              console.warn('Supabase vehicle_odometer_logs upsert queued offline:', retry.error.message);
+              queuedOffline = true;
             }
           }
 
@@ -3871,12 +4038,27 @@ export class FleetStore {
 
       const vehicles = this.getVehicles();
       const vIdx = vehicles.findIndex((v) => v.id === target.vehicle_id);
-      if (vIdx !== -1 && chain.latestClosingOdometer !== null) {
-        vehicles[vIdx] = { ...vehicles[vIdx], current_odometer: chain.latestClosingOdometer };
+      if (vIdx !== -1) {
+        vehicles[vIdx] = { ...vehicles[vIdx], current_odometer: chain.latestClosingOdometer ?? null };
         setItem(STORAGE_KEYS.VEHICLES, vehicles);
       }
 
       if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+        if (!isDeviceOnline()) {
+          enqueueOfflineAction({
+            id: generateUUID(),
+            kind: 'DELETE_ODOMETER',
+            localEntityId: id,
+            driverId: target.driver_id || '',
+            payload: {
+              id,
+              vehicle_id: target.vehicle_id,
+              changedLogs: chain.changedLogs,
+              latestClosingOdometer: chain.latestClosingOdometer ?? null,
+            },
+          });
+          return true;
+        }
         try {
           const supabase = createClient();
           await supabase.from('vehicle_odometer_logs').delete().eq('id', id);
@@ -3902,13 +4084,11 @@ export class FleetStore {
               )
               .then(() => null, () => null);
           }
-          if (chain.latestClosingOdometer !== null) {
-            await supabase
-              .from('vehicles')
-              .update({ current_odometer: chain.latestClosingOdometer })
-              .eq('id', target.vehicle_id)
-              .then(() => null, () => null);
-          }
+          await supabase
+            .from('vehicles')
+            .update({ current_odometer: chain.latestClosingOdometer ?? null })
+            .eq('id', target.vehicle_id)
+            .then(() => null, () => null);
           return true;
         } catch (err) {
           console.error('Supabase deleteOdometerLogAsync error:', err);
@@ -3945,7 +4125,7 @@ export class FleetStore {
   }
 
   static async fetchServiceLogsAsync(): Promise<VehicleServiceLog[]> {
-    if (typeof window === 'undefined' || !isLiveSupabaseConfigured()) {
+    if (typeof window === 'undefined' || !isLiveSupabaseConfigured() || !isDeviceOnline()) {
       return this.getServiceLogs();
     }
     try {
@@ -4207,7 +4387,7 @@ export class FleetStore {
   }
 
   static async fetchUberEarningsAsync(): Promise<UberEarning[]> {
-    if (typeof window === 'undefined' || !isLiveSupabaseConfigured()) {
+    if (typeof window === 'undefined' || !isLiveSupabaseConfigured() || !isDeviceOnline()) {
       return this.getUberEarnings();
     }
 
@@ -4247,6 +4427,7 @@ export class FleetStore {
       if (uRes && Array.isArray(uRes.data)) {
         for (const row of uRes.data) {
           if (!row || !row.id || deletedIds.has(row.id)) continue;
+          if (String(row.category || '').toUpperCase() === 'CASH_COLLECTED') continue;
           const isRent = (row.notes && String(row.notes).toLowerCase().includes('rent')) || row.category === 'UBER_RENT';
           const cat = (row.category || (isRent ? 'UBER_RENT' : 'UBER_EARNINGS')) as UberEntryType;
           const amt = Number(row.amount || 0);
@@ -4361,7 +4542,7 @@ export class FleetStore {
             trip_date: today,
             trip_time: getCurrentTimeIST(),
             created_at: newUber.created_at,
-            entered_km: newUber.rides_count && newUber.rides_count > 0 ? newUber.rides_count : 1,
+            entered_km: noTripsToday ? 0 : (newUber.rides_count && newUber.rides_count > 0 ? newUber.rides_count : 1),
             trip_type: 'TWO_SIDE',
             km_multiplier: 1,
             total_km: newUber.amount,
@@ -4421,7 +4602,7 @@ export class FleetStore {
       company_id: uberCompanyId,
       vehicle_id: newUber.vehicle_id,
       duty_session_id: newUber.duty_session_id,
-      one_side_km: newUber.rides_count || 1,
+      one_side_km: noTripsToday ? 0 : (newUber.rides_count || 1),
       trip_type: 'ONE_SIDE',
       multiplier: 1,
       total_km: newUber.amount,
@@ -4545,6 +4726,16 @@ export class FleetStore {
     }
 
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      if (!isDeviceOnline()) {
+        enqueueOfflineAction({
+          id: generateUUID(),
+          kind: 'UPDATE_UBER_EARNING',
+          localEntityId: cleanId,
+          driverId: updates.driver_id || updated?.driver_id || '',
+          payload: { id: cleanId, updates, encodedNotes },
+        });
+        return updated;
+      }
       try {
         const supabase = createClient();
         const payload: Record<string, any> = {};
@@ -4577,11 +4768,18 @@ export class FleetStore {
         if (tUpd.error) {
           console.warn('Supabase trips uber update warning:', tUpd.error.message);
         }
+        triggerLedgerSync({ source_table: 'uber_earnings', source_id: cleanId });
       } catch (err) {
-        console.warn('Supabase updateUberEarningAsync error:', err);
+        console.warn('Supabase updateUberEarningAsync offline fallback:', err);
+        enqueueOfflineAction({
+          id: generateUUID(),
+          kind: 'UPDATE_UBER_EARNING',
+          localEntityId: cleanId,
+          driverId: updates.driver_id || updated?.driver_id || '',
+          payload: { id: cleanId, updates, encodedNotes },
+        });
       }
     }
-    triggerLedgerSync({ source_table: 'uber_earnings', source_id: cleanId });
     return updated;
   }
 
@@ -4597,6 +4795,16 @@ export class FleetStore {
     setItem(STORAGE_KEYS.TRIPS, trips);
 
     if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      if (!isDeviceOnline()) {
+        enqueueOfflineAction({
+          id: generateUUID(),
+          kind: 'DELETE_UBER_EARNING',
+          localEntityId: cleanId,
+          driverId: '',
+          payload: { id: cleanId },
+        });
+        return;
+      }
       try {
         const supabase = createClient();
         const [uDel, tDel] = await Promise.all([
@@ -4611,7 +4819,14 @@ export class FleetStore {
         }
         triggerLedgerSync({ source_table: 'uber_earnings', source_id: cleanId });
       } catch (err) {
-        console.warn('Supabase deleteUberEarningAsync error:', err);
+        console.warn('Supabase deleteUberEarningAsync offline fallback:', err);
+        enqueueOfflineAction({
+          id: generateUUID(),
+          kind: 'DELETE_UBER_EARNING',
+          localEntityId: cleanId,
+          driverId: '',
+          payload: { id: cleanId },
+        });
       }
     }
   }
@@ -4621,7 +4836,7 @@ export class FleetStore {
     const today = getTodayDateIST();
     const deletedIds = getDeletedEntityIds();
 
-    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured() && isDeviceOnline()) {
       try {
         const supabase = createClient();
         const cachedDrivers = this.getDrivers();
@@ -4752,8 +4967,9 @@ export class FleetStore {
           if (isUber) {
             seenTodayUber.add(t.id);
             const parsed = parseUberTrip(t);
-            const amt = parsed?.amount || 0;
-            if (parsed?.category === 'UBER_RENT') {
+            if (!parsed) continue;
+            const amt = parsed.amount || 0;
+            if (parsed.category === 'UBER_RENT') {
               uberRentToday += amt;
             } else {
               uberEarningsToday += amt;
@@ -4768,6 +4984,7 @@ export class FleetStore {
           for (const u of uRes.data) {
             if (!deletedIds.has(u.id) && !seenTodayUber.has(u.id)) {
               seenTodayUber.add(u.id);
+              if (String(u.category || '').toUpperCase() === 'CASH_COLLECTED') continue;
               const amt = Number(u.amount || 0);
               const isRent = (u.notes && String(u.notes).toLowerCase().includes('rent')) || u.category === 'UBER_RENT';
               if (isRent) {
@@ -5357,6 +5574,7 @@ export class FleetStore {
           for (const u of uRes.data) {
             if (!deletedIds.has(u.id) && !seenTodayUber.has(u.id)) {
               seenTodayUber.add(u.id);
+              if (String(u.category || '').toUpperCase() === 'CASH_COLLECTED') continue;
               const amt = Number(u.amount || 0);
               const isRent = (u.notes && String(u.notes).toLowerCase().includes('rent')) || u.category === 'UBER_RENT';
               if (isRent) {
@@ -5772,6 +5990,7 @@ export class FleetStore {
       const allUberMap = new Map<string, any>();
       for (const u of uberRows) {
         if (u && u.id && !seenUberIds.has(u.id) && !deletedIds.has(u.id)) {
+          if (String(u.category || '').toUpperCase() === 'CASH_COLLECTED') continue;
           allUberMap.set(u.id, u);
         }
       }
@@ -6561,24 +6780,41 @@ export class FleetStore {
     list[idx] = updated;
     setItem(STORAGE_KEYS.DRIVER_EXPENSES, list);
 
-    if (typeof window !== 'undefined' && isLiveSupabaseConfigured() && isDeviceOnline()) {
-      try {
-        const supabase = createClient();
-        await supabase
-          .from('driver_expenses')
-          .update({
-            expense_type: updated.expense_type,
-            amount: updated.amount,
-            note: updated.note,
-            bill_number: updated.bill_number || null,
-            expense_date: updated.expense_date,
-            status: updated.status,
-            edit_history: nextHistory,
-            updated_at: nowIso,
-          })
-          .eq('id', id);
-      } catch (err) {
-        console.warn('Supabase updateDriverExpenseAsync warning:', err);
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      if (!isDeviceOnline()) {
+        enqueueOfflineAction({
+          id: generateUUID(),
+          kind: 'UPDATE_EXPENSE',
+          localEntityId: id,
+          driverId: updated.driver_id,
+          payload: { expense: updated },
+        });
+      } else {
+        try {
+          const supabase = createClient();
+          await supabase
+            .from('driver_expenses')
+            .update({
+              expense_type: updated.expense_type,
+              amount: updated.amount,
+              note: updated.note,
+              bill_number: updated.bill_number || null,
+              expense_date: updated.expense_date,
+              status: updated.status,
+              edit_history: nextHistory,
+              updated_at: nowIso,
+            })
+            .eq('id', id);
+        } catch (err) {
+          console.warn('Supabase updateDriverExpenseAsync offline fallback:', err);
+          enqueueOfflineAction({
+            id: generateUUID(),
+            kind: 'UPDATE_EXPENSE',
+            localEntityId: id,
+            driverId: updated.driver_id,
+            payload: { expense: updated },
+          });
+        }
       }
     }
     return updated;
@@ -6646,13 +6882,29 @@ export class FleetStore {
       STORAGE_KEYS.DRIVER_EXPENSES,
       this.getDriverExpenses().filter((e) => e.id !== id)
     );
-    if (typeof window !== 'undefined' && isLiveSupabaseConfigured() && isDeviceOnline()) {
+    if (typeof window !== 'undefined' && isLiveSupabaseConfigured()) {
+      if (!isDeviceOnline()) {
+        enqueueOfflineAction({
+          id: generateUUID(),
+          kind: 'DELETE_EXPENSE',
+          localEntityId: id,
+          driverId: '',
+          payload: { id },
+        });
+        return true;
+      }
       try {
         const supabase = createClient();
         await supabase.from('driver_expenses').delete().eq('id', id);
         triggerLedgerSync({ source_table: 'driver_expenses', source_id: id });
       } catch {
-        // ignore offline delete warning
+        enqueueOfflineAction({
+          id: generateUUID(),
+          kind: 'DELETE_EXPENSE',
+          localEntityId: id,
+          driverId: '',
+          payload: { id },
+        });
       }
     }
     return true;
@@ -6968,206 +7220,331 @@ export class FleetStore {
   }
 
   // ============================================================================
-  // OFFLINE QUEUE REPLAY (UPLOAD QUEUED PHOTOS & ENTRIES WHEN BACK ONLINE)
+  // OFFLINE QUEUE REPLAY (WITH CONCURRENCY MUTEX, LEDGER SYNC & EDIT/DELETE SUPPORT)
   // ============================================================================
   static async syncOfflineQueueAsync(): Promise<{ synced: number; remaining: number }> {
+    if (FleetStore.offlineSyncInFlight) return FleetStore.offlineSyncInFlight;
     if (typeof window === 'undefined' || !isLiveSupabaseConfigured() || !isDeviceOnline()) {
       return { synced: 0, remaining: getOfflineQueue().length };
     }
-    const queue = getOfflineQueue();
-    if (queue.length === 0) return { synced: 0, remaining: 0 };
+    const initialQueue = getOfflineQueue();
+    if (initialQueue.length === 0) return { synced: 0, remaining: 0 };
 
-    const supabase = createClient();
-    let synced = 0;
+    FleetStore.offlineSyncInFlight = (async () => {
+      const queue = getOfflineQueue();
+      const supabase = createClient();
+      let synced = 0;
 
-    for (const item of queue) {
-      try {
-        if (item.kind === 'START_DUTY') {
-          const p = item.payload || {};
-          const opts = { ...(p.opts || {}) };
-          const coreInsert = {
-            id: item.localEntityId,
-            driver_id: item.driverId,
-            vehicle_id: p.vehicleId || null,
-            duty_type: p.dutyType || 'NAVY',
-            session_date: p.sessionDate || getDateISTFromTimestamp(p.startTime),
-            start_time: p.startTime,
-            end_time: null,
-            notes: p.notes || null,
-          };
-          const fullInsert = {
-            ...coreInsert,
-            ...(opts.odometerStart !== undefined ? { odometer_start: opts.odometerStart } : {}),
-          };
-          let { error } = await supabase.from('duty_sessions').upsert(fullInsert, { onConflict: 'id' });
-          if (error) {
-            const retry = await supabase.from('duty_sessions').upsert(coreInsert, { onConflict: 'id' });
-            error = retry.error;
-          }
-          if (error) throw new Error(error.message);
-        } else if (item.kind === 'END_DUTY') {
-          const p = item.payload || {};
-          const coreUpd: Record<string, any> = {
-            end_time: p.endTime,
-            total_working_minutes: p.totalMinutes || 0,
-            ...(p.totalKm !== undefined ? { total_km: p.totalKm } : {}),
-            ...(p.notes ? { notes: p.notes } : {}),
-          };
-          const fullUpd: Record<string, any> = {
-            ...coreUpd,
-            ...(p.odometerEnd !== undefined ? { odometer_end: p.odometerEnd } : {}),
-            ...(p.navyRev
-              ? {
-                  base_revenue: p.navyRev.baseRevenue,
-                  extra_minutes: p.navyRev.extraMinutes,
-                  extra_revenue: p.navyRev.extraRevenue,
-                  total_revenue: p.navyRev.totalRevenue,
-                }
-              : {}),
-          };
-          let { error } = await supabase.from('duty_sessions').update(fullUpd).eq('id', p.sessionId);
-          if (error) {
-            const retry = await supabase.from('duty_sessions').update(coreUpd).eq('id', p.sessionId);
-            error = retry.error;
-          }
-          if (error) throw new Error(error.message);
-        } else if (item.kind === 'ADD_FUEL') {
-          const fuel: FuelLog = item.payload.fuel;
-          const stationAndBill = [
-            fuel.fuel_station_name ? `Station: ${fuel.fuel_station_name}` : '',
-            fuel.bill_number ? `Bill#: ${fuel.bill_number}` : '',
-            fuel.notes || '',
-          ]
-            .filter(Boolean)
-            .join(' | ');
-          const cleanNotes = fuel.liters_or_kg
-            ? (stationAndBill ? `${fuel.liters_or_kg} L/Kg | ${stationAndBill}` : `${fuel.liters_or_kg} L/Kg`)
-            : (stationAndBill || null);
-          const coreFuel = {
-            id: fuel.id,
-            driver_id: fuel.driver_id,
-            vehicle_id: fuel.vehicle_id || null,
-            fuel_type: fuel.fuel_type || 'CNG',
-            amount: fuel.amount,
-            expense_date: fuel.log_date,
-            created_at: fuel.created_at,
-            notes: cleanNotes,
-          };
-          const fullFuel = {
-            ...coreFuel,
-            ...(fuel.odometer_reading != null ? { odometer_reading: fuel.odometer_reading } : {}),
-            ...(fuel.fuel_station_name ? { fuel_station_name: fuel.fuel_station_name } : {}),
-            ...(fuel.bill_number ? { bill_number: fuel.bill_number } : {}),
-          };
-          let { error } = await supabase.from('fuel_expenses').upsert(fullFuel, { onConflict: 'id' });
-          if (error) {
-            const retry = await supabase.from('fuel_expenses').upsert(coreFuel, { onConflict: 'id' });
-            error = retry.error;
-          }
-          if (error) throw new Error(error.message);
-        } else if (item.kind === 'ADD_ODOMETER') {
-          const l: VehicleOdometerLog = item.payload.log;
-          const coreRow = {
-            id: l.id,
-            vehicle_id: l.vehicle_id,
-            driver_id: l.driver_id || null,
-            duty_session_id: l.duty_session_id || null,
-            log_date: l.log_date,
-            opening_odometer: l.opening_odometer ?? null,
-            closing_odometer: l.closing_odometer,
-            daily_km: l.daily_km,
-            source: l.source || 'MANUAL',
-            notes: l.notes || null,
-            created_at: l.created_at,
-            updated_at: l.updated_at || new Date().toISOString(),
-          };
-          const { error } = await supabase.from('vehicle_odometer_logs').upsert(coreRow, { onConflict: 'vehicle_id,log_date' });
-          if (error) throw new Error(error.message);
-        } else if (item.kind === 'ADD_UBER_EARNING') {
-          const u: UberEarning = item.payload.earning;
-          const compId = item.payload.uberCompanyId || '9047dffb-994d-459f-a221-334cb5296a38';
-          const encodedNotes = `[UBER_EARNINGS:${JSON.stringify({
-            amount: u.amount,
-            cash_collected: u.cash_collected || 0,
-            no_trips_today: Boolean(u.no_trips_today),
-            rides: u.rides_count || (u.no_trips_today ? 0 : 1),
-            category: u.category,
-            notes: u.notes || (u.category === 'UBER_RENT' ? 'Uber Rent' : 'Uber Earnings'),
-          })}]`;
-          const { error: tErr } = await supabase.from('trips').upsert({
-            id: u.id,
-            driver_id: u.driver_id,
-            company_id: compId,
-            vehicle_id: u.vehicle_id || null,
-            trip_date: u.earnings_date,
-            trip_time: getCurrentTimeIST(),
-            created_at: u.created_at,
-            entered_km: u.rides_count && u.rides_count > 0 ? u.rides_count : 1,
-            trip_type: 'TWO_SIDE',
-            km_multiplier: 1,
-            total_km: u.amount,
-            notes: encodedNotes,
-          });
-          if (tErr) throw new Error(tErr.message);
-          await supabase
-            .from('uber_earnings')
-            .upsert({
-              id: u.id,
-              driver_id: u.driver_id,
-              vehicle_id: u.vehicle_id || null,
-              duty_session_id: u.duty_session_id || null,
+      for (const item of queue) {
+        try {
+          if (item.kind === 'START_DUTY') {
+            const p = item.payload || {};
+            const opts = { ...(p.opts || {}) };
+            const coreInsert = {
+              id: item.localEntityId,
+              driver_id: item.driverId,
+              vehicle_id: p.vehicleId || null,
+              duty_type: p.dutyType || 'NAVY',
+              session_date: p.sessionDate || getDateISTFromTimestamp(p.startTime),
+              start_time: p.startTime,
+              end_time: null,
+              status: 'ACTIVE',
+              notes: p.notes || null,
+            };
+            const fullInsert = {
+              ...coreInsert,
+              ...(opts.entrySource ? { entry_source: opts.entrySource } : {}),
+              ...(opts.odometerStart !== undefined ? { odometer_start: opts.odometerStart } : {}),
+            };
+            let { error } = await supabase.from('duty_sessions').upsert(fullInsert, { onConflict: 'id' });
+            if (error) {
+              const retry = await supabase.from('duty_sessions').upsert(coreInsert, { onConflict: 'id' });
+              error = retry.error;
+            }
+            if (error) throw new Error(error.message);
+          } else if (item.kind === 'END_DUTY') {
+            const p = item.payload || {};
+            const coreUpd: Record<string, any> = {
+              end_time: p.endTime,
+              status: 'COMPLETED',
+              total_working_minutes: p.totalMinutes || 0,
+              ...(p.totalKm !== undefined ? { total_km: p.totalKm } : {}),
+              ...(p.notes ? { notes: p.notes } : {}),
+            };
+            const fullUpd: Record<string, any> = {
+              ...coreUpd,
+              ...(p.odometerEnd !== undefined ? { odometer_end: p.odometerEnd } : {}),
+              ...(p.navyRev
+                ? {
+                    base_revenue: p.navyRev.baseRevenue,
+                    extra_minutes: p.navyRev.extraMinutes,
+                    extra_revenue: p.navyRev.extraRevenue,
+                    total_revenue: p.navyRev.totalRevenue,
+                  }
+                : {}),
+            };
+            let { error } = await supabase.from('duty_sessions').update(fullUpd).eq('id', p.sessionId);
+            if (error) {
+              const retry = await supabase.from('duty_sessions').update(coreUpd).eq('id', p.sessionId);
+              error = retry.error;
+            }
+            if (error) throw new Error(error.message);
+            if (p.dutyType === 'NAVY' || p.navyRev) {
+              triggerLedgerSync({
+                source_table: 'navy_duty_day',
+                driver_id: item.driverId,
+                start_time: p.startTime || p.endTime,
+              });
+            }
+          } else if (item.kind === 'ADD_TRIP') {
+            const t: Trip = item.payload.trip;
+            const coreTrip = {
+              id: t.id,
+              driver_id: t.driver_id,
+              company_id: t.company_id,
+              vehicle_id: t.vehicle_id || null,
+              entered_km: t.one_side_km,
+              trip_type: t.trip_type,
+              km_multiplier: t.multiplier || (t.trip_type === 'TWO_SIDE' ? 1 : 2),
+              total_km: t.total_km,
+              trip_date: t.trip_date,
+              trip_time: t.trip_time || getCurrentTime24IST(),
+              created_at: t.created_at,
+              notes: t.notes || null,
+            };
+            let { error } = await supabase
+              .from('trips')
+              .upsert({ ...coreTrip, entry_source: t.entry_source || 'manual' }, { onConflict: 'id' });
+            if (error) {
+              const retry = await supabase.from('trips').upsert(coreTrip, { onConflict: 'id' });
+              error = retry.error;
+            }
+            if (error) throw new Error(error.message);
+          } else if (item.kind === 'ADD_FUEL' || item.kind === 'UPDATE_FUEL') {
+            const fuel: FuelLog = item.payload.fuel;
+            const stationAndBill = [
+              fuel.fuel_station_name ? `Station: ${fuel.fuel_station_name}` : '',
+              fuel.bill_number ? `Bill#: ${fuel.bill_number}` : '',
+              fuel.notes || '',
+            ]
+              .filter(Boolean)
+              .join(' | ');
+            const cleanNotes = fuel.liters_or_kg
+              ? (stationAndBill ? `${fuel.liters_or_kg} L/Kg | ${stationAndBill}` : `${fuel.liters_or_kg} L/Kg`)
+              : (stationAndBill || null);
+            const coreFuel = {
+              id: fuel.id,
+              driver_id: fuel.driver_id,
+              vehicle_id: fuel.vehicle_id || null,
+              fuel_type: fuel.fuel_type || 'CNG',
+              amount: fuel.amount,
+              expense_date: fuel.log_date,
+              created_at: fuel.created_at,
+              notes: cleanNotes,
+            };
+            const fullFuel = {
+              ...coreFuel,
+              entry_source: fuel.entry_source || 'manual',
+              ...(fuel.odometer_reading != null ? { odometer_reading: fuel.odometer_reading } : {}),
+              ...(fuel.fuel_station_name ? { fuel_station_name: fuel.fuel_station_name } : {}),
+              ...(fuel.bill_number ? { bill_number: fuel.bill_number } : {}),
+            };
+            let { error } = await supabase.from('fuel_expenses').upsert(fullFuel, { onConflict: 'id' });
+            if (error) {
+              const retry = await supabase.from('fuel_expenses').upsert(coreFuel, { onConflict: 'id' });
+              error = retry.error;
+            }
+            if (error) throw new Error(error.message);
+            triggerLedgerSync({ source_table: 'fuel_expenses', source_id: fuel.id });
+          } else if (item.kind === 'DELETE_FUEL') {
+            const cleanId = item.payload.id || item.localEntityId;
+            await supabase.from('fuel_expenses').delete().eq('id', cleanId);
+            triggerLedgerSync({ source_table: 'fuel_expenses', source_id: cleanId });
+          } else if (item.kind === 'ADD_ODOMETER') {
+            const l: VehicleOdometerLog = item.payload.log;
+            const coreRow = {
+              id: l.id,
+              vehicle_id: l.vehicle_id,
+              driver_id: l.driver_id || null,
+              duty_session_id: l.duty_session_id || null,
+              log_date: l.log_date,
+              opening_odometer: l.opening_odometer ?? null,
+              closing_odometer: l.closing_odometer,
+              daily_km: l.daily_km,
+              source: l.source || 'MANUAL',
+              notes: l.notes || null,
+              created_at: l.created_at,
+              updated_at: l.updated_at || new Date().toISOString(),
+            };
+            const fullRow = { ...coreRow, entry_source: l.entry_source || 'manual' };
+            let { error } = await supabase.from('vehicle_odometer_logs').upsert(fullRow, { onConflict: 'vehicle_id,log_date' });
+            if (error) {
+              const retry = await supabase.from('vehicle_odometer_logs').upsert(coreRow, { onConflict: 'vehicle_id,log_date' });
+              error = retry.error;
+            }
+            if (error) throw new Error(error.message);
+            await supabase
+              .from('vehicles')
+              .update({ current_odometer: l.closing_odometer })
+              .eq('id', l.vehicle_id)
+              .then(() => null, () => null);
+          } else if (item.kind === 'DELETE_ODOMETER') {
+            const delId = item.payload.id || item.localEntityId;
+            await supabase.from('vehicle_odometer_logs').delete().eq('id', delId);
+            const changed: VehicleOdometerLog[] = Array.isArray(item.payload.changedLogs) ? item.payload.changedLogs : [];
+            if (changed.length > 0) {
+              await supabase.from('vehicle_odometer_logs').upsert(
+                changed.map((l) => ({
+                  id: l.id,
+                  vehicle_id: l.vehicle_id,
+                  driver_id: l.driver_id || null,
+                  duty_session_id: l.duty_session_id || null,
+                  log_date: l.log_date,
+                  opening_odometer: l.opening_odometer ?? null,
+                  closing_odometer: l.closing_odometer,
+                  daily_km: l.daily_km,
+                  source: l.source || 'MANUAL',
+                  notes: l.notes || null,
+                  created_at: l.created_at,
+                  updated_at: new Date().toISOString(),
+                })),
+                { onConflict: 'vehicle_id,log_date' }
+              );
+            }
+            if (item.payload.vehicle_id) {
+              await supabase
+                .from('vehicles')
+                .update({ current_odometer: item.payload.latestClosingOdometer ?? null })
+                .eq('id', item.payload.vehicle_id)
+                .then(() => null, () => null);
+            }
+          } else if (item.kind === 'ADD_UBER_EARNING') {
+            const u: UberEarning = item.payload.earning;
+            const compId = item.payload.uberCompanyId || '9047dffb-994d-459f-a221-334cb5296a38';
+            const encodedNotes = `[UBER_EARNINGS:${JSON.stringify({
               amount: u.amount,
               cash_collected: u.cash_collected || 0,
               no_trips_today: Boolean(u.no_trips_today),
-              rides_count: u.rides_count || null,
+              rides: u.rides_count || (u.no_trips_today ? 0 : 1),
               category: u.category,
-              earnings_date: u.earnings_date,
+              notes: u.notes || (u.category === 'UBER_RENT' ? 'Uber Rent' : 'Uber Earnings'),
+            })}]`;
+            const origTripTime = u.created_at ? formatTimeIST(u.created_at) : getCurrentTimeIST();
+            const { error: tErr } = await supabase.from('trips').upsert({
+              id: u.id,
+              driver_id: u.driver_id,
+              company_id: compId,
+              vehicle_id: u.vehicle_id || null,
+              trip_date: u.earnings_date,
+              trip_time: origTripTime,
+              created_at: u.created_at,
+              entered_km: u.no_trips_today ? 0 : (u.rides_count && u.rides_count > 0 ? u.rides_count : 1),
+              trip_type: 'TWO_SIDE',
+              km_multiplier: 1,
+              total_km: u.amount,
+              entry_source: u.entry_source || 'manual',
               notes: encodedNotes,
-            }, { onConflict: 'id' })
-            .then(() => null, () => null);
-        } else if (item.kind === 'ADD_EXPENSE') {
-          const e: DriverExpense = item.payload.expense;
-          const { error } = await supabase.from('driver_expenses').upsert({
-            id: e.id,
-            driver_id: e.driver_id,
-            vehicle_id: e.vehicle_id || null,
-            duty_session_id: e.duty_session_id || null,
-            expense_date: e.expense_date,
-            expense_type: e.expense_type,
-            amount: e.amount,
-            bill_number: e.bill_number || null,
-            note: e.note || null,
-            status: e.status,
-            created_at: e.created_at,
-            updated_at: e.updated_at || new Date().toISOString(),
-          }, { onConflict: 'id' });
-          if (error) throw new Error(error.message);
-        } else if (item.kind === 'ADD_SERVICE_ISSUE') {
-          const iss: ServiceIssueReport = item.payload.issue;
-          const { error } = await supabase.from('service_issues').upsert({
-            id: iss.id,
-            vehicle_id: iss.vehicle_id,
-            driver_id: iss.driver_id,
-            duty_session_id: iss.duty_session_id || null,
-            report_date: iss.report_date,
-            issue_type: iss.issue_type,
-            odometer: iss.odometer,
-            note: iss.note || null,
-            status: iss.status,
-            created_at: iss.created_at,
-            updated_at: iss.updated_at || new Date().toISOString(),
-          }, { onConflict: 'id' });
-          if (error) throw new Error(error.message);
+            });
+            if (tErr) throw new Error(tErr.message);
+            await supabase
+              .from('uber_earnings')
+              .upsert({
+                id: u.id,
+                driver_id: u.driver_id,
+                vehicle_id: u.vehicle_id || null,
+                duty_session_id: u.duty_session_id || null,
+                amount: u.amount,
+                cash_collected: u.cash_collected || 0,
+                no_trips_today: Boolean(u.no_trips_today),
+                rides_count: u.no_trips_today ? 0 : (u.rides_count || null),
+                category: u.category,
+                earnings_date: u.earnings_date,
+                entry_source: u.entry_source || 'manual',
+                notes: encodedNotes,
+              }, { onConflict: 'id' })
+              .then(() => null, () => null);
+            triggerLedgerSync({ source_table: 'uber_earnings', source_id: u.id });
+          } else if (item.kind === 'UPDATE_UBER_EARNING') {
+            const cleanId = item.payload.id || item.localEntityId;
+            const updates = item.payload.updates || {};
+            const encodedNotes = item.payload.encodedNotes;
+            await Promise.all([
+              supabase.from('uber_earnings').update({
+                ...(updates.earnings_date ? { earnings_date: updates.earnings_date } : {}),
+                ...(updates.amount !== undefined ? { amount: updates.amount } : {}),
+                ...(updates.category ? { category: updates.category } : {}),
+                ...(encodedNotes ? { notes: encodedNotes } : {}),
+                updated_at: new Date().toISOString(),
+              }).eq('id', cleanId),
+              supabase.from('trips').update({
+                ...(updates.earnings_date ? { trip_date: updates.earnings_date } : {}),
+                ...(updates.amount !== undefined ? { total_km: updates.amount } : {}),
+                ...(encodedNotes ? { notes: encodedNotes } : {}),
+              }).eq('id', cleanId),
+            ]);
+            triggerLedgerSync({ source_table: 'uber_earnings', source_id: cleanId });
+          } else if (item.kind === 'DELETE_UBER_EARNING') {
+            const cleanId = item.payload.id || item.localEntityId;
+            await Promise.all([
+              supabase.from('uber_earnings').delete().eq('id', cleanId),
+              supabase.from('trips').delete().eq('id', cleanId),
+            ]);
+            triggerLedgerSync({ source_table: 'uber_earnings', source_id: cleanId });
+          } else if (item.kind === 'ADD_EXPENSE' || item.kind === 'UPDATE_EXPENSE') {
+            const e: DriverExpense = item.payload.expense;
+            const { error } = await supabase.from('driver_expenses').upsert({
+              id: e.id,
+              driver_id: e.driver_id,
+              vehicle_id: e.vehicle_id || null,
+              duty_session_id: e.duty_session_id || null,
+              expense_date: e.expense_date,
+              expense_type: e.expense_type,
+              amount: e.amount,
+              bill_number: e.bill_number || null,
+              note: e.note || null,
+              status: e.status,
+              entry_source: e.entry_source || 'manual',
+              edit_history: e.edit_history || [],
+              created_at: e.created_at,
+              updated_at: e.updated_at || new Date().toISOString(),
+            }, { onConflict: 'id' });
+            if (error) throw new Error(error.message);
+          } else if (item.kind === 'DELETE_EXPENSE') {
+            const delId = item.payload.id || item.localEntityId;
+            await supabase.from('driver_expenses').delete().eq('id', delId);
+            triggerLedgerSync({ source_table: 'driver_expenses', source_id: delId });
+          } else if (item.kind === 'ADD_SERVICE_ISSUE') {
+            const iss: ServiceIssueReport = item.payload.issue;
+            const { error } = await supabase.from('service_issues').upsert({
+              id: iss.id,
+              vehicle_id: iss.vehicle_id,
+              driver_id: iss.driver_id,
+              duty_session_id: iss.duty_session_id || null,
+              report_date: iss.report_date,
+              issue_type: iss.issue_type,
+              odometer: iss.odometer,
+              note: iss.note || null,
+              status: iss.status,
+              entry_source: iss.entry_source || 'manual',
+              created_at: iss.created_at,
+              updated_at: iss.updated_at || new Date().toISOString(),
+            }, { onConflict: 'id' });
+            if (error) throw new Error(error.message);
+          }
+
+          removeOfflineAction(item.id);
+          synced += 1;
+        } catch (err: any) {
+          updateOfflineActionError(item.id, err?.message || 'Sync error');
         }
-
-        removeOfflineAction(item.id);
-        synced += 1;
-      } catch (err: any) {
-        updateOfflineActionError(item.id, err?.message || 'Sync error');
       }
-    }
 
-    return { synced, remaining: getOfflineQueue().length };
+      return { synced, remaining: getOfflineQueue().length };
+    })().finally(() => {
+      FleetStore.offlineSyncInFlight = null;
+    });
+
+    return FleetStore.offlineSyncInFlight;
   }
 }
 

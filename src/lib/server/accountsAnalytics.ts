@@ -10,6 +10,12 @@ export const PAYROLL_SOURCE_TABLES = new Set([
   'payroll_run_reimbursement',
 ]);
 
+// driver_expenses are included via payEngine/payroll_runs reimbursements so exclude from ledger operatingExpense
+export const ACCRUED_PAYROLL_EXPENSE_SOURCES = new Set([
+  ...PAYROLL_SOURCE_TABLES,
+  'driver_expenses',
+]);
+
 export type AccountsReportType =
   | 'monthly_pnl'
   | 'vehicle_pnl'
@@ -398,9 +404,25 @@ export async function computeAccountsDashboard(params: {
   const vehMap = new Map(vehicles.map((v: any) => [v.id, v]));
   const driverMap = new Map(drivers.map((d: any) => [d.id, d]));
 
+  // Include active drivers plus any inactive driver who has runs, sessions, or transactions in this month
+  const driversWithMonthActivity = new Set<string>();
+  for (const r of allPayrollRuns) {
+    if (r.month === bounds.month && r.driver_id) driversWithMonthActivity.add(r.driver_id);
+  }
+  for (const s of sessions) {
+    if (!s.driver_id) continue;
+    const d = getDateISTFromTimestamp(s.start_time);
+    if (d >= bounds.monthStart && d <= bounds.monthEnd) driversWithMonthActivity.add(s.driver_id);
+  }
+  for (const t of allTxns) {
+    if (t.status === 'posted' && t.driver_id && t.txn_date >= bounds.monthStart && t.txn_date <= bounds.monthEnd) {
+      driversWithMonthActivity.add(t.driver_id);
+    }
+  }
+
   const activeDriversForScope =
     driverId === 'ALL'
-      ? drivers.filter((d: any) => d.is_active !== false)
+      ? drivers.filter((d: any) => d.is_active !== false || driversWithMonthActivity.has(d.id))
       : drivers.filter((d: any) => d.id === driverId);
 
   // Driver vehicle share for selected month (when filtering by vehicleId)
@@ -502,8 +524,8 @@ export async function computeAccountsDashboard(params: {
         otherIncome = round2(otherIncome + amt);
       }
     } else if (t.kind === 'expense') {
-      if (t.source_table && PAYROLL_SOURCE_TABLES.has(t.source_table)) {
-        // Handled cleanly via monthPayrolls so salary/incentive/bonus match the month
+      if (t.source_table && ACCRUED_PAYROLL_EXPENSE_SOURCES.has(t.source_table)) {
+        // Handled cleanly via monthPayrolls so salary/incentive/bonus/reimbursements match the month without double counting
         continue;
       }
       operatingExpense = round2(operatingExpense + amt);
@@ -560,7 +582,7 @@ export async function computeAccountsDashboard(params: {
     if (driverId !== 'ALL' && s.driver_id !== driverId) continue;
     const dIST = getDateISTFromTimestamp(s.start_time);
     if (dIST < bounds.monthStart || dIST > bounds.monthEnd) continue;
-    if (s.status !== 'CLOSED' && s.duty_type !== 'NAVY') continue;
+    if (s.status !== 'COMPLETED' && s.duty_type !== 'NAVY') continue;
     const k = `${s.driver_id}|${dIST}`;
     const prev = workedDayDriverType.get(k);
     if (s.duty_type === 'NAVY' || prev?.type === 'NAVY') {
@@ -804,7 +826,7 @@ export async function computeAccountsDashboard(params: {
         mTxns
           .filter(
             (t: any) =>
-              t.kind === 'expense' && (!t.source_table || !PAYROLL_SOURCE_TABLES.has(t.source_table))
+              t.kind === 'expense' && (!t.source_table || !ACCRUED_PAYROLL_EXPENSE_SOURCES.has(t.source_table))
           )
           .reduce((s: number, t: any) => s + Number(t.amount || 0), 0)
       );
@@ -1127,7 +1149,7 @@ export async function computeAccountsReport(params: {
             uberInc = round2(uberInc + amt);
           else otherInc = round2(otherInc + amt);
         } else if (t.kind === 'expense') {
-          if (t.source_table && PAYROLL_SOURCE_TABLES.has(t.source_table)) continue;
+          if (t.source_table && ACCRUED_PAYROLL_EXPENSE_SOURCES.has(t.source_table)) continue;
           if (cName === 'CNG' || cName === 'Petrol' || cGroup === 'Fuel') {
             fuelExp = round2(fuelExp + amt);
           } else if (cGroup === 'Maintenance') {
@@ -1246,7 +1268,7 @@ export async function computeAccountsReport(params: {
             uberRev = round2(uberRev + amt);
           else otherRev = round2(otherRev + amt);
         } else if (t.kind === 'expense') {
-          if (t.source_table && PAYROLL_SOURCE_TABLES.has(t.source_table)) continue;
+          if (t.source_table && ACCRUED_PAYROLL_EXPENSE_SOURCES.has(t.source_table)) continue;
           if (cName === 'CNG' || cName === 'Petrol' || cGroup === 'Fuel') {
             fuelOnShifts = round2(fuelOnShifts + amt);
           } else {
@@ -1443,27 +1465,18 @@ export async function computeAccountsReport(params: {
           debit_driver: 0,
           reference: t.bill_ref || 'Approved Exp',
         });
-      } else if (t.source_table && PAYROLL_SOURCE_TABLES.has(t.source_table)) {
-        entries.push({
-          date: t.txn_date,
-          entry_type: 'Payroll Payment',
-          description: t.notes || cat?.name || 'Salary Paid',
-          credit_driver: amt,
-          debit_driver: 0,
-          reference: t.reference_no || t.payment_method || 'Payroll',
-        });
       }
     }
 
-    // Include month's accrued earnings line if payroll not yet paid
-    if (payRow && payRow.status !== 'paid' && payRow.total_pay_cost > 0) {
+    // Always show the month's pay earned (Salary + Incentives + Bonus) without double-crediting next-month payouts or reimbursements
+    if (payRow && round2(payRow.salary_net + payRow.incentives + payRow.bonus) > 0) {
       entries.push({
         date: bounds.monthEnd,
-        entry_type: `Accrued Pay (${payRow.status.toUpperCase()})`,
+        entry_type: `Monthly Pay (${payRow.status.toUpperCase()})`,
         description: `Salary ₹${payRow.salary_net} + Incentives ₹${payRow.incentives} + Bonus ₹${payRow.bonus}`,
         credit_driver: round2(payRow.salary_net + payRow.incentives + payRow.bonus),
         debit_driver: 0,
-        reference: bounds.month,
+        reference: payRow.status === 'paid' ? `${bounds.month} (Paid)` : bounds.month,
       });
     }
 

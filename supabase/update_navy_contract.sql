@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS public.navy_contract_settings (
     base_revenue NUMERIC(10, 2) NOT NULL DEFAULT 1800.00,
     extra_hour_rate NUMERIC(10, 2) NOT NULL DEFAULT 200.00,
     overtime_mode VARCHAR(20) NOT NULL DEFAULT 'PRO_RATA',
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('Asia/Kolkata', now())
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 INSERT INTO public.navy_contract_settings (id, base_hours, base_revenue, extra_hour_rate, overtime_mode)

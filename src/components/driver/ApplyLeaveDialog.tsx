@@ -6,6 +6,7 @@ import { enumerateDatesInclusive, getTodayDateIST } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { useDriverLang } from '@/lib/i18n/driver';
 import { AlertTriangle, CalendarOff, CheckCircle2, Loader2, XCircle } from 'lucide-react';
 
 interface ApplyLeaveDialogProps {
@@ -24,6 +25,8 @@ export const ApplyLeaveDialog: React.FC<ApplyLeaveDialogProps> = ({
   onSubmitted,
   initialDate = null,
 }) => {
+  const { lang } = useDriverLang();
+  const L = (en: string, ml: string) => (lang === 'ml' ? ml : en);
   const todayIST = getTodayDateIST();
   const [fromDate, setFromDate] = useState<string>(todayIST);
   const [toDate, setToDate] = useState<string>(todayIST);
@@ -87,12 +90,31 @@ export const ApplyLeaveDialog: React.FC<ApplyLeaveDialogProps> = ({
     return dates.length;
   }, [fromDate, toDate]);
 
-  const willTriggerLop = useMemo(() => {
-    if (selectedDaysCount <= 0) return false;
-    return selectedDaysCount > quota.remaining_paid;
-  }, [selectedDaysCount, quota.remaining_paid]);
+  // Compute accurate paid vs LOP split even if the leave range crosses a month boundary
+  const [planLopPerDay, setPlanLopPerDay] = useState<number>(500);
+  useEffect(() => {
+    if (!isOpen || !driverId) return;
+    fetch(`/api/accounts/pay-summary?driverId=${encodeURIComponent(driverId)}&month=${activeMonth}&view=driver_mtd`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (j?.totals?.lop_per_day !== undefined) {
+          setPlanLopPerDay(Number(j.totals.lop_per_day));
+        }
+      })
+      .catch(() => null);
+  }, [isOpen, driverId, activeMonth]);
 
-  const projectedLopDays = Math.max(0, selectedDaysCount - quota.remaining_paid);
+  const projectedLopDays = useMemo(() => {
+    const dates = enumerateDatesInclusive(fromDate, toDate || fromDate);
+    if (dates.length === 0) return 0;
+    const datesInStartMonth = dates.filter((d) => d.slice(0, 7) === activeMonth).length;
+    const lopStartMonth = Math.max(0, datesInStartMonth - quota.remaining_paid);
+    const datesInNextMonths = dates.length - datesInStartMonth;
+    const lopNextMonths = Math.max(0, datesInNextMonths - (quota.allowed || 3));
+    return lopStartMonth + lopNextMonths;
+  }, [fromDate, toDate, activeMonth, quota.remaining_paid, quota.allowed]);
+
+  const willTriggerLop = projectedLopDays > 0;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -166,7 +188,7 @@ export const ApplyLeaveDialog: React.FC<ApplyLeaveDialogProps> = ({
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Apply Leave" maxWidth="md">
+    <Modal isOpen={isOpen} onClose={onClose} title={L('Apply Leave', 'ലീവ് അപേക്ഷിക്കുക')} maxWidth="md">
       <div className="space-y-4">
         {/* Paid Leave Balance Banner */}
         <div
@@ -180,10 +202,16 @@ export const ApplyLeaveDialog: React.FC<ApplyLeaveDialogProps> = ({
             <CalendarOff className="w-5 h-5 shrink-0" />
             <div>
               <p className="text-sm font-bold">
-                Paid leave left this month: {quota.remaining_paid} of {quota.allowed}
+                {L(
+                  `Paid leave left this month: ${quota.remaining_paid} of ${quota.allowed}`,
+                  `ഈ മാസം ബാക്കിയുള്ള ശമ്പള ലീവ്: ${quota.allowed}-ൽ ${quota.remaining_paid}`
+                )}
               </p>
               <p className="text-xs opacity-80">
-                Unused paid leave does not carry over. Further leave days are marked as LOP.
+                {L(
+                  'Unused paid leave does not carry over. Further leave days are marked as LOP.',
+                  'ബാക്കിയുള്ള ലീവ് അടുത്ത മാസത്തേക്ക് കയറില്ല. അധിക ലീവ് LOP ആയി കണക്കാക്കും.'
+                )}
               </p>
             </div>
           </div>
@@ -206,7 +234,7 @@ export const ApplyLeaveDialog: React.FC<ApplyLeaveDialogProps> = ({
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">From Date</label>
+              <label className="block text-xs font-bold text-slate-700 mb-1">{L('From Date', 'ആരംഭ തീയതി')}</label>
               <input
                 type="date"
                 value={fromDate}
@@ -221,7 +249,7 @@ export const ApplyLeaveDialog: React.FC<ApplyLeaveDialogProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">To Date</label>
+              <label className="block text-xs font-bold text-slate-700 mb-1">{L('To Date', 'അവസാന തീയതി')}</label>
               <input
                 type="date"
                 value={toDate}
@@ -249,14 +277,14 @@ export const ApplyLeaveDialog: React.FC<ApplyLeaveDialogProps> = ({
                 <p>This will be LOP</p>
                 <p className="font-normal text-rose-800 mt-0.5">
                   You have {quota.remaining_paid} paid leave day(s) left in {activeMonth}.{' '}
-                  {projectedLopDays} day(s) of this request will be Loss of Pay (₹500/day deduction & monthly attendance bonus forfeited).
+                  {projectedLopDays} day(s) of this request will be Loss of Pay (₹{planLopPerDay.toLocaleString('en-IN')}/day deduction &amp; monthly attendance bonus forfeited).
                 </p>
               </div>
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Reason</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">{L('Reason', 'കാരണം')}</label>
             <textarea
               rows={2}
               value={reason}
@@ -269,15 +297,15 @@ export const ApplyLeaveDialog: React.FC<ApplyLeaveDialogProps> = ({
 
           <div className="flex justify-end gap-2 pt-1">
             <Button type="button" variant="outline" onClick={onClose}>
-              Close
+              {L('Close', 'അടയ്ക്കുക')}
             </Button>
             <Button type="submit" disabled={submitting}>
               {submitting ? (
                 <>
-                  <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> Submitting...
+                  <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> {L('Submitting...', 'സമർപ്പിക്കുന്നു...')}
                 </>
               ) : (
-                'Submit Leave Request'
+                L('Submit Leave Request', 'ലീവ് അപേക്ഷ സമർപ്പിക്കുക')
               )}
             </Button>
           </div>
@@ -320,8 +348,21 @@ export const ApplyLeaveDialog: React.FC<ApplyLeaveDialogProps> = ({
                       >
                         {req.status.toUpperCase()}
                       </Badge>
-                      <Badge size="sm" variant={req.leave_type === 'lop' ? 'danger' : 'info'}>
-                        {req.leave_type === 'lop' ? 'LOP' : 'Paid'}
+                      <Badge
+                        size="sm"
+                        variant={
+                          req.lop_days && req.paid_days && req.lop_days > 0 && req.paid_days > 0
+                            ? 'warning'
+                            : req.leave_type === 'lop'
+                            ? 'danger'
+                            : 'info'
+                        }
+                      >
+                        {req.lop_days && req.paid_days && req.lop_days > 0 && req.paid_days > 0
+                          ? `Paid (${req.paid_days}d) + LOP (${req.lop_days}d)`
+                          : req.leave_type === 'lop'
+                          ? 'LOP'
+                          : 'Paid'}
                       </Badge>
                     </div>
                     <p className="text-slate-600 truncate mt-0.5">{req.reason}</p>

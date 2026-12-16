@@ -50,21 +50,5 @@ CREATE TABLE IF NOT EXISTS public.vehicle_service_logs (
 CREATE INDEX IF NOT EXISTS idx_vehicle_service_logs_vehicle_date
   ON public.vehicle_service_logs (vehicle_id, service_date DESC);
 
--- Enable RLS with permissive app-wide policy matching existing tables
+-- Enable RLS (strict policies enforced via supabase/enable_strict_rls.sql & driver_portal_v2.sql)
 ALTER TABLE public.vehicle_service_logs ENABLE ROW LEVEL SECURITY;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'public'
-      AND tablename = 'vehicle_service_logs'
-      AND policyname = 'Allow public full access on vehicle_service_logs'
-  ) THEN
-    CREATE POLICY "Allow public full access on vehicle_service_logs"
-      ON public.vehicle_service_logs
-      FOR ALL
-      USING (true)
-      WITH CHECK (true);
-  END IF;
-END $$;

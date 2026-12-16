@@ -1,6 +1,7 @@
 'use server';
 
 import { createClient } from '@/lib/supabase/server';
+import { requireActiveUserSession } from '@/lib/supabase/admin';
 import { FuelType } from '@/types';
 import { getTodayDateIST } from '@/lib/timezone';
 import { revalidatePath } from 'next/cache';
@@ -16,21 +17,13 @@ export async function createFuelLogAction(params: {
   notes?: string;
 }) {
   try {
+    const gate = await requireActiveUserSession();
+    if (!gate.ok) return { success: false, error: gate.error };
+
+    const targetDriverId =
+      gate.user.role === 'ADMIN' && params.driverId ? params.driverId : gate.user.userId;
+
     const supabase = await createClient();
-
-    // Ensure driver exists in drivers table
-    if (params.driverId) {
-      const { data: drvCheck } = await supabase.from('drivers').select('id').eq('id', params.driverId).maybeSingle();
-      if (!drvCheck) {
-        await supabase.from('drivers').upsert({
-          id: params.driverId,
-          user_id: params.driverId,
-          driver_id_code: 'DRV-' + params.driverId.slice(0, 6).toUpperCase(),
-          status: 'ACTIVE',
-        }).then(() => null, () => null);
-      }
-    }
-
     const cleanNotes = params.notes
       ? (params.litersOrKg ? `${params.litersOrKg} L/Kg | ${params.notes}` : params.notes)
       : (params.litersOrKg ? `${params.litersOrKg} L/Kg` : null);
@@ -38,7 +31,7 @@ export async function createFuelLogAction(params: {
     const { data, error } = await supabase
       .from('fuel_expenses')
       .insert({
-        driver_id: params.driverId,
+        driver_id: targetDriverId,
         vehicle_id: params.vehicleId || null,
         fuel_type: params.fuelType || 'CNG',
         amount: params.amount,
@@ -60,8 +53,29 @@ export async function createFuelLogAction(params: {
 
 export async function deleteFuelLogAction(fuelId: string) {
   try {
+    const gate = await requireActiveUserSession();
+    if (!gate.ok) return { success: false, error: gate.error };
+
     const supabase = await createClient();
     const cleanId = fuelId.startsWith('fuel-') ? fuelId.replace('fuel-', '') : fuelId;
+
+    const { data: existing } = await supabase
+      .from('fuel_expenses')
+      .select('id, driver_id, created_at')
+      .eq('id', cleanId)
+      .maybeSingle();
+
+    if (!existing) {
+      return { success: false, error: 'Fuel log not found' };
+    }
+    if (gate.user.role !== 'ADMIN') {
+      if (existing.driver_id !== gate.user.userId) {
+        return { success: false, error: 'Forbidden' };
+      }
+      if (existing.created_at && Date.now() - Date.parse(existing.created_at) > 24 * 3600 * 1000) {
+        return { success: false, error: 'Drivers can only delete entries within 24 hours' };
+      }
+    }
 
     const { error } = await supabase.from('fuel_expenses').delete().eq('id', cleanId);
     if (error) throw error;

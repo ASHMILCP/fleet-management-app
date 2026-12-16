@@ -478,7 +478,7 @@ export const PayrollRunPanel: React.FC<PayrollRunPanelProps> = ({
                 </>
               )}
 
-              {run.status === 'approved' && balanceDue > 0 && (
+              {run.status === 'approved' && (
                 <Button
                   type="button"
                   size="sm"
@@ -486,7 +486,9 @@ export const PayrollRunPanel: React.FC<PayrollRunPanelProps> = ({
                   className="bg-blue-600 hover:bg-blue-700 text-white"
                   leftIcon={<IndianRupee className="w-3.5 h-3.5" />}
                 >
-                  Mark Paid ({formatCurrencyINR(balanceDue)} due)
+                  {balanceDue > 0
+                    ? `Mark Paid (${formatCurrencyINR(balanceDue)} due)`
+                    : 'Mark Paid (₹0 Settlement)'}
                 </Button>
               )}
 

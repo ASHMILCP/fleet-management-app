@@ -232,7 +232,7 @@ export function exportLoginDetailsToCSV(
     item.status,
   ]);
 
-  const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(',\r\n'))].join('\r\n');
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
 
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -387,3 +387,46 @@ export function exportServiceLogsToCSV(
 }
 
 
+
+
+export function exportDriverExpensesToCSV(
+  items: Array<{
+    expense_date: string;
+    driver_name: string;
+    vehicle_reg: string;
+    category: string;
+    amount: number;
+    status: string;
+    bill_number?: string | null;
+    notes?: string | null;
+  }>,
+  filename: string = 'driver-expenses-report.csv'
+) {
+  if (!items || items.length === 0) {
+    alert('No driver expense records available to export');
+    return;
+  }
+  const headers = ['Date', 'Driver', 'Vehicle', 'Category', 'Amount (₹)', 'Status', 'Bill Ref', 'Notes'];
+  const rows = items.map((e) => [
+    e.expense_date,
+    `"${(e.driver_name || '').replace(/"/g, '""')}"`,
+    `"${(e.vehicle_reg || '').replace(/"/g, '""')}"`,
+    e.category,
+    Number(e.amount || 0).toFixed(2),
+    e.status,
+    `"${(e.bill_number || '').replace(/"/g, '""')}"`,
+    `"${(e.notes || '').replace(/"/g, '""')}"`,
+  ]);
+  const totalAmt = items.reduce((s, e) => s + Number(e.amount || 0), 0);
+  const totalRow = ['TOTAL', `${items.length} Records`, '', '', totalAmt.toFixed(2), '', '', ''];
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(',')), totalRow.join(',')].join('\r\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}

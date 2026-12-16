@@ -58,6 +58,7 @@ export interface MonthlyPayDayRow {
   day_type: PayDayType;
   uber_earnings: number;
   incentive: number;
+  has_uber_entry?: boolean;
   is_regularised?: boolean;
   has_override?: boolean;
   override_reason?: string | null;
@@ -443,7 +444,7 @@ export function calculateMonthlyPayFromRows(params: {
   }
 
   // Deduplicate Uber earnings by row id and anchor to shift START date IST
-  const dedupUberById = new Map<string, { date: string; amount: number; regularised: boolean }>();
+  const dedupUberById = new Map<string, { date: string; amount: number; regularised: boolean; noTripsToday: boolean }>();
   for (const u of uberEarnings) {
     if (!u || !u.id || u.driver_id !== driverId) continue;
     if ((u.category || 'UBER_EARNINGS') !== 'UBER_EARNINGS') continue;
@@ -462,12 +463,17 @@ export function calculateMonthlyPayFromRows(params: {
       date: istDate,
       amount: Number(u.amount || 0),
       regularised: u.source === 'regularised',
+      noTripsToday: Boolean((u as any).no_trips_today),
     });
   }
 
   const uberByDate = new Map<string, number>();
+  const uberEntryDates = new Set<string>();
   for (const row of dedupUberById.values()) {
     uberByDate.set(row.date, round2((uberByDate.get(row.date) || 0) + row.amount));
+    if (row.amount > 0 || row.noTripsToday) {
+      uberEntryDates.add(row.date);
+    }
   }
   for (const [dateKey, regAmt] of regUberBonusByDate.entries()) {
     if ((uberByDate.get(dateKey) || 0) <= 0 && regAmt > 0) {
@@ -552,6 +558,7 @@ export function calculateMonthlyPayFromRows(params: {
       day_type: dayType,
       uber_earnings: uberAmt,
       incentive,
+      has_uber_entry: uberEntryDates.has(dateStr) || regUberBonusByDate.has(dateStr),
       is_regularised: isReg,
       has_override: Boolean(override),
       override_reason: override?.reason || null,
@@ -809,7 +816,7 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
       .eq('driver_id', driverId),
     adminClient
       .from('uber_earnings')
-      .select('id, driver_id, duty_session_id, earnings_date, amount, category, source, created_at')
+      .select('id, driver_id, duty_session_id, earnings_date, amount, no_trips_today, category, source, created_at')
       .eq('driver_id', driverId),
     adminClient
       .from('trips')

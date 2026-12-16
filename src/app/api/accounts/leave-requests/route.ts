@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient, requireAdminSession } from '@/lib/supabase/admin';
+import { isMonthLocked, lockedMessage } from '@/lib/server/monthLock';
 import { computePaidLeavesUsedInMonth, enumerateDatesInclusive } from '@/lib/server/payEngine';
 import { getTodayDateIST } from '@/lib/timezone';
 
@@ -252,6 +253,30 @@ export async function POST(req: NextRequest) {
     }
 
     const adminClient = createAdminClient();
+    const touchedMonths = Array.from(new Set(dates.map((d) => d.slice(0, 7))));
+    for (const m of touchedMonths) {
+      if (await isMonthLocked(adminClient, m)) {
+        return NextResponse.json({ error: lockedMessage(m) }, { status: 423 });
+      }
+    }
+
+    const { data: overlapping } = await adminClient
+      .from('leave_requests')
+      .select('id, from_date, to_date, status')
+      .eq('driver_id', targetDriverId)
+      .in('status', ['pending', 'approved'])
+      .lte('from_date', toDate)
+      .gte('to_date', fromDate)
+      .limit(1);
+    if (overlapping && overlapping.length > 0) {
+      return NextResponse.json(
+        {
+          error: `You already have a ${overlapping[0].status} leave request covering ${overlapping[0].from_date} to ${overlapping[0].to_date}.`,
+        },
+        { status: 400 }
+      );
+    }
+
     const { breakdown, paidCount, lopCount, leaveType } = await calculateLeaveBreakdownForRange({
       adminClient,
       driverId: targetDriverId,
@@ -344,6 +369,12 @@ export async function PATCH(req: NextRequest) {
     }
     if (existing.status !== 'pending') {
       return NextResponse.json({ error: `Request already ${existing.status}` }, { status: 400 });
+    }
+    const existingDates = enumerateDatesInclusive(existing.from_date, existing.to_date);
+    for (const m of Array.from(new Set(existingDates.map((d) => d.slice(0, 7))))) {
+      if (await isMonthLocked(adminClient, m)) {
+        return NextResponse.json({ error: lockedMessage(m) }, { status: 423 });
+      }
     }
 
     const nowIso = new Date().toISOString();

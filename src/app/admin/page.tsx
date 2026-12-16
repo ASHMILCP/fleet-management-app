@@ -98,6 +98,7 @@ export default function AdminDashboard() {
   const [selectedDriverFilter, setSelectedDriverFilter] = useState<string>('ALL');
   const [lastSyncedTime, setLastSyncedTime] = useState<string>('');
   const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(false);
+  const [heroRefreshKey, setHeroRefreshKey] = useState<number>(0);
   const [monthSummary, setMonthSummary] = useState<{
     km: number;
     revenue: number;
@@ -106,9 +107,13 @@ export default function AdminDashboard() {
     net: number;
   }>({ km: 0, revenue: 0, fuel: 0, rent: 0, net: 0 });
 
-  const loadDashboardData = async () => {
+  const loadDashboardData = async (force = false) => {
     setIsRefreshing(true);
     try {
+      if (force) {
+        FleetStore.markDataChanged();
+        setHeroRefreshKey((k) => k + 1);
+      }
       await FleetStore.syncWithSupabase();
       const today = getTodayDateIST();
       const monthStart = `${today.slice(0, 7)}-01`;
@@ -193,8 +198,8 @@ export default function AdminDashboard() {
     });
 
     // Auto-refresh every 15s so driver entries from mobile reflect automatically
-    const interval = setInterval(loadDashboardData, 15000);
-    const handleFocus = () => loadDashboardData();
+    const interval = setInterval(() => loadDashboardData(true), 15000);
+    const handleFocus = () => loadDashboardData(true);
     window.addEventListener('focus', handleFocus);
 
     return () => {
@@ -208,16 +213,12 @@ export default function AdminDashboard() {
   const vehicleMap = useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
   const companyMap = useMemo(() => new Map(companies.map((c) => [c.id, c])), [companies]);
 
-  // Compute filtered trips based on date tabs, driver filter, and search
+  // Compute filtered trips based on date tabs, driver filter, and search (pure IST calendar math)
   const filteredTrips = useMemo(() => {
     const today = getTodayDateIST();
-    const yesterdayDate = new Date();
-    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
-    const yesterday = yesterdayDate.toISOString().split('T')[0];
-
-    const weekAgoDate = new Date();
-    weekAgoDate.setDate(weekAgoDate.getDate() - 7);
-    const weekAgo = weekAgoDate.toISOString().split('T')[0];
+    const [ty, tm, td] = today.split('-').map(Number);
+    const yesterday = new Date(Date.UTC(ty, tm - 1, td - 1)).toISOString().split('T')[0];
+    const weekAgo = new Date(Date.UTC(ty, tm - 1, td - 7)).toISOString().split('T')[0];
 
     return allTrips.filter((t) => {
       // 1. Date Filter
@@ -255,10 +256,15 @@ export default function AdminDashboard() {
     const rate = company?.billing_rate_per_km || 0;
     const earnings = parseFloat((trip.total_km * rate).toFixed(2));
 
+    const isUberKmOnly = Boolean(
+      trip.notes &&
+        trip.notes.includes('Daily Total KM Run') &&
+        !trip.notes.includes('[UBER_EARNINGS:')
+    );
     const isUber = Boolean(
-      (trip.notes && trip.notes.includes('[UBER_EARNINGS:')) ||
-      company?.name?.toLowerCase().includes('uber') ||
-      trip.id.startsWith('uber-')
+      !isUberKmOnly &&
+        ((trip.notes && trip.notes.includes('[UBER_EARNINGS:')) ||
+          trip.id.startsWith('uber-'))
     );
 
     let uberAmount = 0;
@@ -342,8 +348,9 @@ export default function AdminDashboard() {
     <div className="space-y-6">
       {/* OVERVIEW HEADER, MONTH HERO & ATTENTION CARDS (matches driver app theme) */}
       <AdminOverviewHero
+        refreshKey={heroRefreshKey}
         isRefreshing={isRefreshing}
-        onRefresh={loadDashboardData}
+        onRefresh={() => loadDashboardData(true)}
         onOpenAdmin={() => setIsAdminModalOpen(true)}
         onLogService={() => {
           setServiceVehicleId(undefined);
@@ -604,7 +611,7 @@ export default function AdminDashboard() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={loadDashboardData}
+                onClick={() => loadDashboardData(true)}
                 disabled={isRefreshing}
                 leftIcon={<RefreshCw className={`w-3.5 h-3.5 text-blue-600 ${isRefreshing ? 'animate-spin' : ''}`} />}
               >
@@ -737,11 +744,11 @@ export default function AdminDashboard() {
                     Synced: {lastSyncedTime}
                   </span>
                 )}
-                {(tripSearch || selectedDriverFilter !== 'ALL' || tripDateFilter !== 'TODAY') && (
+                {(tripSearch || selectedDriverFilter !== 'ALL' || tripDateFilter !== 'WEEK') && (
                   <button
                     type="button"
                     onClick={() => {
-                      setTripDateFilter('TODAY');
+                      setTripDateFilter('WEEK');
                       setSelectedDriverFilter('ALL');
                       setTripSearch('');
                     }}

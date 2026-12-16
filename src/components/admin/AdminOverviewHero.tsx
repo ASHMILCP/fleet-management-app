@@ -17,6 +17,7 @@ export interface ServiceAlert {
 }
 
 interface Props {
+  refreshKey?: number;
   isRefreshing: boolean;
   onRefresh: () => void;
   onOpenAdmin: () => void;
@@ -64,6 +65,7 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
               j?.totals
                 ? Number(j.totals.salary_earned || 0) +
                   Number(j.totals.incentives || 0) +
+                  Number(j.totals.bonus_amount || 0) +
                   Number(j.totals.reimbursements ?? j.reimbursements ?? 0)
                 : null
           )
@@ -79,7 +81,7 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [p.refreshKey]);
 
   const top = dash?.topCards;
   const share = dash?.charts?.incomeShare;
@@ -96,7 +98,7 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
     payToDateExact !== null
       ? payToDateExact
       : top
-      ? salaryToDate + (top.incentiveExpense || 0) + (top.reimbursementExpense || 0)
+      ? salaryToDate + (top.incentiveExpense || 0) + (top.bonusExpense || 0) + (top.reimbursementExpense || 0)
       : 0;
   const netToDate = top ? top.totalIncome - top.operatingExpense - payToDate : 0;
 
