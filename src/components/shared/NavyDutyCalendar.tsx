@@ -157,12 +157,23 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
   };
   const [statusData, setStatusData] = useState<{ days: any[]; leaves: any[]; regs: any[]; totals?: any } | null>(null);
   const [statusTick, setStatusTick] = useState(0);
+  // Remember the last driver shown so the admin calendar can start loading before the driver list arrives
+  const lastDriverKey = 'fp_cal_last_driver';
+  const rememberedDriver = (() => {
+    try {
+      return typeof window !== 'undefined' ? window.localStorage.getItem(lastDriverKey) || '' : '';
+    } catch {
+      return '';
+    }
+  })();
   const statusDriverId = !isAdmin
     ? driverId || ''
     : selectedDriverFilter !== 'ALL'
     ? selectedDriverFilter
     : drivers.length === 1
     ? drivers[0].id
+    : drivers.length === 0
+    ? rememberedDriver
     : '';
   useEffect(() => {
     if (!statusDriverId) {
@@ -170,6 +181,15 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
       return;
     }
     let alive = true;
+    // Show the last saved figures straight away, then refresh them in the background
+    const cacheKey = `fp_cal_status_${statusDriverId}_${viewMonth}`;
+    try {
+      const cached = window.localStorage.getItem(cacheKey);
+      setStatusData(cached ? JSON.parse(cached) : null);
+      if (isAdmin) window.localStorage.setItem(lastDriverKey, statusDriverId);
+    } catch {
+      // storage unavailable
+    }
     fetch(
       `/api/accounts/pay-summary?driverId=${encodeURIComponent(statusDriverId)}&month=${encodeURIComponent(
         viewMonth
@@ -178,11 +198,19 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
         if (!alive) return;
-        setStatusData(
-          j ? { days: j.days || [], leaves: j.leave_requests || [], regs: j.regularisations || [], totals: j.totals } : null
-        );
+        const next = j ? { days: j.days || [], leaves: j.leave_requests || [], regs: j.regularisations || [], totals: j.totals } : null;
+        if (next) {
+          setStatusData(next);
+          try {
+            window.localStorage.setItem(cacheKey, JSON.stringify(next));
+          } catch {
+            // storage full: fine
+          }
+        }
       })
-      .catch(() => alive && setStatusData(null));
+      .catch(() => {
+        // keep the saved figures if the refresh fails
+      });
     return () => {
       alive = false;
     };
