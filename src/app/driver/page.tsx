@@ -33,6 +33,8 @@ import { AddExpenseDialog } from '@/components/driver/AddExpenseDialog';
 import { ReportServiceIssueDialog } from '@/components/driver/ReportServiceIssueDialog';
 import { ApplyLeaveDialog } from '@/components/driver/ApplyLeaveDialog';
 import { RegulariseDayDialog } from '@/components/driver/RegulariseDayDialog';
+import { MonthEarningsBarCard } from '@/components/driver/MonthEarningsBarCard';
+import type { DriverMonthlyPaySummary } from '@/lib/server/payEngine';
 import { AddServiceDialog, SERVICE_TYPE_LABELS } from '@/components/shared/AddServiceDialog';
 import { TodaySummaryCard } from '@/components/driver/TodaySummaryCard';
 import { deleteTripAction } from '@/actions/trips';
@@ -110,6 +112,7 @@ export default function DriverDashboard() {
   const [recentIssues, setRecentIssues] = useState<ServiceIssueReport[]>([]);
   const [driverVehicle, setDriverVehicle] = useState<Vehicle | null>(null);
   const [vehicleServiceLogs, setVehicleServiceLogs] = useState<VehicleServiceLog[]>([]);
+  const [paySummary, setPaySummary] = useState<DriverMonthlyPaySummary | null>(null);
   const [refreshIndex, setRefreshIndex] = useState(0);
 
   const refreshQueueStatus = useCallback(() => {
@@ -153,6 +156,24 @@ export default function DriverDashboard() {
       setVehicleServiceLogs(vehServices);
 
       const today = getTodayDateIST();
+      fetch(
+        `/api/accounts/pay-summary?driverId=${encodeURIComponent(
+          user.id
+        )}&month=${encodeURIComponent(today.slice(0, 7))}&view=driver_mtd`
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .then((ps) => {
+          if (ps && ps.totals) {
+            setPaySummary(ps);
+            if (typeof window !== 'undefined' && typeof ps.today?.current_pct === 'number') {
+              const key = `fleet_last_slab_pct_${user.id}_${today}`;
+              if (!localStorage.getItem(key)) {
+                localStorage.setItem(key, String(ps.today.current_pct));
+              }
+            }
+          }
+        })
+        .catch(() => null);
       const userFuelToday = allFuel.filter(
         (f) => f.driver_id === user.id && isTodayOrYesterdayIST(f.log_date)
       );
@@ -374,6 +395,15 @@ export default function DriverDashboard() {
             </Button>
           )}
         </div>
+      )}
+
+      {/* COMPACT MONTH EARNINGS BAR CARD */}
+      {paySummary && (
+        <MonthEarningsBarCard
+          summary={paySummary}
+          variant="compact"
+          onClick={() => router.push('/driver/earnings')}
+        />
       )}
 
       {/* 1. TOP WELCOME, LANGUAGE SWITCH & VEHICLE HEADER */}

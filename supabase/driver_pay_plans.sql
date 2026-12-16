@@ -173,6 +173,10 @@ BEGIN
       ADD COLUMN IF NOT EXISTS source TEXT DEFAULT NULL,
       ADD COLUMN IF NOT EXISTS regularisation_request_id UUID DEFAULT NULL;
   END IF;
+  IF to_regclass('public.profiles') IS NOT NULL THEN
+    ALTER TABLE public.profiles
+      ADD COLUMN IF NOT EXISTS earnings_layout TEXT NOT NULL DEFAULT 'minimal';
+  END IF;
 END $$;
 
 -- Seed default pay plan (effective 2026-12-01) for existing drivers lacking any plan

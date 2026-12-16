@@ -119,14 +119,20 @@ export async function GET(req: NextRequest) {
     );
     const regUsedInMonth = Array.isArray(regCountRes.data) ? regCountRes.data.length : 0;
 
+    const pendingLeavesCount = (Array.isArray(leaveRes.data) ? leaveRes.data : []).filter(
+      (l: any) => l.status === 'pending'
+    ).length;
+
     return NextResponse.json({
       ...summary,
       advances_list: Array.isArray(advRes.data) ? advRes.data : [],
+      leave_requests: Array.isArray(leaveRes.data) ? leaveRes.data : [],
       leave_quota: {
         allowed: summary.plan.paid_leaves,
         used_paid: paidLeaveQuota.approvedPaidDates.size,
         used_lop: paidLeaveQuota.approvedLopDates.size,
         remaining_paid: paidLeaveQuota.remainingPaidLeaves,
+        pending_count: pendingLeavesCount,
       },
       reg_quota: {
         limit: regLimit,

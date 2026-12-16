@@ -18,6 +18,7 @@ import {
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { ScanButton } from '@/components/shared/ScanButton';
+import { checkAndNotifyPayUpdate } from '@/components/driver/DriverBottomNav';
 import { Car, CheckCircle, TrendingUp, ChevronDown, AlertCircle } from 'lucide-react';
 
 interface AddUberEarningsDialogProps {
@@ -227,6 +228,15 @@ export const AddUberEarningsDialog: React.FC<AddUberEarningsDialogProps> = ({
       setNotes('');
       setEntryType('UBER_EARNINGS');
       onClose();
+
+      if (entryType === 'UBER_EARNINGS' && !isEditMode) {
+        await checkAndNotifyPayUpdate({
+          driverId: effectiveDriverId,
+          todayDate: effectiveDate,
+          month: effectiveDate.slice(0, 7),
+          showLogoutSummary: false,
+        });
+      }
 
       if (onUberEarningAdded) {
         onUberEarningAdded();

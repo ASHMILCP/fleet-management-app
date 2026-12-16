@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { ScanButton } from '@/components/shared/ScanButton';
 import { RegulariseDayDialog } from '@/components/driver/RegulariseDayDialog';
+import { checkAndNotifyPayUpdate } from '@/components/driver/DriverBottomNav';
 import {
   Play,
   Square,
@@ -551,6 +552,12 @@ export const DutyToggle: React.FC<DutyToggleProps> = ({
       setNoUberEarningsToday(false);
       setUberTripsCount('');
       setUberLogoutNotes('');
+      await checkAndNotifyPayUpdate({
+        driverId,
+        todayDate: shiftDateStr,
+        month: shiftDateStr.slice(0, 7),
+        showLogoutSummary: true,
+      });
       await loadDutyState();
       if (onDutyChanged) onDutyChanged();
     } catch (err: any) {

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { FleetStore } from '@/lib/store';
 import { LeaveRequestRecord, Profile, RegularisationRequestRecord, Vehicle } from '@/types';
 import type { DriverPayPlan } from '@/lib/server/payEngine';
+import type { EarningsLayoutPreference } from '@/app/api/driver/preferences/route';
 import { formatCurrencyINR, getTodayDateIST } from '@/lib/timezone';
 import { ApplyLeaveDialog } from '@/components/driver/ApplyLeaveDialog';
 import { RegulariseDayDialog } from '@/components/driver/RegulariseDayDialog';
@@ -24,17 +25,29 @@ export default function DriverProfilePage() {
   const [regs, setRegs] = useState<RegularisationRequestRecord[]>([]);
   const [isLeaveOpen, setIsLeaveOpen] = useState(false);
   const [isRegOpen, setIsRegOpen] = useState(false);
+  const [earningsLayout, setEarningsLayout] = useState<EarningsLayoutPreference>('minimal');
+  const [savingPref, setSavingPref] = useState(false);
 
   const month = getTodayDateIST().slice(0, 7);
 
   const loadProfileData = useCallback(
     async (driverId: string) => {
       try {
-        const [payRes, leaveRes, regRes] = await Promise.all([
+        const [payRes, leaveRes, regRes, prefRes] = await Promise.all([
           fetch(`/api/accounts/pay-summary?driverId=${encodeURIComponent(driverId)}&month=${encodeURIComponent(month)}&view=driver_mtd`),
           fetch(`/api/accounts/leave-requests?driverId=${encodeURIComponent(driverId)}&month=${encodeURIComponent(month)}`),
           fetch(`/api/accounts/regularisations?driverId=${encodeURIComponent(driverId)}&month=${encodeURIComponent(month)}`),
+          fetch('/api/driver/preferences'),
         ]);
+        if (prefRes.ok) {
+          const pref = await prefRes.json();
+          const mode: EarningsLayoutPreference =
+            pref.earnings_layout === 'detailed' ? 'detailed' : 'minimal';
+          setEarningsLayout(mode);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem(`fleet_earnings_layout_${driverId}`, mode);
+          }
+        }
         if (payRes.ok) {
           const p = await payRes.json();
           setPlan(p.plan || null);
@@ -70,6 +83,26 @@ export default function DriverProfilePage() {
       await loadProfileData(cur.id);
     })();
   }, [loadProfileData, router]);
+
+  const handleLayoutPreferenceChange = async (next: EarningsLayoutPreference) => {
+    if (!user?.id || savingPref) return;
+    setEarningsLayout(next);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(`fleet_earnings_layout_${user.id}`, next);
+    }
+    setSavingPref(true);
+    try {
+      await fetch('/api/driver/preferences', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ earnings_layout: next }),
+      });
+    } catch {
+      // ignore offline
+    } finally {
+      setSavingPref(false);
+    }
+  };
 
   return (
     <div className="space-y-6 pb-20 max-w-4xl mx-auto">
@@ -178,6 +211,38 @@ export default function DriverProfilePage() {
             <p className="text-[11px] text-slate-500">
               Regularisations apply only to past dates in this month (or the previous month before payroll approval).
             </p>
+            <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <span className="font-bold text-slate-900 block">My Earnings Screen View</span>
+                <span className="text-[11px] text-slate-500">Saved to your driver profile (default Minimal)</span>
+              </div>
+              <div className="flex rounded-xl border border-slate-200 bg-slate-100 p-1">
+                <button
+                  type="button"
+                  disabled={savingPref}
+                  onClick={() => handleLayoutPreferenceChange('minimal')}
+                  className={`min-h-[44px] px-3 rounded-lg text-xs font-bold transition-all ${
+                    earningsLayout === 'minimal'
+                      ? 'bg-white text-blue-700 shadow-xs'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Minimal
+                </button>
+                <button
+                  type="button"
+                  disabled={savingPref}
+                  onClick={() => handleLayoutPreferenceChange('detailed')}
+                  className={`min-h-[44px] px-3 rounded-lg text-xs font-bold transition-all ${
+                    earningsLayout === 'detailed'
+                      ? 'bg-white text-blue-700 shadow-xs'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Detailed
+                </button>
+              </div>
+            </div>
           </div>
         </Card>
       </div>

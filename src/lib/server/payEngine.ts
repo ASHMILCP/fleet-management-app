@@ -66,6 +66,7 @@ export interface MonthlyPayDayRow {
 
 export interface MonthlyPayTotals {
   days_worked: number;
+  working_days_target: number;
   paid_leave_days: number;
   lop_days: number;
   leave_days: number;
@@ -76,11 +77,44 @@ export interface MonthlyPayTotals {
   salary_base: number;
   salary_earned: number;
   incentives: number;
+  earned_so_far: number;
+  daily_average: number;
+  projected_month_total: number;
+  payroll_approved: boolean;
   bonus_status: 'ELIGIBLE' | 'FORFEITED';
   bonus_amount: number;
   reimbursements: number;
   advances: number;
   total: number;
+}
+
+export interface SlabMarker {
+  at: number;
+  pct: number;
+}
+
+export interface TodayEarningsInsight {
+  date: string;
+  day_type: 'NAVY' | 'UBER';
+  is_on_shift: boolean;
+  uber_earnings: number;
+  incentive: number;
+  current_pct: number;
+  next_threshold: number | null;
+  next_pct: number | null;
+  amount_to_next: number;
+  markers: SlabMarker[];
+  max_marker: number;
+}
+
+export interface DriverPayInsights {
+  best_day: {
+    date: string;
+    day_type: PayDayType;
+    uber_earnings: number;
+    incentive: number;
+  } | null;
+  logging_streak: number;
 }
 
 export interface DriverMonthlyPaySummary {
@@ -92,6 +126,8 @@ export interface DriverMonthlyPaySummary {
   plan: DriverPayPlan;
   days: MonthlyPayDayRow[];
   totals: MonthlyPayTotals;
+  today: TodayEarningsInsight;
+  insights: DriverPayInsights;
 }
 
 export const DEFAULT_UBER_DAY_SLABS: UberDaySlab[] = [
@@ -182,6 +218,70 @@ export function computeNavyEveningIncentive(
   return round2(firstPart + midPart + abovePart);
 }
 
+/**
+ * Computes today's slab markers, current active percentage, and next slab milestone.
+ */
+export function computeTodaySlabProgress(params: {
+  isNavy: boolean;
+  uberEarnings: number;
+  slabs?: UberDaySlab[];
+  navyRules?: NavyEveningRules;
+}): {
+  current_pct: number;
+  next_threshold: number | null;
+  next_pct: number | null;
+  amount_to_next: number;
+  markers: SlabMarker[];
+  max_marker: number;
+} {
+  const amt = Math.max(0, Number(params.uberEarnings || 0));
+  if (params.isNavy) {
+    const r = params.navyRules || DEFAULT_NAVY_EVENING_RULES;
+    const markers: SlabMarker[] = [
+      { at: r.below_min, pct: r.mid_pct },
+      { at: r.high_from, pct: r.high_first_pct },
+      { at: r.high_first_cap, pct: r.high_mid_pct },
+      { at: r.high_mid_to, pct: r.high_above_pct },
+    ];
+    let currentPct = 0;
+    for (const m of markers) {
+      if (amt >= m.at) currentPct = m.pct;
+    }
+    const nextMarker = markers.find((m) => amt < m.at) || null;
+    return {
+      current_pct: currentPct,
+      next_threshold: nextMarker ? nextMarker.at : null,
+      next_pct: nextMarker ? nextMarker.pct : null,
+      amount_to_next: nextMarker ? round2(Math.max(0, nextMarker.at - amt)) : 0,
+      markers,
+      max_marker: r.high_mid_to,
+    };
+  }
+
+  const slabs =
+    Array.isArray(params.slabs) && params.slabs.length > 0
+      ? [...params.slabs].sort((a, b) => Number(a.from) - Number(b.from))
+      : DEFAULT_UBER_DAY_SLABS;
+  const markers: SlabMarker[] = slabs.map((s) => ({
+    at: Number(s.from),
+    pct: Number(s.pct),
+  }));
+  let currentPct = 0;
+  for (const m of markers) {
+    if (amt >= m.at) currentPct = m.pct;
+  }
+  const nextMarker = markers.find((m) => amt < m.at) || null;
+  const maxMarker = markers.length > 0 ? markers[markers.length - 1].at : 3000;
+  return {
+    current_pct: currentPct,
+    next_threshold: nextMarker ? nextMarker.at : null,
+    next_pct: nextMarker ? nextMarker.pct : null,
+    amount_to_next: nextMarker ? round2(Math.max(0, nextMarker.at - amt)) : 0,
+    markers,
+    max_marker: maxMarker,
+  };
+}
+
 export interface RawPayDutySession {
   id: string;
   driver_id: string;
@@ -256,6 +356,7 @@ export function calculateMonthlyPayFromRows(params: {
   dayLeaveOverrides?: RawPayDayLeaveOverride[];
   approvedRegularisations?: RawPayRegularisationRequest[];
   viewMode?: 'admin' | 'driver_mtd';
+  payrollApproved?: boolean;
   todayIST?: string;
 }): DriverMonthlyPaySummary {
   const {
@@ -270,6 +371,7 @@ export function calculateMonthlyPayFromRows(params: {
     dayLeaveOverrides = [],
     approvedRegularisations = [],
     viewMode = 'admin',
+    payrollApproved = false,
   } = params;
 
   if (!/^\d{4}-\d{2}$/.test(month)) {
@@ -297,14 +399,21 @@ export function calculateMonthlyPayFromRows(params: {
   const navyDates = new Set<string>();
   const uberSessionDates = new Set<string>();
   const regularisedDates = new Set<string>();
+  let todayActiveType: 'NAVY' | 'UBER' | null = null;
 
   for (const s of dutySessions) {
     if (!s || s.driver_id !== driverId || !s.start_time) continue;
     const startIstDate = getDateISTFromTimestamp(s.start_time);
     sessionDateById.set(s.id, startIstDate);
 
-    // Explicitly unclosed sessions (end_time === null) do not count as worked shifts
-    if (s.end_time === null) continue;
+    // Explicitly unclosed sessions (end_time === null) do not count as closed worked shifts,
+    // but track today's active shift so the Today card shows "On shift" and active day type
+    if (s.end_time === null) {
+      if (startIstDate === todayIST) {
+        todayActiveType = (s.duty_type || 'NAVY') === 'NAVY' ? 'NAVY' : 'UBER';
+      }
+      continue;
+    }
     if (startIstDate < monthStart || startIstDate > monthEnd) continue;
 
     if ((s.duty_type || 'NAVY') === 'NAVY') {
@@ -492,6 +601,59 @@ export function calculateMonthlyPayFromRows(params: {
     salaryEarned + totalIncentives + bonusAmount + reimbursements - totalAdvances
   );
 
+  // Big Month Hero Total: basic pay earned + incentives (+ bonus once month payroll is approved)
+  const workingDaysTarget = Math.max(1, daysInMonth - paidLeavesAllowed);
+  const earnedSoFar = round2(salaryEarned + totalIncentives + (payrollApproved ? bonusAmount : 0));
+  const remainingWorkingDays = Math.max(0, workingDaysTarget - daysWorked);
+  const dailyAverage = daysWorked > 0 ? round2(earnedSoFar / daysWorked) : 0;
+  const projectedMonthTotal =
+    daysWorked > 0
+      ? round2(earnedSoFar + (earnedSoFar / daysWorked) * remainingWorkingDays)
+      : round2(monthlySalary);
+
+  // Today live insight
+  const todayHasClosedNavy = navyDates.has(todayIST);
+  const todayIsNavy = todayHasClosedNavy || todayActiveType === 'NAVY';
+  const todayUberAmt = round2(uberByDate.get(todayIST) || 0);
+  const todayIncentive = todayIsNavy
+    ? computeNavyEveningIncentive(todayUberAmt, plan.navy_evening_rules)
+    : computeUberDayIncentive(todayUberAmt, plan.uber_day_slabs);
+  const slabProgress = computeTodaySlabProgress({
+    isNavy: todayIsNavy,
+    uberEarnings: todayUberAmt,
+    slabs: plan.uber_day_slabs,
+    navyRules: plan.navy_evening_rules,
+  });
+
+  // Best Day & Logging Streak
+  const workedDaysList = days.filter((d) => d.day_type === 'NAVY' || d.day_type === 'UBER');
+  let bestDay: DriverPayInsights['best_day'] = null;
+  for (const wd of workedDaysList) {
+    if (
+      !bestDay ||
+      wd.uber_earnings > bestDay.uber_earnings ||
+      (wd.uber_earnings === bestDay.uber_earnings && wd.incentive > bestDay.incentive)
+    ) {
+      bestDay = {
+        date: wd.date,
+        day_type: wd.day_type,
+        uber_earnings: wd.uber_earnings,
+        incentive: wd.incentive,
+      };
+    }
+  }
+
+  let loggingStreak = 0;
+  for (let i = days.length - 1; i >= 0; i--) {
+    const row = days[i];
+    if (row.day_type === 'TODAY') continue;
+    if (row.day_type === 'NAVY' || row.day_type === 'UBER') {
+      loggingStreak += 1;
+    } else {
+      break;
+    }
+  }
+
   return {
     driver_id: driverId,
     month,
@@ -502,6 +664,7 @@ export function calculateMonthlyPayFromRows(params: {
     days,
     totals: {
       days_worked: daysWorked,
+      working_days_target: workingDaysTarget,
       paid_leave_days: paidLeaveDays,
       lop_days: lopDays,
       leave_days: paidLeaveDays + lopDays,
@@ -512,11 +675,27 @@ export function calculateMonthlyPayFromRows(params: {
       salary_base: salaryBase,
       salary_earned: salaryEarned,
       incentives: totalIncentives,
+      earned_so_far: earnedSoFar,
+      daily_average: dailyAverage,
+      projected_month_total: projectedMonthTotal,
+      payroll_approved: payrollApproved,
       bonus_status: bonusEligible ? 'ELIGIBLE' : 'FORFEITED',
       bonus_amount: bonusAmount,
       reimbursements,
       advances: totalAdvances,
       total,
+    },
+    today: {
+      date: todayIST,
+      day_type: todayIsNavy ? 'NAVY' : 'UBER',
+      is_on_shift: todayActiveType !== null,
+      uber_earnings: todayUberAmt,
+      incentive: todayIncentive,
+      ...slabProgress,
+    },
+    insights: {
+      best_day: bestDay,
+      logging_streak: loggingStreak,
     },
   };
 }
@@ -613,6 +792,7 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
     leaveRes,
     overrideRes,
     regRes,
+    payrollMonthRes,
   ] = await Promise.all([
     adminClient
       .from('driver_pay_plans')
@@ -668,6 +848,11 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
       .eq('status', 'approved')
       .gte('work_date', monthStart)
       .lte('work_date', monthEnd),
+    adminClient
+      .from('payroll_month_settings')
+      .select('status')
+      .eq('month', month)
+      .maybeSingle(),
   ]);
 
   const rawPlan = !plansRes.error && Array.isArray(plansRes.data) ? plansRes.data[0] : null;
@@ -751,5 +936,6 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
     dayLeaveOverrides: !overrideRes.error && Array.isArray(overrideRes.data) ? overrideRes.data : [],
     approvedRegularisations: !regRes.error && Array.isArray(regRes.data) ? regRes.data : [],
     viewMode,
+    payrollApproved: payrollMonthRes.data?.status === 'APPROVED',
   });
 }
