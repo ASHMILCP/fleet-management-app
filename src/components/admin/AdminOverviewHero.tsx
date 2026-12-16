@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { CalendarDays, KeyRound, RefreshCw, Wrench } from 'lucide-react';
 import { getTodayDateIST } from '@/lib/timezone';
+import { FleetStore } from '@/lib/store';
 
 const inr = (n: number | null | undefined) =>
   `₹${Math.round(Number(n || 0)).toLocaleString('en-IN')}`;
@@ -35,6 +36,8 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
   const [auto, setAuto] = useState<any>(null);
   const [requests, setRequests] = useState<{ leave_pending: number; regularisation_pending: number } | null>(null);
   const [loading, setLoading] = useState(true);
+  // Driver pay earned so far, from the same pay engine the driver app uses
+  const [payToDateExact, setPayToDateExact] = useState<number | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -48,6 +51,29 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
     setAuto(a && !a.automationMissing ? a : null);
     setRequests(r);
     setLoading(false);
+    try {
+      let drivers = FleetStore.getDrivers();
+      if (!drivers.length) {
+        await FleetStore.syncWithSupabase();
+        drivers = FleetStore.getDrivers();
+      }
+      const sums = await Promise.all(
+        drivers.map((drv) =>
+          get(`/api/accounts/pay-summary?driverId=${encodeURIComponent(drv.id)}&month=${month}&view=driver_mtd`).then(
+            (j: any) =>
+              j?.totals
+                ? Number(j.totals.salary_earned || 0) +
+                  Number(j.totals.incentives || 0) +
+                  Number(j.totals.reimbursements ?? j.reimbursements ?? 0)
+                : null
+          )
+        )
+      );
+      const valid = sums.filter((x): x is number => typeof x === 'number');
+      setPayToDateExact(valid.length ? valid.reduce((acc, x) => acc + x, 0) : null);
+    } catch {
+      setPayToDateExact(null);
+    }
   };
 
   useEffect(() => {
@@ -66,7 +92,12 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
   const dayOfMonth = Number(today.slice(8, 10));
   const daysInMonth = Number(dash?.daysInMonth || 30);
   const salaryToDate = top ? (top.salaryExpense * Math.min(dayOfMonth, daysInMonth)) / daysInMonth : 0;
-  const payToDate = top ? salaryToDate + (top.incentiveExpense || 0) + (top.reimbursementExpense || 0) : 0;
+  const payToDate =
+    payToDateExact !== null
+      ? payToDateExact
+      : top
+      ? salaryToDate + (top.incentiveExpense || 0) + (top.reimbursementExpense || 0)
+      : 0;
   const netToDate = top ? top.totalIncome - top.operatingExpense - payToDate : 0;
 
   const bills = (auto?.bills || []) as any[];
@@ -202,12 +233,12 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
                 <span className="text-lg font-bold">{inr(share?.uber)}</span>
               </div>
               <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
-                <span className="text-xs text-fp-heroLabel">Fuel &amp; running costs</span>
-                <span className="text-lg font-bold">−{inr(top.operatingExpense)}</span>
+                <span className="text-xs text-fp-heroLabel">Fuel &amp; running costs (cost)</span>
+                <span className="text-lg font-bold">{inr(top.operatingExpense)}</span>
               </div>
               <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
-                <span className="text-xs text-fp-heroLabel">Driver pay to date</span>
-                <span className="text-lg font-bold">−{inr(payToDate)}</span>
+                <span className="text-xs text-fp-heroLabel">Driver pay to date (cost)</span>
+                <span className="text-lg font-bold">{inr(payToDate)}</span>
               </div>
             </div>
           </>
