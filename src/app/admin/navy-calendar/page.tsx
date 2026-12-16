@@ -16,7 +16,7 @@ export default function AdminNavyCalendarPage() {
             <span>Calendar</span>
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Navy, Uber, leave and LOP days for each driver. Tap a date to mark or edit Navy duty (₹1,800 min + ₹200/hr after 10h).
+            Navy contract: ₹1,800 a day minimum + ₹200 an hour after 10 hours.
           </p>
         </div>
 

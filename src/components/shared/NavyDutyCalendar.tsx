@@ -144,6 +144,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     regPending: boolean;
     leaveIds: string[];
     regIds: string[];
+    hasOverride: boolean;
   };
   const [statusData, setStatusData] = useState<{ days: any[]; leaves: any[]; regs: any[] } | null>(null);
   const [statusTick, setStatusTick] = useState(0);
@@ -184,7 +185,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     const get = (d: string): DayInfo => {
       let v = map.get(d);
       if (!v) {
-        v = { type: null, uber: 0, incentive: 0, leaveApproved: false, leavePending: false, regPending: false, leaveIds: [], regIds: [] };
+        v = { type: null, uber: 0, incentive: 0, leaveApproved: false, leavePending: false, regPending: false, leaveIds: [], regIds: [], hasOverride: false };
         map.set(d, v);
       }
       return v;
@@ -194,6 +195,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
       v.type = d.day_type;
       v.uber = Number(d.uber_earnings || 0);
       v.incentive = Number(d.incentive || 0);
+      v.hasOverride = Boolean(d.has_override);
     }
     for (const lr of statusData.leaves) {
       if (!lr?.from_date || !lr?.to_date || (lr.status !== 'pending' && lr.status !== 'approved')) continue;
@@ -350,6 +352,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
   const [dayReasonInput, setDayReasonInput] = useState('');
   const [dayActionBusy, setDayActionBusy] = useState(false);
   const [dayActionMsg, setDayActionMsg] = useState<string | null>(null);
+  const [showNavyForm, setShowNavyForm] = useState(false);
 
   const runDayAction = async (fn: () => Promise<Response | void>, okMsg: string) => {
     setDayActionBusy(true);
@@ -379,6 +382,13 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
       setFormError('This month is closed. Unlock it in Accounts → Bills & Automation to make changes.');
       return;
     }
+    const label = formatDateIST(activeDate);
+    const ok = window.confirm(
+      leaveType === 'paid'
+        ? `Mark ${label} as PAID LEAVE? It uses one of the driver's paid leaves this month. You can clear it later.`
+        : `Mark ${label} as LOP? ₹${'500'} will be cut from the driver's salary. You can clear it later.`
+    );
+    if (!ok) return;
     const reason = dayReasonInput.trim() || (leaveType === 'paid' ? 'Marked as paid leave by admin' : 'Marked as LOP by admin');
     return runDayAction(
       () =>
@@ -388,6 +398,23 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
           body: JSON.stringify({ driver_id: statusDriverId, leave_date: activeDate, leave_type: leaveType, reason }),
         }),
       leaveType === 'paid' ? 'Marked as paid leave.' : 'Marked as LOP.'
+    );
+  };
+
+  const clearDayLeaveMark = () => {
+    if (!activeDate || !statusDriverId) return;
+    if (isLockedDate(activeDate)) {
+      setFormError('This month is closed. Unlock it in Accounts → Bills & Automation to make changes.');
+      return;
+    }
+    if (!window.confirm(`Clear the leave / LOP mark on ${formatDateIST(activeDate)}? The day goes back to normal.`)) return;
+    return runDayAction(
+      () =>
+        fetch(
+          `/api/accounts/day-leave-override?driver_id=${encodeURIComponent(statusDriverId)}&leave_date=${encodeURIComponent(activeDate)}`,
+          { method: 'DELETE' }
+        ),
+      'Leave / LOP mark cleared.'
     );
   };
 
@@ -415,19 +442,34 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     }
     const drv = drivers.find((d) => d.id === statusDriverId) as any;
     return runDayAction(async () => {
-      await FleetStore.addUberEarningAsync({
-        driver_id: statusDriverId,
-        vehicle_id: drv?.assigned_vehicle_id || undefined,
-        amount,
-        earnings_date: activeDate,
-        category: 'UBER_EARNINGS',
-        no_trips_today: amount === 0,
-        notes: 'Added by admin from Calendar',
-        entry_source: 'manual',
-      } as any);
+      // Change the existing entry for this day instead of adding a duplicate
+      const all = await FleetStore.fetchUberEarningsAsync();
+      const sameDay = (all || []).filter(
+        (u: any) =>
+          u.driver_id === statusDriverId &&
+          u.earnings_date === activeDate &&
+          (u.category || 'UBER_EARNINGS') === 'UBER_EARNINGS'
+      );
+      if (sameDay.length > 1) {
+        throw new Error(`There are ${sameDay.length} Uber entries on this day. Change them in Reports → Day-by-day.`);
+      }
+      if (sameDay.length === 1) {
+        await FleetStore.updateUberEarningAsync(sameDay[0].id, { amount, no_trips_today: amount === 0 } as any);
+      } else {
+        await FleetStore.addUberEarningAsync({
+          driver_id: statusDriverId,
+          vehicle_id: drv?.assigned_vehicle_id || undefined,
+          amount,
+          earnings_date: activeDate,
+          category: 'UBER_EARNINGS',
+          no_trips_today: amount === 0,
+          notes: 'Added by admin from Calendar',
+          entry_source: 'manual',
+        } as any);
+      }
       await loadCalendarData();
       setDayUberInput('');
-    }, 'Uber earnings added.');
+    }, 'Uber earnings saved.');
   };
 
   // Drivers can't mark or change Navy days themselves: a tapped day offers leave / regularise requests
@@ -464,10 +506,12 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     setDayActionMsg(null);
     setDayUberInput('');
     setDayReasonInput('');
+    setShowNavyForm(false);
     setIsDayModalOpen(true);
   };
 
   const handleEditExistingSession = (s: DutySession) => {
+    setShowNavyForm(true);
     const sDate = s.session_date || getDateISTFromTimestamp(s.start_time);
     const startT = getISTTime24FromIso(s.start_time);
     const endDate = s.end_time ? getDateISTFromTimestamp(s.end_time) : sDate;
@@ -932,34 +976,59 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
             </div>
           )}
 
-          {/* WHOLE-DAY STATUS + ADMIN FIXES */}
-          {isAdmin && activeDate && statusDriverId && (() => {
-            const info = dayInfoByDate.get(activeDate);
-            const canFix = activeDate <= todayIST;
-            const statusText =
+          {/* DAY SUMMARY FIRST, THEN ACTIONS (Navy form only opens when chosen) */}
+          {isAdmin && activeDate && (() => {
+            const info = statusDriverId ? dayInfoByDate.get(activeDate) : undefined;
+            const isPastOrToday = activeDate <= todayIST;
+            const worked = info?.type === 'NAVY' || info?.type === 'UBER';
+            const statusText = !statusDriverId
+              ? 'Pick a driver at the top to see this day'
+              : info?.type === 'NAVY'
+              ? `Navy day${info.uber > 0 ? ` · evening Uber ${formatCurrencyINR(info.uber)}` : ''}`
+              : info?.type === 'UBER'
+              ? `Uber day · ${info.uber > 0 ? formatCurrencyINR(info.uber) : 'earnings missing'}`
+              : info?.type === 'PAID_LEAVE' || info?.leaveApproved
+              ? 'Paid leave'
+              : info?.type === 'LOP'
+              ? 'LOP · no shift, no leave (₹500 cut)'
+              : activeDate === todayIST
+              ? 'Today · nothing logged yet'
+              : activeDate > todayIST
+              ? 'Upcoming day'
+              : 'No record';
+            const tone =
               info?.type === 'NAVY'
-                ? 'Navy day'
+                ? 'bg-blue-50 border-blue-200 text-blue-900'
                 : info?.type === 'UBER'
-                ? `Uber day · ${formatCurrencyINR(info.uber)}${info.incentive > 0 ? ` · incentive ${formatCurrencyINR(info.incentive)}` : ''}`
-                : info?.type === 'PAID_LEAVE'
-                ? 'Paid leave'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                 : info?.type === 'LOP'
-                ? 'LOP (Loss of Pay)'
-                : activeDate === todayIST
-                ? 'Today'
-                : 'Upcoming';
+                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                : info?.type === 'PAID_LEAVE' || info?.leaveApproved
+                ? 'bg-violet-50 border-violet-200 text-violet-900'
+                : 'bg-slate-50 border-slate-200 text-slate-800';
             return (
-              <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-600 uppercase tracking-wider">Whole day</span>
-                  <span className="text-sm font-bold text-slate-900">{statusText}</span>
+              <div className="space-y-3">
+                <div className={`p-4 rounded-2xl border ${tone}`}>
+                  <div className="text-[11px] font-bold uppercase tracking-wider opacity-70">This day</div>
+                  <div className="text-lg font-extrabold mt-0.5">{statusText}</div>
+                  {info && info.incentive > 0 && (
+                    <div className="text-xs font-semibold mt-0.5">Incentive earned: {formatCurrencyINR(info.incentive)}</div>
+                  )}
+                  {info?.hasOverride && (
+                    <div className="text-xs font-semibold mt-1">Set by admin on the calendar.</div>
+                  )}
                 </div>
+
                 {dayActionMsg && (
                   <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">{dayActionMsg}</div>
                 )}
+                {isLockedDate(activeDate) && (
+                  <p className="text-xs font-semibold text-rose-700">This month is closed. Unlock it in Accounts → Bills &amp; Automation to change it.</p>
+                )}
+
                 {info?.leaveIds.map((id) => (
-                  <div key={id} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200">
-                    <span className="text-xs font-bold text-amber-900">Leave request pending</span>
+                  <div key={id} className="flex items-center justify-between gap-2 p-3 rounded-xl bg-amber-50 border border-amber-200">
+                    <span className="text-sm font-bold text-amber-900">Leave request waiting</span>
                     <div className="flex gap-1.5">
                       <Button type="button" size="sm" variant="primary" disabled={dayActionBusy} onClick={() => reviewRequest('leave', id, 'approve')}>Approve</Button>
                       <Button type="button" size="sm" variant="outline" disabled={dayActionBusy} onClick={() => reviewRequest('leave', id, 'reject')}>Reject</Button>
@@ -967,53 +1036,80 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                   </div>
                 ))}
                 {info?.regIds.map((id) => (
-                  <div key={id} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200">
-                    <span className="text-xs font-bold text-amber-900">Regularisation pending</span>
+                  <div key={id} className="flex items-center justify-between gap-2 p-3 rounded-xl bg-amber-50 border border-amber-200">
+                    <span className="text-sm font-bold text-amber-900">Regularisation waiting</span>
                     <div className="flex gap-1.5">
                       <Button type="button" size="sm" variant="primary" disabled={dayActionBusy} onClick={() => reviewRequest('reg', id, 'approve')}>Approve</Button>
                       <Button type="button" size="sm" variant="outline" disabled={dayActionBusy} onClick={() => reviewRequest('reg', id, 'reject')}>Reject</Button>
                     </div>
                   </div>
                 ))}
-                {canFix && info?.type !== 'NAVY' && (
-                  <div className="space-y-2">
-                    <div className="flex gap-2">
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        min="0"
-                        value={dayUberInput}
-                        onChange={(e) => setDayUberInput(e.target.value)}
-                        placeholder={info?.type === 'UBER' && info.uber === 0 ? 'Missing Uber earnings ₹' : 'Uber earnings ₹'}
-                        className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-mono"
-                      />
-                      <Button type="button" size="sm" variant="outline" disabled={dayActionBusy || !dayUberInput} onClick={addDayUberEarnings}>
-                        Add Uber earnings
-                      </Button>
-                    </div>
-                    {info?.type !== 'UBER' && (
+
+                {statusDriverId && !showNavyForm && (
+                  <div className="space-y-2.5">
+                    <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">What do you want to do?</div>
+
+                    {info?.hasOverride && (
+                      <button
+                        type="button"
+                        disabled={dayActionBusy}
+                        onClick={clearDayLeaveMark}
+                        className="w-full h-12 rounded-xl border-2 border-rose-300 bg-white text-rose-700 text-sm font-bold hover:bg-rose-50"
+                      >
+                        Clear this {info.type === 'LOP' ? 'LOP' : 'leave'} mark (undo)
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (activeDate) resetFormForDate(activeDate);
+                        setShowNavyForm(true);
+                      }}
+                      className="w-full h-12 rounded-xl bg-blue-500 text-white text-sm font-bold hover:bg-blue-600"
+                    >
+                      {info?.type === 'NAVY' ? 'Add another Navy shift' : 'Mark a Navy shift'}
+                    </button>
+
+                    {isPastOrToday && info?.type !== 'NAVY' && (
+                      <div className="flex gap-2">
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          value={dayUberInput}
+                          onChange={(e) => setDayUberInput(e.target.value)}
+                          placeholder={info?.type === 'UBER' && info.uber > 0 ? `Uber earnings (now ${formatCurrencyINR(info.uber)})` : 'Uber earnings ₹'}
+                          className="flex-1 min-w-0 h-12 px-3 rounded-xl border border-slate-300 bg-white text-sm font-mono"
+                        />
+                        <Button type="button" variant="outline" disabled={dayActionBusy || !dayUberInput} onClick={addDayUberEarnings}>
+                          {info?.type === 'UBER' && info.uber > 0 ? 'Change' : 'Save Uber'}
+                        </Button>
+                      </div>
+                    )}
+
+                    {!worked && !info?.hasOverride && (
                       <>
                         <input
                           type="text"
                           value={dayReasonInput}
                           onChange={(e) => setDayReasonInput(e.target.value)}
-                          placeholder="Reason (optional), e.g. sick, family function"
-                          className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm"
+                          placeholder="Reason for leave / LOP (optional)"
+                          className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-sm"
                         />
                         <div className="grid grid-cols-2 gap-2">
-                          <Button type="button" size="sm" variant="outline" disabled={dayActionBusy || info?.type === 'PAID_LEAVE'} onClick={() => setDayLeaveType('paid')}>
+                          <Button type="button" variant="outline" disabled={dayActionBusy || info?.type === 'PAID_LEAVE'} onClick={() => setDayLeaveType('paid')}>
                             Mark paid leave
                           </Button>
-                          <Button type="button" size="sm" variant="outline" disabled={dayActionBusy || info?.type === 'LOP'} onClick={() => setDayLeaveType('lop')}>
-                            Mark LOP
-                          </Button>
+                          {isPastOrToday && (
+                            <Button type="button" variant="outline" disabled={dayActionBusy || info?.type === 'LOP'} onClick={() => setDayLeaveType('lop')}>
+                              Mark LOP
+                            </Button>
+                          )}
                         </div>
                       </>
                     )}
                   </div>
-                )}
-                {isLockedDate(activeDate) && (
-                  <p className="text-xs font-semibold text-rose-700">This month is closed. Unlock it in Accounts → Bills &amp; Automation to change it.</p>
                 )}
               </div>
             );
@@ -1102,6 +1198,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
           )}
 
           {/* ADD / EDIT NAVY DUTY FORM */}
+          {(showNavyForm || !statusDriverId) ? (
           <form onSubmit={handleSaveNavyMark} className="space-y-3.5 pt-2 border-t border-slate-200">
             <div className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
               <PlusCircle className="w-3.5 h-3.5 text-blue-600" />
@@ -1238,8 +1335,12 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
             )}
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-              <Button type="button" variant="outline" onClick={() => setIsDayModalOpen(false)}>
-                Close
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => (statusDriverId ? setShowNavyForm(false) : setIsDayModalOpen(false))}
+              >
+                {statusDriverId ? 'Back' : 'Close'}
               </Button>
               <Button
                 type="submit"
@@ -1251,6 +1352,13 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
               </Button>
             </div>
           </form>
+          ) : (
+            <div className="flex justify-end pt-2 border-t border-slate-100">
+              <Button type="button" variant="outline" onClick={() => setIsDayModalOpen(false)}>
+                Close
+              </Button>
+            </div>
+          )}
         </div>
       </Modal>
 
