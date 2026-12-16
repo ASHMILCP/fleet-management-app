@@ -67,7 +67,7 @@ export const AdminSidebar: React.FC = () => {
   const isActive = (href: string) => (href === '/admin' ? pathname === '/admin' : pathname.startsWith(href));
 
   return (
-    <aside className="hidden lg:flex w-60 shrink-0 self-stretch bg-fp-hero text-white flex-col px-4 py-6 gap-1.5">
+    <aside className="hidden lg:flex w-60 shrink-0 h-screen overflow-y-auto bg-fp-hero text-white flex-col px-4 py-6 gap-1.5">
       <NotificationToastContainer />
       <div className="flex items-center justify-between px-2 pb-5">
         <Link href="/admin" className="flex items-center gap-2.5">
