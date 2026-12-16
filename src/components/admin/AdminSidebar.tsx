@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -64,11 +64,63 @@ export const AdminSidebar: React.FC = () => {
     window.location.href = '/login';
   };
 
+  // Hidden by default on desktop; slides in when the mouse reaches the left edge
+  const [open, setOpen] = useState(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const show = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    setOpen(true);
+  };
+  const hideSoon = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => setOpen(false), 250);
+  };
+  useEffect(() => {
+    setOpen(false);
+  }, [pathname]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const isActive = (href: string) => (href === '/admin' ? pathname === '/admin' : pathname.startsWith(href));
 
   return (
-    <aside className="hidden lg:flex w-60 shrink-0 h-screen overflow-y-auto bg-fp-hero text-white flex-col px-4 py-6 gap-1.5">
-      <NotificationToastContainer />
+    <>
+    <NotificationToastContainer />
+    {/* Left-edge hover zone + small handle (desktop only) */}
+    <div
+      aria-hidden="true"
+      onMouseEnter={show}
+      className="hidden lg:block fixed inset-y-0 left-0 w-3 z-40"
+    />
+    <button
+      type="button"
+      aria-label="Open menu"
+      onClick={show}
+      onMouseEnter={show}
+      className={`hidden lg:flex fixed top-1/2 -translate-y-1/2 left-0 z-40 h-16 w-2.5 rounded-r-full bg-fp-hero/70 hover:bg-fp-hero transition-opacity ${
+        open ? 'opacity-0 pointer-events-none' : 'opacity-100'
+      }`}
+    />
+    {/* Dim the page while the menu is open */}
+    <div
+      aria-hidden="true"
+      onClick={() => setOpen(false)}
+      className={`hidden lg:block fixed inset-0 z-40 bg-slate-900/20 transition-opacity duration-300 ${
+        open ? 'opacity-100' : 'opacity-0 pointer-events-none'
+      }`}
+    />
+    <aside
+      onMouseEnter={show}
+      onMouseLeave={hideSoon}
+      className={`hidden lg:flex fixed inset-y-0 left-0 z-50 w-60 h-screen overflow-y-auto bg-fp-hero text-white flex-col px-4 py-6 gap-1.5 shadow-2xl transition-transform duration-300 ease-out ${
+        open ? 'translate-x-0' : '-translate-x-full'
+      }`}
+    >
       <div className="flex items-center justify-between px-2 pb-5">
         <Link href="/admin" className="flex items-center gap-2.5">
           <span className="w-9 h-9 rounded-[10px] bg-fp-basic flex items-center justify-center">
@@ -119,5 +171,6 @@ export const AdminSidebar: React.FC = () => {
         </button>
       </div>
     </aside>
+    </>
   );
 };
