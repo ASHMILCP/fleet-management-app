@@ -40,6 +40,8 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
   const [billNumber, setBillNumber] = useState<string>('');
   const [note, setNote] = useState<string>('');
   const [expenseDate, setExpenseDate] = useState<string>(getTodayDateIST());
+  const todayIST = getTodayDateIST();
+  const monthStartIST = `${todayIST.slice(0, 7)}-01`;
   const [aiScannedFields, setAiScannedFields] = useState<Set<string>>(new Set());
   const [entrySource, setEntrySource] = useState<EntrySource>('manual');
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -77,7 +79,7 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
       setAmount('');
       setBillNumber('');
       setNote('');
-      setExpenseDate(activeDuty?.start_time ? getDateISTFromTimestamp(activeDuty.start_time) : getTodayDateIST());
+      setExpenseDate(getTodayDateIST());
     }
   }, [isOpen, editingExpense, driverId]);
 
@@ -110,6 +112,10 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
     setErrorMsg('');
 
     const parsedAmt = parseFloat(amount);
+    if (!editingExpense && (!expenseDate || expenseDate < monthStartIST || expenseDate > todayIST)) {
+      setErrorMsg('Pick a date from this month, up to today.');
+      return;
+    }
     if (isNaN(parsedAmt) || parsedAmt <= 0) {
       setErrorMsg('Please enter a valid expense amount greater than ₹0');
       return;
@@ -226,15 +232,18 @@ export const AddExpenseDialog: React.FC<AddExpenseDialogProps> = ({
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
-              Date (IST)
+              Date of expense
             </label>
             <input
               type="date"
               value={expenseDate}
+              min={editingExpense ? undefined : monthStartIST}
+              max={todayIST}
               onChange={(e) => setExpenseDate(e.target.value)}
               className={`w-full min-h-[48px] px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none ${aiScannedFields.has('date') ? AI_HIGHLIGHT_INPUT_CLASS : ''}`}
               required
             />
+            <p className="text-[11px] text-slate-500 mt-1">Today by default. Forgot one? Pick any earlier day this month.</p>
           </div>
         </div>
 
