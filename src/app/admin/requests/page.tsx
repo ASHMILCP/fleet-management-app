@@ -6,6 +6,7 @@ import { formatCurrencyINR } from '@/lib/timezone';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { ReimbursementRequests } from '@/components/admin/ReimbursementRequests';
 import {
   AlertTriangle,
   CalendarOff,
@@ -18,7 +19,19 @@ import {
 } from 'lucide-react';
 
 export default function AdminRequestsPage() {
-  const [activeTab, setActiveTab] = useState<'leave' | 'regularisation'>('leave');
+  const [activeTab, setActiveTab] = useState<'leave' | 'regularisation' | 'reimbursement'>('leave');
+  const [reimbCounts, setReimbCounts] = useState<{ pending: number; total: number }>({ pending: 0, total: 0 });
+  const handleReimbCount = useCallback((pending: number, total: number) => setReimbCounts({ pending, total }), []);
+  useEffect(() => {
+    // Show the waiting reimbursements count on the tab before it is opened
+    fetch('/api/accounts/pending-counts')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (j && typeof j.reimbursement_pending === 'number')
+          setReimbCounts((c) => ({ ...c, pending: c.total ? c.pending : j.reimbursement_pending }));
+      })
+      .catch(() => {});
+  }, []);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequestRecord[]>([]);
   const [regRequests, setRegRequests] = useState<RegularisationRequestRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -192,6 +205,22 @@ export default function AdminRequestsPage() {
             </span>
           )}
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('reimbursement')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all ${
+            activeTab === 'reimbursement' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <span>₹</span>
+          <span>Reimbursements ({reimbCounts.total})</span>
+          {reimbCounts.pending > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+              {reimbCounts.pending}
+            </span>
+          )}
+        </button>
       </div>
 
       {loading ? (
@@ -199,6 +228,8 @@ export default function AdminRequestsPage() {
           <Loader2 className="w-6 h-6 animate-spin mx-auto text-blue-600 mb-2" />
           <p className="text-sm text-slate-500">Loading requests...</p>
         </Card>
+      ) : activeTab === 'reimbursement' ? (
+        <ReimbursementRequests onCount={handleReimbCount} />
       ) : activeTab === 'leave' ? (
         leaveRequests.length === 0 ? (
           <Card className="p-8 text-center text-sm text-slate-500">No leave requests found.</Card>

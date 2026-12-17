@@ -30,7 +30,7 @@ export async function GET() {
     }
 
     const adminClient = createAdminClient();
-    const [leaveRes, regRes] = await Promise.all([
+    const [leaveRes, regRes, expRes] = await Promise.all([
       adminClient
         .from('leave_requests')
         .select('id', { count: 'exact', head: true })
@@ -39,15 +39,21 @@ export async function GET() {
         .from('regularisation_requests')
         .select('id', { count: 'exact', head: true })
         .eq('status', 'pending'),
+      adminClient
+        .from('driver_expenses')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'PENDING'),
     ]);
 
     const leavePending = leaveRes.count || 0;
     const regPending = regRes.count || 0;
+    const reimbursementPending = expRes.error ? 0 : expRes.count || 0;
 
     return NextResponse.json({
       leave_pending: leavePending,
       regularisation_pending: regPending,
-      total_pending: leavePending + regPending,
+      reimbursement_pending: reimbursementPending,
+      total_pending: leavePending + regPending + reimbursementPending,
     });
   } catch {
     return NextResponse.json({ leave_pending: 0, regularisation_pending: 0, total_pending: 0 });

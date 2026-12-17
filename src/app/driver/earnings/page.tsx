@@ -62,6 +62,7 @@ export default function DriverMyEarningsPage() {
   const [error, setError] = useState<string>('');
   const [isLeaveOpen, setIsLeaveOpen] = useState<boolean>(false);
   const [isRegOpen, setIsRegOpen] = useState<boolean>(false);
+  const [reimbWaiting, setReimbWaiting] = useState<{ count: number; amount: number }>({ count: 0, amount: 0 });
 
   const loadData = useCallback(async (driverId: string, targetMonth: string) => {
     setLoading(true);
@@ -115,6 +116,14 @@ export default function DriverMyEarningsPage() {
         }
       }
       await loadData(cur.id, month);
+      try {
+        const mine = (await FleetStore.fetchDriverExpensesAsync()).filter(
+          (e) => e.driver_id === cur.id && e.status === 'PENDING' && String(e.expense_date).slice(0, 7) === month
+        );
+        setReimbWaiting({ count: mine.length, amount: mine.reduce((acc, e) => acc + Number(e.amount || 0), 0) });
+      } catch {
+        // offline
+      }
     })();
   }, [month, loadData, router]);
 
@@ -248,6 +257,23 @@ export default function DriverMyEarningsPage() {
               {totals.bonus_status === 'ELIGIBLE' ? t.onTrackLabel : t.missedLabel}
             </span>
           </div>
+
+          <hr className="border-[#e2e8f0]" />
+
+          {/* Reimbursements (simple view) */}
+          <button
+            type="button"
+            onClick={() => router.push('/driver?open=expense')}
+            className="w-full flex items-center justify-between py-1 text-sm text-left"
+          >
+            <span className="text-[#475569] font-medium">
+              {L('Reimbursements', 'റീഇംബേഴ്സ്മെന്റ്')}
+              {reimbWaiting.count > 0 ? L(` · ${reimbWaiting.count} waiting`, ` · ${reimbWaiting.count} കാത്തിരിക്കുന്നു`) : ''}
+            </span>
+            <span className="font-bold text-[#166534]">
+              +{formatINRWhole(Number((totals as any).reimbursements || 0))} ›
+            </span>
+          </button>
 
           <hr className="border-[#e2e8f0]" />
 
@@ -430,6 +456,32 @@ export default function DriverMyEarningsPage() {
                 )}
           </span>
         </div>
+      </div>
+
+      {/* Reimbursements: approved ones are paid with this month's salary */}
+      <div className="fp-card space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm font-bold text-[#0f172a]">{L('Reimbursements', 'റീഇംബേഴ്സ്മെന്റ്')}</span>
+          <span className="text-sm font-extrabold text-[#166534] tabular-nums">
+            +{formatINRWhole(Number((totals as any).reimbursements || 0))}
+          </span>
+        </div>
+        <p className="text-xs text-[#475569]">
+          {L('Approved this month · paid with your salary', 'ഈ മാസം അംഗീകരിച്ചത് · ശമ്പളത്തോടൊപ്പം ലഭിക്കും')}
+          {reimbWaiting.count > 0
+            ? L(
+                ` · ${reimbWaiting.count} waiting for approval (${formatINRWhole(reimbWaiting.amount)})`,
+                ` · ${reimbWaiting.count} അപേക്ഷ കാത്തിരിക്കുന്നു (${formatINRWhole(reimbWaiting.amount)})`
+              )
+            : ''}
+        </p>
+        <button
+          type="button"
+          onClick={() => router.push('/driver?open=expense')}
+          className="w-full min-h-[44px] rounded-[12px] border border-[#e2e8f0] bg-white hover:bg-slate-50 text-xs font-bold text-[#0f172a]"
+        >
+          {L('Request reimbursement', 'റീഇംബേഴ്സ്മെന്റ് അപേക്ഷിക്കുക')}
+        </button>
       </div>
 
       {/* 4. Leave & Regularisation Card */}

@@ -578,7 +578,7 @@ export default function DriverDashboard() {
                 </h2>
                 {[
                   { label: L('Fuel', 'ഇന്ധനം'), open: () => setIsFuelDialogOpen(true) },
-                  { label: L('Expense (toll, parking, wash)', 'ചെലവ് (ടോൾ, പാർക്കിംഗ്, വാഷ്)'), open: () => setIsExpenseDialogOpen(true) },
+                  { label: L('Request reimbursement (toll, parking, wash, repair)', 'റീഇംബേഴ്സ്മെന്റ് അപേക്ഷ (ടോൾ, പാർക്കിംഗ്, വാഷ്, റിപ്പയർ)'), open: () => setIsExpenseDialogOpen(true) },
                   { label: L('Problem with the car', 'വണ്ടിക്ക് പ്രശ്നം'), open: () => setIsIssueDialogOpen(true) },
                 ].map((o) => (
                   <button

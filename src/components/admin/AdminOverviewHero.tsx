@@ -181,7 +181,7 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
   if (p.pendingExpensesCount)
     attention.push({
       text: `${p.pendingExpensesCount} expense(s) waiting for approval (${inr(p.pendingExpensesTotal)})`,
-      href: '/admin/reports?tab=expenses',
+      href: '/admin/requests',
       tone: 'info',
     });
   if (p.openIssuesCount)
