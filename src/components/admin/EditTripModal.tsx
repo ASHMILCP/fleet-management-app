@@ -455,7 +455,7 @@ export const EditTripModal: React.FC<EditTripModalProps> = ({
       <form onSubmit={handleSubmit} className="space-y-4">
         <ScanButton
           formType={isUber ? 'uber_summary' : 'income'}
-          allowGallery={isUber}
+          allowGallery
           onScanned={(data: UberSummaryScanData | IncomeScanData) => {
             const filled = new Set<string>();
             if ('earnings' in data) {

@@ -290,7 +290,7 @@ export const RegulariseDayDialog: React.FC<RegulariseDayDialogProps> = ({
               : (d) => handleOdoScanned(d as OdometerScanData)
           }
           primaryScanLabel={dutyType === 'uber' ? 'Scan Uber Summary' : 'Scan End Meter'}
-          allowGallery={dutyType === 'uber'}
+          allowGallery
           secondaryScan={
             dutyType === 'uber'
               ? {

@@ -39,7 +39,8 @@ export function ScanButton<T extends ScanFormType = ScanFormType>({
   hasScannedValues = false,
   resetKey,
   primaryScanLabel,
-  allowGallery = false,
+  // Photo gallery upload is offered on every form (a bill or screenshot already on the phone)
+  allowGallery = true,
   secondaryScan,
   onFallbackToManual,
 }: ScanButtonProps<T>) {
@@ -245,7 +246,7 @@ export function ScanButton<T extends ScanFormType = ScanFormType>({
                 className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-all disabled:opacity-60"
               >
                 <Upload className="w-4 h-4" />
-                <span>Upload Screenshot</span>
+                <span>{L('Choose from gallery', 'ഗാലറിയിൽ നിന്ന് എടുക്കുക')}</span>
               </button>
             )}
 
