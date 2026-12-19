@@ -18,6 +18,8 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { ApplyLeaveDialog } from '@/components/driver/ApplyLeaveDialog';
+import { NightRentDialog } from '@/components/admin/NightRentDialog';
+import { fetchRentals, VehicleRental } from '@/lib/rentals/types';
 import { RegulariseDayDialog } from '@/components/driver/RegulariseDayDialog';
 import { createClient } from '@/lib/supabase/client';
 import {
@@ -102,6 +104,11 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
   const [formNotes, setFormNotes] = useState<string>('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  // Night rent (admin only): car rented to another driver, company income
+  const [rentals, setRentals] = useState<VehicleRental[]>([]);
+  const [rentDialogOpen, setRentDialogOpen] = useState(false);
+  const [editingRental, setEditingRental] = useState<VehicleRental | null>(null);
+  const [rentTick, setRentTick] = useState(0);
 
   const loadCalendarData = useCallback(async () => {
     setIsLoading(true);
@@ -573,6 +580,28 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
       alive = false;
     };
   }, [isAdmin, viewMonth]);
+  useEffect(() => {
+    if (!isAdmin) return;
+    const [y, m] = viewMonth.split('-').map(Number);
+    const last = new Date(y, m, 0).getDate();
+    let alive = true;
+    fetchRentals(`${viewMonth}-01`, `${viewMonth}-${String(last).padStart(2, '0')}`).then((rows) => {
+      if (alive) setRentals(rows);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [isAdmin, viewMonth, rentTick]);
+  const rentByDate = useMemo(() => {
+    const m = new Map<string, VehicleRental[]>();
+    for (const r of rentals) {
+      if (r.status !== 'approved') continue;
+      m.set(r.rental_date, [...(m.get(r.rental_date) || []), r]);
+    }
+    return m;
+  }, [rentals]);
+  const monthRentTotal = useMemo(() => rentals.filter((r) => r.status === 'approved').reduce((a, r) => a + Number(r.amount || 0), 0), [rentals]);
+
   const isLockedDate = (d: string | null) => Boolean(d && lockedMonths.has(d.slice(0, 7)));
 
   const handleOpenDate = (dateStr: string) => {
@@ -864,8 +893,10 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                 {isAdmin && (
                   <Tile
                     label="Income"
-                    value={formatCurrencyINR(monthSummary.totalRevenue + uberIncome).replace('.00', '')}
-                    note={`Navy ${formatCurrencyINR(monthSummary.totalRevenue).replace('.00', '')} · Uber ${formatCurrencyINR(uberIncome).replace('.00', '')}`}
+                    value={formatCurrencyINR(monthSummary.totalRevenue + uberIncome + monthRentTotal).replace('.00', '')}
+                    note={`Navy ${formatCurrencyINR(monthSummary.totalRevenue).replace('.00', '')} · Uber ${formatCurrencyINR(uberIncome).replace('.00', '')}${
+                      monthRentTotal > 0 ? ` · Night rent ${formatCurrencyINR(monthRentTotal).replace('.00', '')}` : ''
+                    }`}
                     tone="bg-emerald-50/70 border-emerald-200"
                   />
                 )}
@@ -911,6 +942,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
             <span>⛽ Fuel</span>
             <span>🔧 Service</span>
             {isAdmin && <span>💸 Expense claim</span>}
+            {isAdmin && <span>🌙 Night rent</span>}
             <span>⚠️ Something missing</span>
             <span className="text-[11px] text-slate-400 sm:ml-auto">
               {isAdmin ? 'Tap a day to see everything and make changes' : 'Tap a day to apply leave or regularise'}
@@ -1036,11 +1068,14 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                     )}
 
                     {/* Small icons: what else happened that day */}
-                    {(ex?.fuel || ex?.service || (isAdmin && ex?.expensePending) || missingEarnings || missingReading) ? (
+                    {(ex?.fuel || ex?.service || (isAdmin && ex?.expensePending) || (isAdmin && rentByDate.has(dateStr)) || missingEarnings || missingReading) ? (
                       <div className="mt-auto flex flex-wrap items-center gap-1 text-[11px] leading-none">
                         {ex?.fuel ? <span title={`Fuel ${rs(ex.fuel)}`}>⛽</span> : null}
                         {ex?.service ? <span title={`Service ${rs(ex.service)}`}>🔧</span> : null}
                         {isAdmin && ex?.expensePending ? <span title={`Expense claim ${rs(ex.expensePending)} waiting`}>💸</span> : null}
+                        {isAdmin && rentByDate.has(dateStr) ? (
+                          <span title={`Night rent ${rs(rentByDate.get(dateStr)!.reduce((a, r) => a + Number(r.amount || 0), 0))}`}>🌙</span>
+                        ) : null}
                         {missingEarnings || missingReading ? (
                           <span title={missingEarnings ? 'Uber earnings missing' : 'No odometer reading'}>⚠️</span>
                         ) : null}
@@ -1114,6 +1149,47 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                   )}
                   {info?.hasOverride && (
                     <div className="text-xs font-semibold mt-1">Set by admin on the calendar.</div>
+                  )}
+                </div>
+
+                {/* Night rent on this day (company income, not driver pay) */}
+                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-indigo-900">🌙 Night rent</span>
+                    {activeDate <= todayIST && !isLockedDate(activeDate) && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setEditingRental(null);
+                          setRentDialogOpen(true);
+                        }}
+                      >
+                        + Add
+                      </Button>
+                    )}
+                  </div>
+                  {(rentByDate.get(activeDate) || []).length === 0 ? (
+                    <p className="text-xs text-indigo-800/80">Car not rented out this night.</p>
+                  ) : (
+                    (rentByDate.get(activeDate) || []).map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => {
+                          setEditingRental(r);
+                          setRentDialogOpen(true);
+                        }}
+                        className="w-full text-left flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-indigo-100 hover:border-indigo-300"
+                      >
+                        <span className="text-xs font-semibold text-slate-700">
+                          {r.renter_name || 'Renter'}
+                          {r.km ? ` · ${r.km} km` : ''}
+                        </span>
+                        <span className="text-sm font-extrabold text-indigo-900">{formatCurrencyINR(Number(r.amount || 0))}</span>
+                      </button>
+                    ))
                   )}
                 </div>
 
@@ -1544,6 +1620,18 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
             onSubmitted={() => loadCalendarData()}
           />
         </>
+      )}
+      {isAdmin && (
+        <NightRentDialog
+          isOpen={rentDialogOpen}
+          editing={editingRental}
+          defaultDate={activeDate || undefined}
+          onClose={() => {
+            setRentDialogOpen(false);
+            setEditingRental(null);
+          }}
+          onSaved={() => setRentTick((t) => t + 1)}
+        />
       )}
     </div>
   );

@@ -372,11 +372,20 @@ export async function computeAccountsDashboard(params: {
       .lte('log_date', bounds.monthEnd),
     admin
       .from('duty_sessions')
-      .select('id, driver_id, vehicle_id, duty_type, start_time, end_time, status')
+      .select('id, driver_id, vehicle_id, duty_type, start_time, end_time')
       .gte('start_time', `${sixMonthStart}T00:00:00+05:30`),
     admin.from('driver_advances').select('*'),
     admin.from('payroll_runs').select('*'),
   ]);
+  // Night rent km (renter pays fuel): left out of our fuel cost per km
+  const rentalsRes = await admin
+    .from('vehicle_rentals')
+    .select('vehicle_id, rental_date, km, status')
+    .eq('status', 'approved')
+    .gte('rental_date', bounds.monthStart)
+    .lte('rental_date', bounds.monthEnd);
+  const monthRentals: Array<{ vehicle_id: string | null; rental_date: string; km: number | null }> =
+    !rentalsRes.error && Array.isArray(rentalsRes.data) ? (rentalsRes.data as any[]) : [];
 
   if (isMissingRelation(catRes.error) || isMissingRelation(allTxnRes.error)) {
     return {
@@ -480,6 +489,7 @@ export async function computeAccountsDashboard(params: {
   let navyIncome = 0;
   let uberIncome = 0;
   let otherIncome = 0;
+  let rentIncome = 0;
 
   const expenseCatTotals = new Map<
     string,
@@ -522,6 +532,8 @@ export async function computeAccountsDashboard(params: {
         navyIncome = round2(navyIncome + amt);
       } else if (catName === 'Uber Earnings' || catName === 'Uber Incentive') {
         uberIncome = round2(uberIncome + amt);
+      } else if (catName === 'Vehicle Rent') {
+        rentIncome = round2(rentIncome + amt);
       } else {
         otherIncome = round2(otherIncome + amt);
       }
@@ -583,6 +595,9 @@ export async function computeAccountsDashboard(params: {
     .filter((o) => o.log_date < bounds.monthStart && (vehicleId === 'ALL' || o.vehicle_id === vehicleId))
     .sort((a, b) => (a.log_date < b.log_date ? 1 : -1))[0];
   const fuelWindow = fuelPerKmWindow({
+    rentalKm: monthRentals
+      .filter((r) => Number(r.km || 0) > 0 && (vehicleId === 'ALL' || r.vehicle_id === vehicleId))
+      .map((r) => ({ date: r.rental_date, km: Number(r.km || 0) })),
     periodReadings: periodReadings.map((o) => ({
       log_date: o.log_date,
       opening_odometer: o.opening_odometer,
@@ -609,7 +624,8 @@ export async function computeAccountsDashboard(params: {
     if (driverId !== 'ALL' && s.driver_id !== driverId) continue;
     const dIST = getDateISTFromTimestamp(s.start_time);
     if (dIST < bounds.monthStart || dIST > bounds.monthEnd) continue;
-    if (s.status !== 'COMPLETED' && s.duty_type !== 'NAVY') continue;
+    // duty_sessions has no status column: a finished shift is one with an end time
+    if (!s.end_time && s.duty_type !== 'NAVY') continue;
     const k = `${s.driver_id}|${dIST}`;
     const prev = workedDayDriverType.get(k);
     if (s.duty_type === 'NAVY' || prev?.type === 'NAVY') {
@@ -915,7 +931,7 @@ export async function computeAccountsDashboard(params: {
     })
   );
 
-  const shareTotal = round2(navyIncome + uberIncome + otherIncome);
+  const shareTotal = round2(navyIncome + uberIncome + otherIncome + rentIncome);
 
   return {
     tableMissing: false,
@@ -989,10 +1005,12 @@ export async function computeAccountsDashboard(params: {
         navy: navyIncome,
         uber: uberIncome,
         other: otherIncome,
+        rent: rentIncome,
         total: shareTotal,
         navyPct: shareTotal > 0 ? round2((navyIncome / shareTotal) * 100) : 0,
         uberPct: shareTotal > 0 ? round2((uberIncome / shareTotal) * 100) : 0,
         otherPct: shareTotal > 0 ? round2((otherIncome / shareTotal) * 100) : 0,
+        rentPct: shareTotal > 0 ? round2((rentIncome / shareTotal) * 100) : 0,
       },
     },
     contextHelpers: {
@@ -1041,7 +1059,7 @@ export async function computeAccountsReport(params: {
       .lte('log_date', endDate),
     admin
       .from('duty_sessions')
-      .select('id, driver_id, vehicle_id, duty_type, start_time, end_time, status')
+      .select('id, driver_id, vehicle_id, duty_type, start_time, end_time')
       .gte('start_time', `${startDate}T00:00:00+05:30`),
     admin.from('driver_advances').select('*').order('advance_date', { ascending: true }),
   ]);

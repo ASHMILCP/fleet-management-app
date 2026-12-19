@@ -23,6 +23,8 @@ import {
 import { getTodayDateIST, formatDateIST, formatTimeIST, formatDateTimeIST, formatCurrencyINR } from '@/lib/timezone';
 import { computeVehicleServiceStatus, DEFAULT_20K_SERVICE_COST } from '@/lib/service';
 import { fuelPerKmWindow } from '@/lib/fuelEfficiency';
+import { NightRentDialog } from '@/components/admin/NightRentDialog';
+import { fetchRentals, RENT_LABEL, sumRentals, VehicleRental } from '@/lib/rentals/types';
 import {
   exportToExcel,
   exportWorkingHoursToExcel,
@@ -140,6 +142,10 @@ export default function AdminReportsPage() {
 
   // Report datasets
   const [reportItems, setReportItems] = useState<DetailedReportItem[]>([]);
+  // Night rent (car rented to another driver): company income, renter pays fuel
+  const [rentals, setRentals] = useState<VehicleRental[]>([]);
+  const [isRentDialogOpen, setIsRentDialogOpen] = useState(false);
+  const [editingRental, setEditingRental] = useState<VehicleRental | null>(null);
   const [workingHoursItems, setWorkingHoursItems] = useState<DutySessionReportItem[]>([]);
   const [rawOdometerLogs, setRawOdometerLogs] = useState<VehicleOdometerLog[]>([]);
   const [rawFuelLogs, setRawFuelLogs] = useState<FuelLog[]>([]);
@@ -174,7 +180,7 @@ export default function AdminReportsPage() {
       setDrivers(currentDrivers);
       setCompanies(currentCompanies);
 
-      const [tripData, hoursData, loginsData, allOdoLogs, allFuelLogs, allServiceLogs, allExpenses, allIssues] = await Promise.all([
+      const [tripData, hoursData, loginsData, allOdoLogs, allFuelLogs, allServiceLogs, allExpenses, allIssues, periodRentals] = await Promise.all([
         FleetStore.fetchDetailedReportsAsync(filterCriteria),
         FleetStore.fetchWorkingHoursReportsAsync(filterCriteria),
         FleetStore.fetchLoginAuditsAsync(filterCriteria),
@@ -183,11 +189,48 @@ export default function AdminReportsPage() {
         FleetStore.fetchServiceLogsAsync(),
         FleetStore.fetchDriverExpensesAsync(),
         FleetStore.fetchServiceIssuesAsync(),
+        fetchRentals(startDate, endDate),
       ]);
 
       const currentVehicles = FleetStore.getVehicles();
       setVehicles(currentVehicles);
-      setReportItems(groupDailyUberReportItems(tripData));
+      setRentals(periodRentals);
+      // Night rent rows belong to the company, not a driver or a Navy/Uber shift:
+      // shown only when the view is not filtered to one driver, duty type or company.
+      const showRent = selectedDriverId === 'ALL' && selectedDutyType === 'ALL' && selectedCompanyId === 'ALL';
+      const vehRegById = new Map(currentVehicles.map((v) => [v.id, v.registration_number]));
+      const rentItems: DetailedReportItem[] = showRent
+        ? periodRentals.map((r) => ({
+            id: `rent-${r.id}`,
+            vehicle_id: r.vehicle_id || undefined,
+            vehicle_reg: (r.vehicle_id && vehRegById.get(r.vehicle_id)) || undefined,
+            trip_date: r.rental_date,
+            driver_name: r.renter_name ? `Renter: ${r.renter_name}` : 'Renter',
+            driver_phone: r.renter_phone || undefined,
+            company_name: RENT_LABEL,
+            trip_type: 'ONE_SIDE',
+            one_side_km: 0,
+            multiplier: 1,
+            total_km: 0,
+            billing_rate_per_km: 0,
+            earnings: Number(r.amount || 0),
+            uber_rent_amount: 0,
+            fuel_amount: 0,
+            net_profit: Number(r.amount || 0),
+            created_at: r.created_at || `${r.rental_date}T20:00:00+05:30`,
+            notes: [
+              r.km ? `Renter drove ${r.km} km (renter paid fuel)` : 'Renter paid fuel',
+              r.payment_method ? `Paid by ${r.payment_method}` : '',
+              r.notes || '',
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          }))
+        : [];
+      const merged = [...groupDailyUberReportItems(tripData), ...rentItems].sort((a, b) =>
+        a.trip_date !== b.trip_date ? (a.trip_date < b.trip_date ? 1 : -1) : String(b.created_at).localeCompare(String(a.created_at))
+      );
+      setReportItems(merged);
       setWorkingHoursItems(hoursData);
       setRawOdometerLogs(allOdoLogs);
       setRawFuelLogs(allFuelLogs);
@@ -241,7 +284,17 @@ export default function AdminReportsPage() {
     };
   }, [filterCriteria]);
 
+  const openRentalFor = (item: DetailedReportItem) => {
+    const r = rentals.find((x) => `rent-${x.id}` === item.id) || null;
+    setEditingRental(r);
+    setIsRentDialogOpen(true);
+  };
+
   const handleOpenEditEntry = (item: DetailedReportItem) => {
+    if (item.id.startsWith('rent-')) {
+      openRentalFor(item);
+      return;
+    }
     if (item.child_items && item.child_items.length > 0) {
       if (item.child_items.length === 1) {
         setEditingItem(item.child_items[0]);
@@ -266,6 +319,10 @@ export default function AdminReportsPage() {
   };
 
   const handleDeleteEntry = async (item: DetailedReportItem) => {
+    if (item.id.startsWith('rent-')) {
+      openRentalFor(item); // delete is inside the night rent dialog (with confirm)
+      return;
+    }
     if (item.child_items && item.child_items.length > 1) {
       if (
         !confirm(
@@ -368,6 +425,11 @@ export default function AdminReportsPage() {
         }
         return sum;
       }, 0),
+    [reportItems]
+  );
+  const rentTotals = useMemo(() => sumRentals(rentals), [rentals]);
+  const rentIncomeTotal = useMemo(
+    () => reportItems.filter((i) => i.company_name === RENT_LABEL).reduce((s, i) => s + Number(i.earnings || 0), 0),
     [reportItems]
   );
   const totalFuel = useMemo(
@@ -637,6 +699,9 @@ export default function AdminReportsPage() {
           .sort((a, b) => (a.log_date < b.log_date ? 1 : -1))[0]
       : undefined;
     return fuelPerKmWindow({
+      rentalKm: rentals
+        .filter((r) => r.status === 'approved' && Number(r.km || 0) > 0 && (selectedVehicleId === 'ALL' || r.vehicle_id === selectedVehicleId))
+        .map((r) => ({ date: r.rental_date, km: Number(r.km || 0) })),
       periodReadings: odometerRows.map((r) => ({ log_date: r.log_date, daily_km: r.daily_km, opening_odometer: r.opening_odometer })),
       previousReadingDate: prev?.log_date || null,
       fuel: periodFuelLogsAllTypes
@@ -649,12 +714,12 @@ export default function AdminReportsPage() {
   const fuelWindowAll = useMemo(
     () => fuelWindowFor('ALL'),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [odometerRows, rawOdometerLogs, periodFuelLogsAllTypes, startDate, endDate, selectedVehicleId]
+    [odometerRows, rawOdometerLogs, periodFuelLogsAllTypes, startDate, endDate, selectedVehicleId, rentals]
   );
   const fuelWindowSelected = useMemo(
     () => (selectedFuelType === 'ALL' ? fuelWindowAll : fuelWindowFor(selectedFuelType)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedFuelType, fuelWindowAll, odometerRows, rawOdometerLogs, periodFuelLogsAllTypes, startDate, endDate, selectedVehicleId]
+    [selectedFuelType, fuelWindowAll, odometerRows, rawOdometerLogs, periodFuelLogsAllTypes, startDate, endDate, selectedVehicleId, rentals]
   );
   const odometerAvgCostPerKm = fuelWindowSelected.perKm;
   const avgCostPerKm = fuelWindowAll.perKm;
@@ -1083,6 +1148,13 @@ export default function AdminReportsPage() {
                 [
                   ['Uber earnings', () => setIsUberDialogOpen(true)],
                   [
+                    'Night rent',
+                    () => {
+                      setEditingRental(null);
+                      setIsRentDialogOpen(true);
+                    },
+                  ],
+                  [
                     'Odometer reading',
                     () => {
                       setEditingOdometerLog(null);
@@ -1444,7 +1516,7 @@ export default function AdminReportsPage() {
           : 0;
         const runningCosts = totalFuel + uberRentTotal + periodService;
         const net = periodDriverPay !== null ? totalEarnings - runningCosts - periodDriverPay : null;
-        const otherIncome = totalEarnings - navyRevenueTotal - uberEarningsTotal;
+        const otherIncome = totalEarnings - navyRevenueTotal - uberEarningsTotal - rentIncomeTotal;
         const odoKm = selectedDutyType === 'NAVY' || selectedCompanyId === 'NAVY' ? 0 : odometerTotalKm;
         const tiles: Array<{ label: string; value: string; note: string; tone?: string }> = [
           {
@@ -1452,6 +1524,7 @@ export default function AdminReportsPage() {
             value: formatCurrencyINR(totalEarnings),
             note:
               `Navy ${formatCurrencyINR(navyRevenueTotal)} · Uber ${formatCurrencyINR(uberEarningsTotal)}` +
+              (rentIncomeTotal > 0 ? ` · Night rent ${formatCurrencyINR(rentIncomeTotal)}` : '') +
               (otherIncome > 0.5 ? ` · Old trips ${formatCurrencyINR(otherIncome)}` : ''),
           },
           {
@@ -1487,7 +1560,9 @@ export default function AdminReportsPage() {
             value: odoKm > 0 ? `${odoKm.toFixed(0)} km` : '—',
             note:
               odoKm > 0
-                ? 'From odometer readings'
+                ? rentTotals.km > 0
+                  ? `From odometer readings · ${rentTotals.km.toFixed(0)} km by renters`
+                  : 'From odometer readings'
                 : selectedDutyType === 'NAVY' || selectedCompanyId === 'NAVY'
                 ? 'Navy shifts have no odometer readings'
                 : 'No odometer readings in this period',
@@ -1497,7 +1572,8 @@ export default function AdminReportsPage() {
             value: odoKm > 0 && fuelWindowAll.perKm > 0 ? formatCurrencyINR(fuelWindowAll.perKm) : '—',
             note:
               odoKm > 0
-                ? `${formatCurrencyINR(fuelWindowAll.fuelInWindow)} fuel between readings ÷ ${fuelWindowAll.km.toFixed(0)} km` +
+                ? `${formatCurrencyINR(fuelWindowAll.fuelInWindow)} fuel between readings ÷ ${fuelWindowAll.ourKm.toFixed(0)} km` +
+                  (fuelWindowAll.rentalKm > 0 ? ` (renter km ${fuelWindowAll.rentalKm.toFixed(0)} left out)` : '') +
                   (fuelWindowAll.fuelOutside > 0 ? ` · ${formatCurrencyINR(fuelWindowAll.fuelOutside)} outside not counted` : '')
                 : 'Needs odometer readings',
           },
@@ -1726,7 +1802,11 @@ export default function AdminReportsPage() {
                           {item.vehicle_reg || <span className="text-slate-400">-</span>}
                         </td>
                         <td className="py-3.5 px-4 text-slate-800 font-medium">
-                          {item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
+                          {item.company_name === RENT_LABEL ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-indigo-700 text-white text-xs font-bold">
+                              <span>NIGHT RENT</span>
+                            </span>
+                          ) : item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-blue-700 text-white text-xs font-bold">
                               <span>NAVY</span>
                               <span className="font-normal text-[10px] text-blue-200">
@@ -1768,7 +1848,11 @@ export default function AdminReportsPage() {
                           )}
                         </td>
                         <td className="py-3.5 px-4">
-                          {item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
+                          {item.company_name === RENT_LABEL ? (
+                            <Badge variant="purple" size="sm">
+                              COMPANY INCOME
+                            </Badge>
+                          ) : item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
                             <div className="flex flex-col gap-1 items-start">
                               <Badge variant="info" size="sm">
                                 NAVY CONTRACT
@@ -1941,7 +2025,11 @@ export default function AdminReportsPage() {
                           <div className="text-[11px] text-slate-400 font-mono">{item.driver_phone}</div>
                         )}
                       </div>
-                      {item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
+                      {item.company_name === RENT_LABEL ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-indigo-700 text-white text-xs font-bold">
+                              <span>NIGHT RENT</span>
+                            </span>
+                          ) : item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
                         <Badge variant="info" size="sm">
                           NAVY CONTRACT
                         </Badge>
@@ -1970,7 +2058,11 @@ export default function AdminReportsPage() {
 
                     <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-200/60">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        {item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
+                        {item.company_name === RENT_LABEL ? (
+                            <Badge variant="purple" size="sm">
+                              COMPANY INCOME
+                            </Badge>
+                          ) : item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
                           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-blue-700 text-white text-xs font-bold">
                             <span>NAVY</span>
                             <span className="font-normal text-[10px] text-blue-200">
@@ -3444,6 +3536,15 @@ export default function AdminReportsPage() {
       )}
 
       {/* UBER EARNINGS LOGGING MODAL FOR ADMIN */}
+      <NightRentDialog
+        isOpen={isRentDialogOpen}
+        editing={editingRental}
+        onClose={() => {
+          setIsRentDialogOpen(false);
+          setEditingRental(null);
+        }}
+        onSaved={() => refreshReportData()}
+      />
       <AddUberEarningsDialog
         mode="ADMIN"
         isOpen={isUberDialogOpen}

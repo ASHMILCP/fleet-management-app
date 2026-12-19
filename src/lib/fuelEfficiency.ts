@@ -15,7 +15,16 @@
 export type ReadingLike = { log_date: string; daily_km?: number | null; opening_odometer?: number | null };
 export type FuelLike = { date: string; amount: number };
 
+/**
+ * Night rent: when the car is rented out, the renter pays for fuel. Those km are still on the
+ * odometer (they count for distance and service), but they are taken OUT of our fuel cost per km.
+ * A rental that starts on day D shows up in the next reading, so it counts if D is inside
+ * [windowStart, windowEnd).
+ */
+export type RentalKmLike = { date: string; km: number };
+
 export function fuelPerKmWindow(params: {
+  rentalKm?: RentalKmLike[];
   periodReadings: ReadingLike[];
   previousReadingDate?: string | null;
   fuel: FuelLike[];
@@ -28,7 +37,7 @@ export function fuelPerKmWindow(params: {
   const totalFuel = params.fuel.filter((f) => inPeriod(f.date)).reduce((s, f) => s + Number(f.amount || 0), 0);
 
   if (!readings.length || km <= 0) {
-    return { km: 0, fuelInWindow: 0, fuelOutside: totalFuel, perKm: 0, windowStart: null as string | null, windowEnd: null as string | null };
+    return { km: 0, rentalKm: 0, ourKm: 0, fuelInWindow: 0, fuelOutside: totalFuel, perKm: 0, windowStart: null as string | null, windowEnd: null as string | null };
   }
 
   const first = readings[0];
@@ -41,11 +50,18 @@ export function fuelPerKmWindow(params: {
     .filter((f) => inPeriod(f.date) && f.date >= windowStart && f.date <= windowEnd)
     .reduce((s, f) => s + Number(f.amount || 0), 0);
 
+  const rentalKm = (params.rentalKm || [])
+    .filter((r) => r.date >= windowStart && r.date < windowEnd)
+    .reduce((s, r) => s + Number(r.km || 0), 0);
+  const ourKm = Math.max(0, km - rentalKm);
+
   return {
     km,
+    rentalKm: Math.round(rentalKm * 10) / 10,
+    ourKm: Math.round(ourKm * 10) / 10,
     fuelInWindow: Math.round(fuelInWindow * 100) / 100,
     fuelOutside: Math.round((totalFuel - fuelInWindow) * 100) / 100,
-    perKm: km > 0 ? Math.round((fuelInWindow / km) * 100) / 100 : 0,
+    perKm: ourKm > 0 ? Math.round((fuelInWindow / ourKm) * 100) / 100 : 0,
     windowStart,
     windowEnd,
   };

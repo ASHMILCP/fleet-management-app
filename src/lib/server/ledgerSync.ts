@@ -7,7 +7,8 @@ export type LedgerSourceTable =
   | 'uber_earnings_cash'
   | 'navy_duty_day'
   | 'vehicle_service_logs'
-  | 'driver_expenses';
+  | 'driver_expenses'
+  | 'vehicle_rentals';
 
 async function getCategoryId(name: string, kind: 'income' | 'expense'): Promise<string | null> {
   const admin = createAdminClient();
@@ -439,6 +440,62 @@ export async function syncDriverExpenseToLedger(expenseId: string) {
       source_id: exp.id,
       notes: exp.note || 'Approved driver expense',
       created_by: exp.driver_id || null,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'source_table,source_id' }
+  );
+}
+
+
+/**
+ * Night rent (vehicle rented to another driver) -> company income in the ledger.
+ * Category "Vehicle Rent" (income). Money goes to Cash / UPI / Bank by how the renter paid.
+ * Void or deleted rentals are voided in the ledger.
+ */
+export async function syncRentalToLedger(rentalId: string) {
+  const admin = createAdminClient();
+  const { data: r, error } = await admin.from('vehicle_rentals').select('*').eq('id', rentalId).maybeSingle();
+  if (error) return;
+  if (!r || r.status !== 'approved') {
+    await voidLedgerBySource({
+      sourceTable: 'vehicle_rentals',
+      sourceId: rentalId,
+      reason: !r ? 'Night rent deleted' : `Night rent status: ${r.status}`,
+    });
+    return;
+  }
+
+  let catId = await getCategoryId('Vehicle Rent', 'income');
+  if (!catId) {
+    const { data: created } = await admin
+      .from('account_categories')
+      .insert({ name: 'Vehicle Rent', kind: 'income', group: 'Vehicle Rental', is_system: true })
+      .select('id')
+      .single();
+    catId = created?.id || null;
+  }
+  if (!catId) return;
+
+  const method = String(r.payment_method || 'cash').toLowerCase();
+  const accType = method === 'upi' ? 'upi' : method === 'bank' ? 'bank' : 'cash';
+  const toAccId = (await resolveMoneyAccountId(accType)) || (await resolveMoneyAccountId('cash'));
+  const who = [r.renter_name, r.renter_phone].filter(Boolean).join(', ');
+
+  await admin.from('account_transactions').upsert(
+    {
+      txn_date: r.rental_date,
+      kind: 'income',
+      category_id: catId,
+      amount: Number(Number(r.amount || 0).toFixed(2)),
+      to_account_id: toAccId,
+      vehicle_id: r.vehicle_id || null,
+      driver_id: null,
+      payment_method: accType === 'upi' ? 'UPI' : accType === 'bank' ? 'Bank' : 'Cash',
+      status: 'posted',
+      void_reason: null,
+      source_table: 'vehicle_rentals',
+      source_id: r.id,
+      notes: `Night rent${who ? ` – ${who}` : ''}${r.km ? ` · ${r.km} km` : ''}${r.notes ? ` · ${r.notes}` : ''}`,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'source_table,source_id' }

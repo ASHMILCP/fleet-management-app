@@ -113,6 +113,8 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
   const unit = dash?.perUnit;
   const navyPct = share?.total ? Math.max(0, Math.min(100, share.navyPct)) : 0;
   const uberPct = share?.total ? Math.max(0, Math.min(100 - navyPct, share.uberPct)) : 0;
+  const rentPct = share?.total ? Math.max(0, Math.min(100 - navyPct - uberPct, share.rentPct || 0)) : 0;
+  const rentAmt = Number(share?.rent || 0);
   const salaryPct = top?.payrollExpense ? (top.salaryExpense / top.payrollExpense) * 100 : 0;
 
   // Mid-month, count only the salary earned so far (income is only month-to-date too).
@@ -267,11 +269,12 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
             </div>
             <div
               role="img"
-              aria-label={`Income ${inr(share?.total)}: Navy ${inr(share?.navy)}, Uber ${inr(share?.uber)}`}
+              aria-label={`Income ${inr(share?.total)}: Navy ${inr(share?.navy)}, Uber ${inr(share?.uber)}${rentAmt > 0 ? `, Night rent ${inr(rentAmt)}` : ''}`}
               className="flex h-4 rounded-lg overflow-hidden bg-fp-heroTile"
             >
               <div className="bg-fp-basic" style={{ width: `${navyPct}%` }} />
               <div className="bg-fp-incentive" style={{ width: `${uberPct}%` }} />
+              {rentPct > 0 && <div className="bg-indigo-400" style={{ width: `${rentPct}%` }} />}
             </div>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
               <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
@@ -285,6 +288,11 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
                   <span className="w-2 h-2 rounded-full bg-fp-incentive" /> Uber
                 </span>
                 <span className="text-lg font-bold">{inr(share?.uber)}</span>
+                {rentAmt > 0 && (
+                  <span className="flex items-center gap-1.5 text-[11px] text-fp-heroLabel">
+                    <span className="w-2 h-2 rounded-full bg-indigo-400" /> + Night rent {inr(rentAmt)}
+                  </span>
+                )}
               </div>
               <div className="bg-fp-heroTile rounded-fpTile p-3 flex flex-col gap-1">
                 <span className="text-xs text-fp-heroLabel">Fuel &amp; running costs</span>

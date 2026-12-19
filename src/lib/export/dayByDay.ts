@@ -14,6 +14,7 @@ export const DAY_BY_DAY_HEADERS = [
 ];
 
 const typeLabel = (item: DetailedReportItem): string => {
+  if (item.company_name === 'Night rent' || String(item.id || '').startsWith('rent-')) return 'Night rent (company income)';
   if (item.duty_type === 'NAVY' || item.company_name === 'Navy Contract') return 'Navy';
   if (item.company_name === 'Fuel Log (Direct)' || String(item.id || '').startsWith('fuel-')) return 'Fuel';
   if (item.company_name === 'Uber Daily KM') return 'Uber daily km';
