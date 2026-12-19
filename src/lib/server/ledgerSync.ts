@@ -481,23 +481,33 @@ export async function syncRentalToLedger(rentalId: string) {
   const toAccId = (await resolveMoneyAccountId(accType)) || (await resolveMoneyAccountId('cash'));
   const who = [r.renter_name, r.renter_phone].filter(Boolean).join(', ');
 
-  await admin.from('account_transactions').upsert(
-    {
-      txn_date: r.rental_date,
-      kind: 'income',
-      category_id: catId,
-      amount: Number(Number(r.amount || 0).toFixed(2)),
-      to_account_id: toAccId,
-      vehicle_id: r.vehicle_id || null,
-      driver_id: null,
-      payment_method: accType === 'upi' ? 'UPI' : accType === 'bank' ? 'Bank' : 'Cash',
-      status: 'posted',
-      void_reason: null,
-      source_table: 'vehicle_rentals',
-      source_id: r.id,
-      notes: `Night rent${who ? ` – ${who}` : ''}${r.km ? ` · ${r.km} km` : ''}${r.notes ? ` · ${r.notes}` : ''}`,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'source_table,source_id' }
-  );
+  const row = {
+    txn_date: r.rental_date,
+    kind: 'income',
+    category_id: catId,
+    amount: Number(Number(r.amount || 0).toFixed(2)),
+    to_account_id: toAccId,
+    vehicle_id: r.vehicle_id || null,
+    driver_id: null,
+    payment_method: accType === 'upi' ? 'UPI' : accType === 'bank' ? 'Bank' : 'Cash',
+    status: 'posted',
+    void_reason: null,
+    source_table: 'vehicle_rentals',
+    source_id: r.id,
+    notes: `Night rent${who ? ` – ${who}` : ''}${r.km ? ` · ${r.km} km` : ''}${r.notes ? ` · ${r.notes}` : ''}`,
+    updated_at: new Date().toISOString(),
+  };
+  // The (source_table, source_id) unique index is partial, which PostgREST upsert can't target,
+  // so update the existing ledger row if there is one, else insert.
+  const { data: existing } = await admin
+    .from('account_transactions')
+    .select('id')
+    .eq('source_table', 'vehicle_rentals')
+    .eq('source_id', r.id)
+    .limit(1)
+    .maybeSingle();
+  const res = existing?.id
+    ? await admin.from('account_transactions').update(row).eq('id', existing.id)
+    : await admin.from('account_transactions').insert(row);
+  if (res.error) console.warn('syncRentalToLedger:', res.error.message);
 }

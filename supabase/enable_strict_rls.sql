@@ -403,6 +403,9 @@ END $$;
 -- ------------------------------------------------------------------------------
 -- 5. Server-side trigger to keep vehicles.current_odometer synced safely under strict RLS
 -- ------------------------------------------------------------------------------
+-- vehicles needs updated_at for this trigger (see fix_vehicles_updated_at.sql)
+ALTER TABLE public.vehicles ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now();
+
 CREATE OR REPLACE FUNCTION public.fn_sync_vehicle_current_odometer()
 RETURNS TRIGGER
 LANGUAGE plpgsql
