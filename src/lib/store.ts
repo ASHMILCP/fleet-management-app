@@ -1981,6 +1981,8 @@ export class FleetStore {
               extra_minutes: d.extra_minutes !== undefined && d.extra_minutes !== null ? Number(d.extra_minutes) : undefined,
               extra_revenue: d.extra_revenue !== undefined && d.extra_revenue !== null ? Number(d.extra_revenue) : undefined,
               total_revenue: d.total_revenue !== undefined && d.total_revenue !== null ? Number(d.total_revenue) : undefined,
+              odometer_start: d.odometer_start !== undefined && d.odometer_start !== null ? Number(d.odometer_start) : null,
+              odometer_end: d.odometer_end !== undefined && d.odometer_end !== null ? Number(d.odometer_end) : null,
               notes: d.notes,
               created_at: d.created_at || d.start_time,
             }));
