@@ -7334,9 +7334,9 @@ export class FleetStore {
             if (error) throw new Error(error.message);
           } else if (item.kind === 'END_DUTY') {
             const p = item.payload || {};
+            // duty_sessions has no status column: a finished shift is one with end_time
             const coreUpd: Record<string, any> = {
               end_time: p.endTime,
-              status: 'COMPLETED',
               total_working_minutes: p.totalMinutes || 0,
               ...(p.totalKm !== undefined ? { total_km: p.totalKm } : {}),
               ...(p.notes ? { notes: p.notes } : {}),

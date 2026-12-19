@@ -69,9 +69,9 @@ export async function updateSession(request: NextRequest) {
   // Authoritative role & active check strictly from public.profiles (never fall back to mutable user_metadata.role)
   let { data: profile } = await supabase
     .from('profiles')
-    .select('role, status, is_active')
+    .select('role, status')
     .eq('id', user.id)
-    .maybeSingle();
+    .maybeSingle() as { data: { role?: string; status?: string; is_active?: boolean } | null };
 
   if (!profile) {
     // Fallback query if schema uses only status (without is_active) or only is_active (without status)

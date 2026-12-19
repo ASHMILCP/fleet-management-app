@@ -223,13 +223,10 @@ export async function PATCH(req: NextRequest) {
 
     const adminClient = createAdminClient();
     await Promise.all([
+      // profiles has only `status` (no is_active / updated_at columns)
       adminClient
         .from('profiles')
-        .update({
-          is_active: isActive,
-          status: isActive ? 'ACTIVE' : 'INACTIVE',
-          updated_at: new Date().toISOString(),
-        })
+        .update({ status: isActive ? 'ACTIVE' : 'INACTIVE' })
         .eq('id', id),
       adminClient
         .from('drivers')
