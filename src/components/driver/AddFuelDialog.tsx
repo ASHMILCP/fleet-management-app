@@ -20,6 +20,34 @@ interface AddFuelDialogProps {
   onFuelAdded?: () => void;
 }
 
+/**
+ * The lowest odometer a new fuel slip can have: the highest of
+ *  - the last saved daily reading before this date,
+ *  - the current shift's start odometer,
+ *  - any earlier fuel slip for this car (same day or before).
+ * Stops random numbers being typed at the fuel pump.
+ */
+function raiseFloor(
+  prev: PreviousOdometerResult | null,
+  vehicleId: string | undefined,
+  date: string,
+  shiftStartOdo: number | null | undefined,
+  editingId?: string
+): PreviousOdometerResult | null {
+  let best = prev;
+  const consider = (reading: number | null | undefined, d: string | null) => {
+    const r = Number(reading || 0);
+    if (r > 0 && (!best || r > best.reading)) best = { reading: r, date: d, source: 'PREVIOUS_LOG' };
+  };
+  consider(shiftStartOdo, date);
+  for (const f of FleetStore.getFuelLogs()) {
+    if (editingId && f.id === editingId) continue;
+    if (vehicleId && f.vehicle_id && f.vehicle_id !== vehicleId) continue;
+    if (f.log_date && f.log_date <= date) consider(f.odometer_reading, f.log_date);
+  }
+  return best;
+}
+
 export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
   driverId,
   editingFuel = null,
@@ -85,7 +113,7 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
       : getTodayDateIST();
     if (vehicleId) {
       FleetStore.getPreviousVehicleOdometerAsync(vehicleId, targetDate).then((prev) => {
-        setPreviousOdo(prev);
+        setPreviousOdo(raiseFloor(prev, vehicleId, targetDate, activeDuty?.odometer_start, editingFuel?.id));
       });
     }
   }, [isOpen, editingFuel, driverId]);
@@ -98,10 +126,10 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
     const vehicleId = activeDuty?.vehicle_id || driver?.assigned_vehicle_id || driverFromList?.assigned_vehicle_id;
     if (vehicleId) {
       FleetStore.getPreviousVehicleOdometerAsync(vehicleId, date).then((prev) => {
-        setPreviousOdo(prev);
+        setPreviousOdo(raiseFloor(prev, vehicleId, date, activeDuty?.odometer_start, editingFuel?.id));
       });
     }
-  }, [isOpen, date, driverId]);
+  }, [isOpen, date, driverId, editingFuel]);
 
   const parsedOdo = parseFloat(odometerReading);
   const jumpKm =
