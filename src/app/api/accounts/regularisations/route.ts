@@ -530,7 +530,7 @@ export async function PATCH(req: NextRequest) {
             odometer_start: Number(regReq.start_odometer),
             odometer_end: Number(regReq.end_odometer),
             total_km: totalKm,
-            status: 'COMPLETED',
+            session_date: regReq.work_date,
             source: 'regularised',
             regularisation_request_id: regReq.id,
             entry_source: regReq.entry_source || 'manual',
@@ -566,7 +566,7 @@ export async function PATCH(req: NextRequest) {
           odometer_start: Number(regReq.start_odometer),
           odometer_end: Number(regReq.end_odometer),
           total_km: totalKm,
-          status: 'COMPLETED',
+          session_date: regReq.work_date,
           source: 'regularised',
           regularisation_request_id: regReq.id,
           entry_source: regReq.entry_source || 'manual',
@@ -656,9 +656,9 @@ export async function PATCH(req: NextRequest) {
     }
 
     // Create trips & uber_earnings entries linked to this regularisation
-    const { data: comps } = await adminClient.from('companies').select('id, name, code');
+    const { data: comps } = await adminClient.from('companies').select('id, company_name');
     const uberComp = (comps || []).find((c: any) =>
-      String(c.name || '').toLowerCase().includes('uber')
+      String(c.company_name || '').toLowerCase().includes('uber')
     );
     const uberCompId = uberComp?.id || '9047dffb-994d-459f-a221-334cb5296a38';
 
@@ -667,7 +667,6 @@ export async function PATCH(req: NextRequest) {
         driver_id: regReq.driver_id,
         company_id: uberCompId,
         vehicle_id: vehicleId,
-        duty_session_id: finalSessionId,
         entered_km: totalKm,
         trip_type: 'TWO_SIDE',
         km_multiplier: 1,
@@ -723,7 +722,6 @@ export async function PATCH(req: NextRequest) {
           driver_id: regReq.driver_id,
           company_id: uberCompId,
           vehicle_id: vehicleId,
-          duty_session_id: finalSessionId,
           entered_km: 1,
           trip_type: 'TWO_SIDE',
           km_multiplier: 1,
