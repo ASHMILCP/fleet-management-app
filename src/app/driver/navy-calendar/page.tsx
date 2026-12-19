@@ -36,7 +36,7 @@ export default function DriverNavyCalendarPage() {
             </h1>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Your Navy, Uber, leave and LOP days. Tap a date to mark Navy duty.
+            Your Navy, Uber, leave and LOP days. Tap a day to apply leave or regularise a missed shift.
           </p>
         </div>
 

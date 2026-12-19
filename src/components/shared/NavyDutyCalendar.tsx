@@ -300,7 +300,11 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     }
     for (const o of odoLogs) {
       if (!inMonth(o.log_date)) continue;
-      if (vehOfDriver && o.vehicle_id && o.vehicle_id !== vehOfDriver) continue;
+      // Show only km this driver drove: a reading saved by another driver is not his,
+      // even in the same car (and a driver with no car of his own must not see the fleet's km).
+      if (who && o.driver_id && o.driver_id !== who) continue;
+      if (who && !o.driver_id && (!vehOfDriver || (o.vehicle_id && o.vehicle_id !== vehOfDriver))) continue;
+      if (!who && vehOfDriver && o.vehicle_id && o.vehicle_id !== vehOfDriver) continue;
       const v = get(o.log_date);
       v.km += Number(o.daily_km || 0);
       v.hasReading = true;

@@ -82,7 +82,7 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
     const activeDuty = FleetStore.getActiveDutySession(driverId);
     const driver = FleetStore.getCurrentUser();
     const driverFromList = FleetStore.getDrivers().find((d) => d.id === driverId);
-    const vehicleId = activeDuty?.vehicle_id || driver?.assigned_vehicle_id || driverFromList?.assigned_vehicle_id;
+    const vehicleId = activeDuty?.vehicle_id || driver?.assigned_vehicle_id || driverFromList?.assigned_vehicle_id || FleetStore.getActiveVehicles()[0]?.id; // same car the dashboard shows
 
     if (editingFuel) {
       setFuelType(editingFuel.fuel_type || 'CNG');
@@ -123,7 +123,7 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
     const activeDuty = FleetStore.getActiveDutySession(driverId);
     const driver = FleetStore.getCurrentUser();
     const driverFromList = FleetStore.getDrivers().find((d) => d.id === driverId);
-    const vehicleId = activeDuty?.vehicle_id || driver?.assigned_vehicle_id || driverFromList?.assigned_vehicle_id;
+    const vehicleId = activeDuty?.vehicle_id || driver?.assigned_vehicle_id || driverFromList?.assigned_vehicle_id || FleetStore.getActiveVehicles()[0]?.id; // same car the dashboard shows
     if (vehicleId) {
       FleetStore.getPreviousVehicleOdometerAsync(vehicleId, date).then((prev) => {
         setPreviousOdo(raiseFloor(prev, vehicleId, date, activeDuty?.odometer_start, editingFuel?.id));
@@ -199,7 +199,7 @@ export const AddFuelDialog: React.FC<AddFuelDialogProps> = ({
       const activeDuty = FleetStore.getActiveDutySession(driverId);
       const driver = FleetStore.getCurrentUser();
       const driverFromList = FleetStore.getDrivers().find((d) => d.id === driverId);
-      const vehicleId = activeDuty?.vehicle_id || driver?.assigned_vehicle_id || driverFromList?.assigned_vehicle_id || undefined;
+      const vehicleId = activeDuty?.vehicle_id || driver?.assigned_vehicle_id || driverFromList?.assigned_vehicle_id || FleetStore.getActiveVehicles()[0]?.id || undefined;
 
       const safeTime = time ? (time.length === 5 ? `${time}:00` : time) : getCurrentTime24IST();
       const safeDate = date || getTodayDateIST();

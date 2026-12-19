@@ -359,6 +359,8 @@ export function calculateMonthlyPayFromRows(params: {
   viewMode?: 'admin' | 'driver_mtd';
   payrollApproved?: boolean;
   todayIST?: string;
+  /** Date the driver joined (YYYY-MM-DD, IST). Days before it are not counted at all: no LOP, no salary. */
+  joinDateIST?: string | null;
 }): DriverMonthlyPaySummary {
   const {
     driverId,
@@ -394,6 +396,12 @@ export function calculateMonthlyPayFromRows(params: {
   } else if (isCurrentMonth) {
     evaluatedDays = Number(todayIST.slice(8, 10));
   }
+
+  // A driver who joins mid-month is paid only from the day he joined, and earlier days are never LOP.
+  const joinDate = params.joinDateIST && /^\d{4}-\d{2}-\d{2}$/.test(params.joinDateIST) ? params.joinDateIST : null;
+  const daysBeforeJoin = !joinDate || joinDate <= monthStart ? 0 : joinDate > monthEnd ? daysInMonth : Number(joinDate.slice(8, 10)) - 1;
+  const employedDaysInMonth = daysInMonth - daysBeforeJoin;
+  const evaluatedEmployedDays = Math.max(0, evaluatedDays - daysBeforeJoin);
 
   // Index closed duty sessions by shift START date in Asia/Kolkata
   const sessionDateById = new Map<string, string>();
@@ -511,7 +519,7 @@ export function calculateMonthlyPayFromRows(params: {
   let lopDays = 0;
   let totalIncentives = 0;
 
-  for (let d = 1; d <= evaluatedDays; d++) {
+  for (let d = daysBeforeJoin + 1; d <= evaluatedDays; d++) {
     const dateStr = `${month}-${String(d).padStart(2, '0')}`;
     const hasNavy = navyDates.has(dateStr);
     const hasUberSess = uberSessionDates.has(dateStr);
@@ -570,15 +578,17 @@ export function calculateMonthlyPayFromRows(params: {
 
   // Driver MTD view: monthly_salary / days_in_month * days_passed - LOP so far
   // Admin / completed-month view: monthly_salary - (lop_days * lop_per_day)
+  // Salary for the days he was employed this month (full month for a driver who joined earlier)
+  const monthSalaryForEmployment = round2((monthlySalary / daysInMonth) * employedDaysInMonth);
   const salaryBase =
     viewMode === 'driver_mtd' && isCurrentMonth
-      ? round2((monthlySalary / daysInMonth) * evaluatedDays)
-      : round2(monthlySalary);
+      ? round2((monthlySalary / daysInMonth) * evaluatedEmployedDays)
+      : monthSalaryForEmployment;
 
   const salaryEarned = Math.max(0, round2(salaryBase - lopDeduction));
 
   // Monthly bonus (₹1,000): only condition is zero LOP days in the month
-  const bonusEligible = evaluatedDays > 0 && lopDays === 0;
+  const bonusEligible = evaluatedEmployedDays > 0 && lopDays === 0;
   const bonusAmount = bonusEligible ? round2(monthlyBonus) : 0;
 
   const reimbursements = round2(
@@ -620,7 +630,7 @@ export function calculateMonthlyPayFromRows(params: {
   const daysLeftInMonth = isCurrentMonth ? Math.max(0, daysInMonth - evaluatedDays) : 0;
   const avgIncentivePerWorkedDay = daysWorked > 0 ? totalIncentives / daysWorked : 0;
   const projectedMonthTotal = round2(
-    Math.max(0, monthlySalary - lopDeduction) +
+    Math.max(0, monthSalaryForEmployment - lopDeduction) +
       totalIncentives +
       avgIncentivePerWorkedDay * daysLeftInMonth +
       (lopDays === 0 ? monthlyBonus : 0)
@@ -948,6 +958,10 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
     }
   }
 
+  // Join date = when the driver's profile was created (IST)
+  const { data: profRow } = await adminClient.from('profiles').select('created_at').eq('id', driverId).maybeSingle();
+  const joinDateIST = profRow?.created_at ? getDateISTFromTimestamp(profRow.created_at) : null;
+
   const validAdvances =
     !advRes.error && Array.isArray(advRes.data)
       ? advRes.data.filter((a: any) => a.status !== 'void')
@@ -970,5 +984,6 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
     viewMode,
     payrollApproved: payrollMonthRes.data?.status === 'APPROVED' || runApproved,
     todayIST,
+    joinDateIST: joinDateIST,
   });
 }

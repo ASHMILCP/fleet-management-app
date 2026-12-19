@@ -487,13 +487,14 @@ export async function PATCH(req: NextRequest) {
       vehicleId = sessRow?.vehicle_id || null;
     }
     if (!vehicleId) {
+      // The driver's car lives on drivers.vehicle_id (vehicles has no current_driver_id column)
       const { data: assignedVeh } = await adminClient
-        .from('vehicles')
-        .select('id')
-        .eq('current_driver_id', regReq.driver_id)
+        .from('drivers')
+        .select('vehicle_id')
+        .or(`id.eq.${regReq.driver_id},user_id.eq.${regReq.driver_id}`)
         .limit(1)
         .maybeSingle();
-      vehicleId = assignedVeh?.id || null;
+      vehicleId = assignedVeh?.vehicle_id || null;
     }
     if (!vehicleId) {
       const { data: anyVeh } = await adminClient.from('vehicles').select('id').limit(1).maybeSingle();
