@@ -147,6 +147,7 @@ export interface OdometerReportRow {
   petrol_amount: number;
   fuel_amount: number;
   fuel_cost_per_km: number;
+  renter_km?: number; // night rent km in this reading (renter paid fuel, not costed)
   source?: OdometerLogSource;
   entry_source?: EntrySource;
   notes?: string;

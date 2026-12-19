@@ -582,8 +582,6 @@ export async function computeAccountsDashboard(params: {
     driverId,
   });
 
-  const profitPerKm = odometerKm > 0 ? round2(netProfit / odometerKm) : 0;
-  const incomePerKm = odometerKm > 0 ? round2(totalIncome / odometerKm) : 0;
   // Fuel per km: only fuel bought between the first and last odometer reading counts (see lib/fuelEfficiency)
   const periodReadings = (odoLogs as any[]).filter(
     (o) =>
@@ -612,7 +610,12 @@ export async function computeAccountsDashboard(params: {
     periodEnd: bounds.monthEnd,
   });
   const fuelPerKm = fuelWindow.perKm;
-  const serviceActualPerKm = odometerKm > 0 ? round2(actualServiceExpense / odometerKm) : 0;
+  // Night rent: the renter pays, so renter km carry no cost. Every per-km figure uses OUR km only.
+  const rentalKm = fuelWindow.rentalKm;
+  const ourKm = round2(Math.max(0, odometerKm - rentalKm));
+  const profitPerKm = ourKm > 0 ? round2(netProfit / ourKm) : 0;
+  const incomePerKm = ourKm > 0 ? round2(totalIncome / ourKm) : 0;
+  const serviceActualPerKm = ourKm > 0 ? round2(actualServiceExpense / ourKm) : 0;
   const driverCostPerWorkingDay =
     totalWorkingDays > 0 ? round2(payrollExpense / totalWorkingDays) : 0;
 
@@ -961,7 +964,9 @@ export async function computeAccountsDashboard(params: {
       reimbursementExpense,
       netProfit,
       marginPct,
-      odometerKm,
+      odometerKm: ourKm,
+      rentalKm,
+      totalOdometerKm: odometerKm,
       profitPerKm,
     },
     moneyPosition: {

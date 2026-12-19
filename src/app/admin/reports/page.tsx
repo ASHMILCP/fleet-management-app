@@ -644,8 +644,23 @@ export default function AdminReportsPage() {
             ? petrolAmt
             : cngAmt + petrolAmt;
         const dailyKm = Number(o.daily_km || 0);
+        // Night rent km show up in the first reading after the rental; the renter paid for that fuel,
+        // so take them out before working out the fuel cost per km for this row.
+        const prevReadingDate = rawOdometerLogs
+          .filter((x) => x.vehicle_id === o.vehicle_id && x.log_date < o.log_date)
+          .reduce((m, x) => (x.log_date > m ? x.log_date : m), '');
+        const renterKm = rentals
+          .filter(
+            (r) =>
+              r.status === 'approved' &&
+              (!r.vehicle_id || r.vehicle_id === o.vehicle_id) &&
+              r.rental_date < o.log_date &&
+              (!prevReadingDate || r.rental_date >= prevReadingDate)
+          )
+          .reduce((a, r) => a + Number(r.km || 0), 0);
+        const ourDailyKm = Math.max(0, dailyKm - renterKm);
         const costPerKm =
-          dailyKm > 0 && activeFuelAmt > 0 ? parseFloat((activeFuelAmt / dailyKm).toFixed(2)) : 0;
+          ourDailyKm > 0 && activeFuelAmt > 0 ? parseFloat((activeFuelAmt / ourDailyKm).toFixed(2)) : 0;
 
         return {
           id: o.id,
@@ -662,13 +677,14 @@ export default function AdminReportsPage() {
           petrol_amount: parseFloat(petrolAmt.toFixed(2)),
           fuel_amount: parseFloat(activeFuelAmt.toFixed(2)),
           fuel_cost_per_km: costPerKm,
+          renter_km: renterKm,
           source: o.source,
           entry_source: o.entry_source || 'manual',
           notes: o.notes,
           raw: o,
         };
       });
-  }, [rawOdometerLogs, rawFuelLogs, vehicles, drivers, startDate, endDate, selectedDriverId, selectedVehicleId, selectedFuelType]);
+  }, [rawOdometerLogs, rawFuelLogs, vehicles, drivers, startDate, endDate, selectedDriverId, selectedVehicleId, selectedFuelType, rentals]);
 
   const odometerTotalKm = useMemo(
     () => odometerRows.reduce((sum, r) => sum + Number(r.daily_km || 0), 0),
@@ -1557,11 +1573,13 @@ export default function AdminReportsPage() {
           },
           {
             label: 'Distance',
-            value: odoKm > 0 ? `${odoKm.toFixed(0)} km` : '—',
+            value: odoKm > 0 ? `${Math.max(0, odoKm - fuelWindowAll.rentalKm).toFixed(0)} km` : '—',
             note:
               odoKm > 0
-                ? rentTotals.km > 0
-                  ? `From odometer readings · ${rentTotals.km.toFixed(0)} km by renters`
+                ? fuelWindowAll.rentalKm > 0
+                  ? `Our km from odometer · + ${fuelWindowAll.rentalKm.toFixed(0)} km by renters (not costed)`
+                  : rentTotals.km > 0
+                  ? `From odometer readings · ${rentTotals.km.toFixed(0)} renter km counted after the next reading`
                   : 'From odometer readings'
                 : selectedDutyType === 'NAVY' || selectedCompanyId === 'NAVY'
                 ? 'Navy shifts have no odometer readings'
@@ -2635,7 +2653,8 @@ export default function AdminReportsPage() {
                 ₹{odometerAvgCostPerKm.toFixed(2)} <span className="text-xs font-bold text-slate-500">/KM</span>
               </div>
               <span className="text-[11px] text-slate-500">
-                {formatCurrencyINR(fuelWindowSelected.fuelInWindow)} bought between readings &divide; {odometerTotalKm.toFixed(1)} km
+                {formatCurrencyINR(fuelWindowSelected.fuelInWindow)} bought between readings &divide; {fuelWindowSelected.ourKm.toFixed(1)} km
+                {fuelWindowSelected.rentalKm > 0 ? ` (renter km ${fuelWindowSelected.rentalKm.toFixed(0)} not costed)` : ''}
                 {fuelWindowSelected.fuelOutside > 0 ? ` · ${formatCurrencyINR(fuelWindowSelected.fuelOutside)} bought outside readings not counted` : ''}
               </span>
             </div>

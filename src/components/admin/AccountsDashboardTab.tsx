@@ -41,7 +41,8 @@ interface DashboardData {
     reimbursementExpense: number;
     netProfit: number;
     marginPct: number;
-    odometerKm: number;
+    odometerKm: number; // our km (renter km left out)
+    rentalKm?: number; // night rent km, renter paid, not costed
     profitPerKm: number;
   };
   moneyPosition: {
@@ -739,7 +740,8 @@ export const AccountsDashboardTab: React.FC = () => {
                   <span className="text-xs font-semibold text-slate-500"> / km</span>
                 </p>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Based on {top.odometerKm.toLocaleString()} odometer km
+                  Based on {top.odometerKm.toLocaleString()} km we drove
+                  {(top.rentalKm || 0) > 0 ? ` (+ ${top.rentalKm} km by renters, not costed)` : ''}
                 </p>
               </div>
             </div>
@@ -871,7 +873,7 @@ export const AccountsDashboardTab: React.FC = () => {
                     <span className="text-xs font-semibold text-slate-400"> / km</span>
                   </p>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    {top.odometerKm.toLocaleString()} odometer km
+                    {top.odometerKm.toLocaleString()} km we drove
                   </p>
                 </div>
 
