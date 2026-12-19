@@ -267,7 +267,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
   }, [statusData, viewMonth]);
 
   // ---------- Everything else that happened on each day (fuel, service, expense claims, odometer) ----------
-  type DayExtras = { fuel: number; service: number; expensePending: number; expenseApproved: number; km: number; hasReading: boolean };
+  type DayExtras = { fuel: number; service: number; expensePending: number; expenseApproved: number; km: number; hasReading: boolean; kmDays: number };
   const extrasByDate = useMemo(() => {
     const map = new Map<string, DayExtras>();
     const who = !isAdmin ? driverId || '' : statusDriverId;
@@ -275,7 +275,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
     const get = (d: string) => {
       let v = map.get(d);
       if (!v) {
-        v = { fuel: 0, service: 0, expensePending: 0, expenseApproved: 0, km: 0, hasReading: false };
+        v = { fuel: 0, service: 0, expensePending: 0, expenseApproved: 0, km: 0, hasReading: false, kmDays: 1 };
         map.set(d, v);
       }
       return v;
@@ -308,6 +308,14 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
       const v = get(o.log_date);
       v.km += Number(o.daily_km || 0);
       v.hasReading = true;
+      // How many days this reading covers: since the car's previous reading (e.g. 14 Dec → 17 Dec = 3 days)
+      const prevDate = (odoLogs as any[])
+        .filter((x) => x.vehicle_id === o.vehicle_id && x.log_date < o.log_date)
+        .reduce((m: string, x: any) => (x.log_date > m ? x.log_date : m), '');
+      if (prevDate && Number(o.daily_km || 0) > 0) {
+        const span = Math.round((Date.parse(o.log_date) - Date.parse(prevDate)) / 86400000);
+        v.kmDays = Math.max(v.kmDays, span);
+      }
     }
     return map;
   }, [fuelLogs, serviceLogs, expenses, odoLogs, viewMonth, isAdmin, driverId, statusDriverId, drivers]);
@@ -1077,16 +1085,36 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                         {ex?.fuel ? <span title={`Fuel ${rs(ex.fuel)}`}>⛽</span> : null}
                         {ex?.service ? <span title={`Service ${rs(ex.service)}`}>🔧</span> : null}
                         {isAdmin && ex?.expensePending ? <span title={`Expense claim ${rs(ex.expensePending)} waiting`}>💸</span> : null}
-                        {isAdmin && rentByDate.has(dateStr) ? (
-                          <span title={`Night rent ${rs(rentByDate.get(dateStr)!.reduce((a, r) => a + Number(r.amount || 0), 0))}`}>🌙</span>
-                        ) : null}
+                        {isAdmin && rentByDate.has(dateStr) ? (() => {
+                          const rs_ = rentByDate.get(dateStr)!;
+                          const amt = rs_.reduce((a, r) => a + Number(r.amount || 0), 0);
+                          const rkm = rs_.reduce((a, r) => a + Number(r.km || 0), 0);
+                          return (
+                            <span
+                              className="inline-flex items-center gap-0.5 px-1 rounded bg-indigo-50 text-indigo-800 text-[9px] font-bold"
+                              title={`Night rent ${rs(amt)}${rkm ? ` · renter drove ${rkm} km (not costed)` : ''}`}
+                            >
+                              🌙 {rs(amt).replace('.00', '')}
+                              {rkm ? <span className="hidden sm:inline font-mono font-normal"> · {Math.round(rkm)} km</span> : null}
+                            </span>
+                          );
+                        })() : null}
                         {missingEarnings || missingReading ? (
                           <span title={missingEarnings ? 'Uber earnings missing' : 'No odometer reading'}>⚠️</span>
                         ) : null}
-                        {ex?.km ? <span className="hidden sm:inline text-[9px] font-mono text-slate-500">{Math.round(ex.km)} km</span> : null}
+                        {ex?.km ? (
+                          <span
+                            className="hidden sm:inline text-[9px] font-mono text-slate-500"
+                            title={ex.kmDays > 1 ? `Odometer reading covers ${ex.kmDays} days (no readings on the days before)` : 'Km from this day\'s odometer reading'}
+                          >
+                            {Math.round(ex.km)} km{ex.kmDays > 1 ? ` (${ex.kmDays} days)` : ''}
+                          </span>
+                        ) : null}
                       </div>
                     ) : ex?.km ? (
-                      <div className="mt-auto hidden sm:block text-[9px] font-mono text-slate-500">{Math.round(ex.km)} km</div>
+                      <div className="mt-auto hidden sm:block text-[9px] font-mono text-slate-500">
+                        {Math.round(ex.km)} km{ex.kmDays > 1 ? ` (${ex.kmDays} days)` : ''}
+                      </div>
                     ) : null}
                   </button>
                 );
