@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { Vehicle } from '@/types';
 import { FleetStore } from '@/lib/store';
-import { getTodayDateIST } from '@/lib/timezone';
+import { getTodayDateIST, getDateISTFromTimestamp, formatTimeIST, formatDateIST } from '@/lib/timezone';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import type { VehicleRental } from '@/lib/rentals/types';
@@ -36,6 +36,9 @@ export function NightRentDialog({ isOpen, onClose, onSaved, defaultDate, editing
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
+  const [autoNote, setAutoNote] = useState('');
+  // Odometer readings were filled in automatically (cleared when the admin types their own)
+  const [autoFilled, setAutoFilled] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -53,6 +56,8 @@ export function NightRentDialog({ isOpen, onClose, onSaved, defaultDate, editing
       setPayment(editing.payment_method || 'cash');
       setNotes(editing.notes || '');
     } else {
+      setAutoFilled(true); // allow auto-fill for a new entry
+      setAutoNote('');
       setVehicleId(vs[0]?.id || '');
       setDate(defaultDate || today);
       setAmount('');
@@ -64,6 +69,59 @@ export function NightRentDialog({ isOpen, onClose, onSaved, defaultDate, editing
       setNotes('');
     }
   }, [isOpen, editing, defaultDate, today]);
+
+  // Auto-fill the renter's km from the driver's readings:
+  //   given    = the car's last logout reading on the rental date (the daily odometer log for that date)
+  //   returned = the next shift start after that (odometer the driver entered the next morning)
+  useEffect(() => {
+    if (!isOpen || editing || !date || !vehicleId) return;
+    if (!autoFilled && (startOdo !== '' || endOdo !== '')) return; // admin typed their own: leave it
+    let alive = true;
+    (async () => {
+      const [logs, sessions] = await Promise.all([
+        FleetStore.fetchOdometerLogsAsync().catch(() => [] as any[]),
+        FleetStore.fetchDutySessionsAsync().catch(() => [] as any[]),
+      ]);
+      if (!alive) return;
+      const drivers = FleetStore.getDrivers();
+      const nameOf = (id?: string | null) => drivers.find((d) => d.id === id)?.full_name || 'driver';
+      const log = (logs as any[]).find((l) => l.vehicle_id === vehicleId && l.log_date === date && Number(l.closing_odometer) > 0);
+      // Fallback for "given": a shift that ended on the rental date with an end reading
+      const endedThatDay = (sessions as any[])
+        .filter((x) => x.vehicle_id === vehicleId && x.end_time && x.odometer_end && getDateISTFromTimestamp(x.start_time) === date)
+        .sort((a, b) => (a.end_time < b.end_time ? 1 : -1))[0];
+      const given = log ? Number(log.closing_odometer) : endedThatDay ? Number(endedThatDay.odometer_end) : null;
+      const givenWho = log ? nameOf(log.driver_id) : endedThatDay ? nameOf(endedThatDay.driver_id) : '';
+      // "returned": first shift start after the rental date with a start reading
+      const next = (sessions as any[])
+        .filter(
+          (x) =>
+            x.vehicle_id === vehicleId &&
+            x.odometer_start != null &&
+            Number(x.odometer_start) > 0 &&
+            getDateISTFromTimestamp(x.start_time) > date
+        )
+        .sort((a, b) => (a.start_time < b.start_time ? -1 : 1))[0];
+      const returned = next && (given === null || Number(next.odometer_start) >= given) ? Number(next.odometer_start) : null;
+      setStartOdo(given !== null ? String(given) : '');
+      setEndOdo(returned !== null ? String(returned) : '');
+      setAutoFilled(true);
+      const parts: string[] = [];
+      if (given !== null) parts.push(`given = ${givenWho}'s logout reading on ${formatDateIST(date)}`);
+      if (returned !== null && next) parts.push(`returned = ${nameOf(next.driver_id)}'s start reading ${formatDateIST(getDateISTFromTimestamp(next.start_time))} ${formatTimeIST(next.start_time)}`);
+      setAutoNote(
+        parts.length
+          ? `Filled automatically: ${parts.join('; ')}. You can change them.`
+          : given === null
+          ? 'No logout reading saved for this date yet, so enter the odometer yourself.'
+          : ''
+      );
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, editing, date, vehicleId, autoFilled]);
 
   const km =
     startOdo !== '' && endOdo !== '' && Number(endOdo) >= Number(startOdo)
@@ -173,13 +231,14 @@ export function NightRentDialog({ isOpen, onClose, onSaved, defaultDate, editing
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className={label}>Odometer when given</label>
-            <input type="number" inputMode="numeric" value={startOdo} onChange={(e) => setStartOdo(e.target.value)} className={field} />
+            <input type="number" inputMode="numeric" value={startOdo} onChange={(e) => { setStartOdo(e.target.value); setAutoFilled(false); setAutoNote(''); }} className={field} />
           </div>
           <div>
             <label className={label}>Odometer when returned</label>
-            <input type="number" inputMode="numeric" value={endOdo} onChange={(e) => setEndOdo(e.target.value)} className={field} />
+            <input type="number" inputMode="numeric" value={endOdo} onChange={(e) => { setEndOdo(e.target.value); setAutoFilled(false); setAutoNote(''); }} className={field} />
           </div>
         </div>
+        {autoNote && <p className="text-xs font-semibold text-indigo-700 -mt-2">{autoNote}</p>}
         <p className="text-xs text-slate-500 -mt-2">
           {km !== null
             ? `Renter drove ${km} km. These km count for distance and service, but not in our fuel cost per km.`
