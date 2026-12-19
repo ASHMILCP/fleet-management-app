@@ -1828,6 +1828,33 @@ export class FleetStore {
     this.deleteDriverAsync(id);
   }
 
+  /**
+   * Switch a driver on/off and wait until the server has saved it.
+   * (The old fire-and-forget version let the page re-sync before the save landed,
+   * so the badge kept showing the old status until a manual reload.)
+   */
+  static async toggleDriverStatusAsync(id: string): Promise<{ ok: boolean; isActive: boolean; error?: string }> {
+    const drivers = this.getDrivers();
+    const idx = drivers.findIndex((d) => d.id === id);
+    if (idx === -1) return { ok: false, isActive: false, error: 'Driver not found' };
+    const nextActive = !drivers[idx].is_active;
+    try {
+      const res = await fetch('/api/admin/drivers', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, isActive: nextActive }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) return { ok: false, isActive: !nextActive, error: json.error || 'Could not change driver status' };
+    } catch (e: any) {
+      return { ok: false, isActive: !nextActive, error: e?.message || 'Network error' };
+    }
+    const updated = drivers.map((d) => (d.id === id ? { ...d, is_active: nextActive } : d));
+    setItem(STORAGE_KEYS.DRIVERS, updated);
+    FleetStore.markDataChanged();
+    return { ok: true, isActive: nextActive };
+  }
+
   static toggleDriverStatus(id: string): void {
     const drivers = this.getDrivers();
     const idx = drivers.findIndex((d) => d.id === id);

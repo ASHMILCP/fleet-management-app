@@ -50,8 +50,14 @@ export default function AdminDriversPage() {
     setIsModalOpen(true);
   };
 
-  const handleToggleStatus = (id: string) => {
-    FleetStore.toggleDriverStatus(id);
+  const handleToggleStatus = async (id: string) => {
+    const result = await FleetStore.toggleDriverStatusAsync(id);
+    if (!result.ok) {
+      alert(result.error || 'Could not change driver status');
+      return;
+    }
+    // Show the new status straight away, then refresh from the server
+    setDrivers((prev) => prev.map((d) => (d.id === id ? { ...d, is_active: result.isActive } : d)));
     loadData();
   };
 
