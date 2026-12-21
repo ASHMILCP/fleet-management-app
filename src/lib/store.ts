@@ -2282,6 +2282,11 @@ export class FleetStore {
 
           if (error) {
             console.error('Supabase start duty insert error:', error);
+            // A refusal from the database (it answered with an error code) is not "no internet":
+            // queuing it offline would hide the problem and leave the shift only on this phone.
+            if ((error as any).code) {
+              throw new Error(`Could not start duty: the server refused it (${error.message}). Please tell the admin.`);
+            }
             queuedOffline = true;
           } else if (data) {
             newSession.id = data.id;
@@ -2298,7 +2303,11 @@ export class FleetStore {
             }
           }
         } catch (err: any) {
-          if (err?.message?.includes('closing odometer') || err?.message?.includes('cannot be less than previous')) {
+          if (
+            err?.message?.includes('closing odometer') ||
+            err?.message?.includes('cannot be less than previous') ||
+            err?.message?.startsWith('Could not start duty')
+          ) {
             throw err;
           }
           console.error('Supabase startDutyAsync error:', err);
@@ -2624,10 +2633,15 @@ export class FleetStore {
           if (error) {
             const retry = await runUpdate(corePayload);
             if (retry.error) {
+              console.error('Supabase end duty update error:', retry.error);
+              if ((retry.error as any).code) {
+                throw new Error(`Could not end duty: the server refused it (${retry.error.message}). Please tell the admin.`);
+              }
               queuedOffline = true;
             }
           }
-        } catch (err) {
+        } catch (err: any) {
+          if (err?.message?.startsWith('Could not end duty')) throw err;
           console.error('Supabase endDutyAsync error:', err);
           queuedOffline = true;
         }

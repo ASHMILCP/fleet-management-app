@@ -368,7 +368,7 @@ BEGIN
   FROM public.duty_sessions
   WHERE driver_id = p_driver_id
     AND COALESCE(duty_type::text, 'NAVY') = 'NAVY'
-    AND (end_time IS NOT NULL OR status::text = 'COMPLETED')
+    AND end_time IS NOT NULL  -- duty_sessions has no status column (see fix_navy_start_2026_12_21.sql)
     AND (start_time AT TIME ZONE 'Asia/Kolkata')::date = p_day_ist;
 
   IF COALESCE(v_sess_count, 0) = 0 THEN
