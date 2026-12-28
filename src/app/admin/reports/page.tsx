@@ -24,7 +24,19 @@ import { getTodayDateIST, formatDateIST, formatTimeIST, formatDateTimeIST, forma
 import { computeVehicleServiceStatus, DEFAULT_20K_SERVICE_COST } from '@/lib/service';
 import { fuelPerKmWindow } from '@/lib/fuelEfficiency';
 import { NightRentDialog } from '@/components/admin/NightRentDialog';
-import { fetchRentals, RENT_LABEL, sumRentals, VehicleRental } from '@/lib/rentals/types';
+import {
+  fetchRentals,
+  RENT_LABEL,
+  DAILY_RENT_LABEL,
+  PACKAGE_LABEL,
+  RENTAL_LABELS,
+  rentalDays,
+  rentalLabel,
+  rentalTypeOf,
+  renterPaysFuel,
+  sumRentals,
+  VehicleRental,
+} from '@/lib/rentals/types';
 import {
   exportToExcel,
   exportWorkingHoursToExcel,
@@ -195,38 +207,57 @@ export default function AdminReportsPage() {
       const currentVehicles = FleetStore.getVehicles();
       setVehicles(currentVehicles);
       setRentals(periodRentals);
-      // Night rent rows belong to the company, not a driver or a Navy/Uber shift:
-      // shown only when the view is not filtered to one driver, duty type or company.
-      const showRent = selectedDriverId === 'ALL' && selectedDutyType === 'ALL' && selectedCompanyId === 'ALL';
+      // Rentals and packages are company income, not a Navy/Uber shift: shown only when the view is not filtered
+      // to one duty type or company. A package also shows when the view is filtered to the driver who drove it.
+      const noTypeFilter = selectedDutyType === 'ALL' && selectedCompanyId === 'ALL';
       const vehRegById = new Map(currentVehicles.map((v) => [v.id, v.registration_number]));
-      const rentItems: DetailedReportItem[] = showRent
-        ? periodRentals.map((r) => ({
-            id: `rent-${r.id}`,
+      const todayStr = getTodayDateIST();
+      const rentItems: DetailedReportItem[] = !noTypeFilter
+        ? []
+        : periodRentals.flatMap((r) => {
+            const t = rentalTypeOf(r);
+            if (selectedDriverId !== 'ALL' && !(t === 'PACKAGE' && r.driver_id === selectedDriverId)) return [];
+            const drv = t === 'PACKAGE' ? currentDrivers.find((d) => d.id === r.driver_id) : undefined;
+            const days = rentalDays(r, todayStr).filter((d) => (!startDate || d.date >= startDate) && (!endDate || d.date <= endDate));
+            const n = rentalDays(r, todayStr).length;
+            return days.map((d, i) => ({
+            id: t === 'NIGHT' ? `rent-${r.id}` : `rent-${r.id}-${d.date}`,
             vehicle_id: r.vehicle_id || undefined,
             vehicle_reg: (r.vehicle_id && vehRegById.get(r.vehicle_id)) || undefined,
-            trip_date: r.rental_date,
-            driver_name: r.renter_name ? `Renter: ${r.renter_name}` : 'Renter',
+            trip_date: d.date,
+            driver_name:
+              t === 'PACKAGE'
+                ? `${drv?.full_name || 'Driver'}${r.renter_name ? ` · customer ${r.renter_name}` : ''}`
+                : r.renter_name
+                ? `Renter: ${r.renter_name}`
+                : 'Renter',
+            driver_id: t === 'PACKAGE' ? r.driver_id || undefined : undefined,
             driver_phone: r.renter_phone || undefined,
-            company_name: RENT_LABEL,
+            company_name: rentalLabel(t),
             trip_type: 'ONE_SIDE',
             one_side_km: 0,
             multiplier: 1,
             total_km: 0,
             billing_rate_per_km: 0,
-            earnings: Number(r.amount || 0),
+            earnings: d.amount,
             uber_rent_amount: 0,
             fuel_amount: 0,
-            net_profit: Number(r.amount || 0),
-            created_at: r.created_at || `${r.rental_date}T20:00:00+05:30`,
+            net_profit: d.amount,
+            created_at: r.created_at || `${d.date}T20:00:00+05:30`,
             notes: [
-              r.km ? `Renter drove ${r.km} km (renter paid fuel)` : 'Renter paid fuel',
+              t === 'PACKAGE'
+                ? `Package day ${i + 1 + (rentalDays(r, todayStr).findIndex((x) => x.date === d.date) - i)} of ${n} · total ${formatCurrencyINR(Number(r.amount || 0))}`
+                : t === 'DAILY'
+                ? `Daily rent ${formatCurrencyINR(Number(r.daily_rate || 0))}/day${r.end_date ? '' : ' · car still out'}`
+                : '',
+              renterPaysFuel(r) ? (r.km ? `Renter drove ${r.km} km (renter paid fuel)` : 'Renter paid fuel') : 'Our fuel',
               r.payment_method ? `Paid by ${r.payment_method}` : '',
               r.notes || '',
             ]
               .filter(Boolean)
               .join(' · '),
-          }))
-        : [];
+          }));
+          });
       const merged = [...groupDailyUberReportItems(tripData), ...rentItems].sort((a, b) =>
         a.trip_date !== b.trip_date ? (a.trip_date < b.trip_date ? 1 : -1) : String(b.created_at).localeCompare(String(a.created_at))
       );
@@ -285,7 +316,7 @@ export default function AdminReportsPage() {
   }, [filterCriteria]);
 
   const openRentalFor = (item: DetailedReportItem) => {
-    const r = rentals.find((x) => `rent-${x.id}` === item.id) || null;
+    const r = rentals.find((x) => item.id === `rent-${x.id}` || item.id.startsWith(`rent-${x.id}-`)) || null;
     setEditingRental(r);
     setIsRentDialogOpen(true);
   };
@@ -427,9 +458,16 @@ export default function AdminReportsPage() {
       }, 0),
     [reportItems]
   );
-  const rentTotals = useMemo(() => sumRentals(rentals), [rentals]);
+  const rentTotals = useMemo(() => sumRentals(rentals, getTodayDateIST(), startDate, endDate), [rentals, startDate, endDate]);
+  const packageIncomeTotal = useMemo(
+    () => reportItems.filter((i) => i.company_name === PACKAGE_LABEL).reduce((s, i) => s + Number(i.earnings || 0), 0),
+    [reportItems]
+  );
   const rentIncomeTotal = useMemo(
-    () => reportItems.filter((i) => i.company_name === RENT_LABEL).reduce((s, i) => s + Number(i.earnings || 0), 0),
+    () =>
+      reportItems
+        .filter((i) => i.company_name === RENT_LABEL || i.company_name === DAILY_RENT_LABEL)
+        .reduce((s, i) => s + Number(i.earnings || 0), 0),
     [reportItems]
   );
   const totalFuel = useMemo(
@@ -653,6 +691,7 @@ export default function AdminReportsPage() {
           .filter(
             (r) =>
               r.status === 'approved' &&
+              renterPaysFuel(r) &&
               (!r.vehicle_id || r.vehicle_id === o.vehicle_id) &&
               r.rental_date < o.log_date &&
               (!prevReadingDate || r.rental_date >= prevReadingDate)
@@ -716,7 +755,7 @@ export default function AdminReportsPage() {
       : undefined;
     return fuelPerKmWindow({
       rentalKm: rentals
-        .filter((r) => r.status === 'approved' && Number(r.km || 0) > 0 && (selectedVehicleId === 'ALL' || r.vehicle_id === selectedVehicleId))
+        .filter((r) => r.status === 'approved' && renterPaysFuel(r) && Number(r.km || 0) > 0 && (selectedVehicleId === 'ALL' || r.vehicle_id === selectedVehicleId))
         .map((r) => ({ date: r.rental_date, km: Number(r.km || 0) })),
       periodReadings: odometerRows.map((r) => ({ log_date: r.log_date, daily_km: r.daily_km, opening_odometer: r.opening_odometer })),
       previousReadingDate: prev?.log_date || null,
@@ -1164,7 +1203,7 @@ export default function AdminReportsPage() {
                 [
                   ['Uber earnings', () => setIsUberDialogOpen(true)],
                   [
-                    'Night rent',
+                    'Rental / package',
                     () => {
                       setEditingRental(null);
                       setIsRentDialogOpen(true);
@@ -1532,7 +1571,7 @@ export default function AdminReportsPage() {
           : 0;
         const runningCosts = totalFuel + uberRentTotal + periodService;
         const net = periodDriverPay !== null ? totalEarnings - runningCosts - periodDriverPay : null;
-        const otherIncome = totalEarnings - navyRevenueTotal - uberEarningsTotal - rentIncomeTotal;
+        const otherIncome = totalEarnings - navyRevenueTotal - uberEarningsTotal - rentIncomeTotal - packageIncomeTotal;
         const odoKm = selectedDutyType === 'NAVY' || selectedCompanyId === 'NAVY' ? 0 : odometerTotalKm;
         const tiles: Array<{ label: string; value: string; note: string; tone?: string }> = [
           {
@@ -1540,7 +1579,8 @@ export default function AdminReportsPage() {
             value: formatCurrencyINR(totalEarnings),
             note:
               `Navy ${formatCurrencyINR(navyRevenueTotal)} · Uber ${formatCurrencyINR(uberEarningsTotal)}` +
-              (rentIncomeTotal > 0 ? ` · Night rent ${formatCurrencyINR(rentIncomeTotal)}` : '') +
+              (packageIncomeTotal > 0 ? ` · Package ${formatCurrencyINR(packageIncomeTotal)}` : '') +
+              (rentIncomeTotal > 0 ? ` · Rent ${formatCurrencyINR(rentIncomeTotal)}` : '') +
               (otherIncome > 0.5 ? ` · Old trips ${formatCurrencyINR(otherIncome)}` : ''),
           },
           {
@@ -1820,9 +1860,13 @@ export default function AdminReportsPage() {
                           {item.vehicle_reg || <span className="text-slate-400">-</span>}
                         </td>
                         <td className="py-3.5 px-4 text-slate-800 font-medium">
-                          {item.company_name === RENT_LABEL ? (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-indigo-700 text-white text-xs font-bold">
-                              <span>NIGHT RENT</span>
+                          {RENTAL_LABELS.includes(item.company_name) ? (
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-white text-xs font-bold ${
+                                item.company_name === PACKAGE_LABEL ? 'bg-sky-700' : item.company_name === DAILY_RENT_LABEL ? 'bg-teal-700' : 'bg-indigo-700'
+                              }`}
+                            >
+                              <span>{item.company_name.toUpperCase()}</span>
                             </span>
                           ) : item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-blue-700 text-white text-xs font-bold">
@@ -1866,7 +1910,7 @@ export default function AdminReportsPage() {
                           )}
                         </td>
                         <td className="py-3.5 px-4">
-                          {item.company_name === RENT_LABEL ? (
+                          {RENTAL_LABELS.includes(item.company_name) ? (
                             <Badge variant="purple" size="sm">
                               COMPANY INCOME
                             </Badge>
@@ -2043,9 +2087,13 @@ export default function AdminReportsPage() {
                           <div className="text-[11px] text-slate-400 font-mono">{item.driver_phone}</div>
                         )}
                       </div>
-                      {item.company_name === RENT_LABEL ? (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-indigo-700 text-white text-xs font-bold">
-                              <span>NIGHT RENT</span>
+                      {RENTAL_LABELS.includes(item.company_name) ? (
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-white text-xs font-bold ${
+                                item.company_name === PACKAGE_LABEL ? 'bg-sky-700' : item.company_name === DAILY_RENT_LABEL ? 'bg-teal-700' : 'bg-indigo-700'
+                              }`}
+                            >
+                              <span>{item.company_name.toUpperCase()}</span>
                             </span>
                           ) : item.duty_type === 'NAVY' || item.id.startsWith('navy-') ? (
                         <Badge variant="info" size="sm">
@@ -2076,7 +2124,7 @@ export default function AdminReportsPage() {
 
                     <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-200/60">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        {item.company_name === RENT_LABEL ? (
+                        {RENTAL_LABELS.includes(item.company_name) ? (
                             <Badge variant="purple" size="sm">
                               COMPANY INCOME
                             </Badge>

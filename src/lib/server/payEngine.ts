@@ -5,6 +5,7 @@ import {
   getTodayDateIST,
 } from '@/lib/timezone';
 export { enumerateDatesInclusive };
+import { rentalDays, VehicleRental } from '@/lib/rentals/types';
 
 export interface UberDaySlab {
   from: number;
@@ -51,7 +52,11 @@ export interface DriverAdvance {
   created_at?: string;
 }
 
-export type PayDayType = 'NAVY' | 'UBER' | 'PAID_LEAVE' | 'LOP' | 'TODAY';
+/**
+ * PACKAGE  – the driver drove a trip package (company income): a worked day, no Uber/Navy incentive
+ * OFF_PAID – the driver's car was rented out by the day: he is off but paid (not LOP, no leave used)
+ */
+export type PayDayType = 'NAVY' | 'UBER' | 'PACKAGE' | 'OFF_PAID' | 'PAID_LEAVE' | 'LOP' | 'TODAY';
 
 export interface MonthlyPayDayRow {
   date: string;
@@ -71,6 +76,8 @@ export interface MonthlyPayTotals {
   paid_leave_days: number;
   lop_days: number;
   leave_days: number;
+  package_days?: number;
+  off_paid_days?: number; // car rented out: off, paid
   paid_leaves_allowed: number;
   paid_leaves_remaining: number;
   lop_per_day: number;
@@ -361,6 +368,10 @@ export function calculateMonthlyPayFromRows(params: {
   todayIST?: string;
   /** Date the driver joined (YYYY-MM-DD, IST). Days before it are not counted at all: no LOP, no salary. */
   joinDateIST?: string | null;
+  /** Days this driver drove a trip package (worked days). */
+  packageDates?: string[];
+  /** Days this driver's car was rented out by the day (off, paid). */
+  carRentedDates?: string[];
 }): DriverMonthlyPaySummary {
   const {
     driverId,
@@ -517,7 +528,11 @@ export function calculateMonthlyPayFromRows(params: {
   let daysWorked = 0;
   let paidLeaveDays = 0;
   let lopDays = 0;
+  let packageDays = 0;
+  let offPaidDays = 0;
   let totalIncentives = 0;
+  const packageDateSet = new Set(params.packageDates || []);
+  const carRentedDateSet = new Set(params.carRentedDates || []);
 
   for (let d = daysBeforeJoin + 1; d <= evaluatedDays; d++) {
     const dateStr = `${month}-${String(d).padStart(2, '0')}`;
@@ -535,6 +550,13 @@ export function calculateMonthlyPayFromRows(params: {
     } else if (hasUberSess || uberAmt > 0) {
       dayType = 'UBER';
       daysWorked += 1;
+    } else if (packageDateSet.has(dateStr)) {
+      dayType = 'PACKAGE';
+      daysWorked += 1;
+      packageDays += 1;
+    } else if (carRentedDateSet.has(dateStr) && !override) {
+      dayType = 'OFF_PAID';
+      offPaidDays += 1;
     } else if (dateStr === todayIST && !override && !hasApprovedLeave) {
       dayType = 'TODAY';
     } else if (override?.leave_type === 'paid') {
@@ -694,6 +716,8 @@ export function calculateMonthlyPayFromRows(params: {
       paid_leave_days: paidLeaveDays,
       lop_days: lopDays,
       leave_days: paidLeaveDays + lopDays,
+      package_days: packageDays,
+      off_paid_days: offPaidDays,
       paid_leaves_allowed: paidLeavesAllowed,
       paid_leaves_remaining: Math.max(0, paidLeavesAllowed - paidLeaveDays),
       lop_per_day: lopPerDay,
@@ -962,6 +986,35 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
   const { data: profRow } = await adminClient.from('profiles').select('created_at').eq('id', driverId).maybeSingle();
   const joinDateIST = profRow?.created_at ? getDateISTFromTimestamp(profRow.created_at) : null;
 
+  // Rentals that change this driver's days:
+  //   PACKAGE he drove -> worked days;  DAILY rent of his car -> off but paid
+  const packageDates: string[] = [];
+  const carRentedDates: string[] = [];
+  try {
+    const { data: drvRow } = await adminClient
+      .from('drivers')
+      .select('vehicle_id')
+      .or(`id.eq.${driverId},user_id.eq.${driverId}`)
+      .limit(1)
+      .maybeSingle();
+    const myVehicle = drvRow?.vehicle_id || null;
+    const { data: rentRows, error: rentErr } = await adminClient
+      .from('vehicle_rentals')
+      .select('*')
+      .eq('status', 'approved')
+      .in('rental_type', ['PACKAGE', 'DAILY'])
+      .lte('rental_date', monthEnd);
+    if (!rentErr && Array.isArray(rentRows)) {
+      for (const r of rentRows as VehicleRental[]) {
+        const days = rentalDays(r, todayIST || getTodayDateIST()).map((d) => d.date).filter((d) => d >= monthStart && d <= monthEnd);
+        if (r.rental_type === 'PACKAGE' && r.driver_id === driverId) packageDates.push(...days);
+        if (r.rental_type === 'DAILY' && myVehicle && r.vehicle_id === myVehicle) carRentedDates.push(...days);
+      }
+    }
+  } catch {
+    // rentals table not set up yet: no effect on pay
+  }
+
   const validAdvances =
     !advRes.error && Array.isArray(advRes.data)
       ? advRes.data.filter((a: any) => a.status !== 'void')
@@ -985,5 +1038,7 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
     payrollApproved: payrollMonthRes.data?.status === 'APPROVED' || runApproved,
     todayIST,
     joinDateIST: joinDateIST,
+    packageDates,
+    carRentedDates,
   });
 }

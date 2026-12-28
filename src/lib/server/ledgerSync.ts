@@ -1,5 +1,6 @@
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getDateISTFromTimestamp } from '@/lib/timezone';
+import { rentalDays, VehicleRental } from '@/lib/rentals/types';
 
 export type LedgerSourceTable =
   | 'fuel_expenses'
@@ -448,28 +449,51 @@ export async function syncDriverExpenseToLedger(expenseId: string) {
 
 
 /**
- * Night rent (vehicle rented to another driver) -> company income in the ledger.
- * Category "Vehicle Rent" (income). Money goes to Cash / UPI / Bank by how the renter paid.
- * Void or deleted rentals are voided in the ledger.
+ * Rentals -> company income in the ledger.
+ *   NIGHT   : one row (source_id = rental id), category "Vehicle Rent"
+ *   DAILY   : one row per rented day (source_id = rental id + "_" + date), category "Vehicle Rent"
+ *   PACKAGE : one row per package day (total split evenly), category "Package Trip"
+ * Money goes to Cash / UPI / Bank by how it was paid. Void or deleted rentals, and days that
+ * are no longer covered (e.g. a daily rent returned earlier), are voided.
  */
 export async function syncRentalToLedger(rentalId: string) {
   const admin = createAdminClient();
   const { data: r, error } = await admin.from('vehicle_rentals').select('*').eq('id', rentalId).maybeSingle();
   if (error) return;
+
+  // All ledger rows this rental has (single-row NIGHT form and per-day form)
+  const { data: existingRows } = await admin
+    .from('account_transactions')
+    .select('id, source_id, status')
+    .eq('source_table', 'vehicle_rentals')
+    .like('source_id', `${rentalId}%`);
+  const existing = new Map<string, { id: string; status: string }>(
+    ((existingRows || []) as any[]).map((x) => [x.source_id, { id: x.id, status: x.status }])
+  );
+
+  const voidAll = async (reason: string) => {
+    for (const [, row] of existing) {
+      if (row.status !== 'void') {
+        await admin
+          .from('account_transactions')
+          .update({ status: 'void', void_reason: reason, updated_at: new Date().toISOString() })
+          .eq('id', row.id);
+      }
+    }
+  };
+
   if (!r || r.status !== 'approved') {
-    await voidLedgerBySource({
-      sourceTable: 'vehicle_rentals',
-      sourceId: rentalId,
-      reason: !r ? 'Night rent deleted' : `Night rent status: ${r.status}`,
-    });
+    await voidAll(!r ? 'Rental deleted' : `Rental status: ${r.status}`);
     return;
   }
 
-  let catId = await getCategoryId('Vehicle Rent', 'income');
+  const type = (r.rental_type || 'NIGHT') as 'NIGHT' | 'PACKAGE' | 'DAILY';
+  const catName = type === 'PACKAGE' ? 'Package Trip' : 'Vehicle Rent';
+  let catId = await getCategoryId(catName, 'income');
   if (!catId) {
     const { data: created } = await admin
       .from('account_categories')
-      .insert({ name: 'Vehicle Rent', kind: 'income', group: 'Vehicle Rental', is_system: true })
+      .insert({ name: catName, kind: 'income', group: 'Vehicle Rental', is_system: true })
       .select('id')
       .single();
     catId = created?.id || null;
@@ -480,34 +504,49 @@ export async function syncRentalToLedger(rentalId: string) {
   const accType = method === 'upi' ? 'upi' : method === 'bank' ? 'bank' : 'cash';
   const toAccId = (await resolveMoneyAccountId(accType)) || (await resolveMoneyAccountId('cash'));
   const who = [r.renter_name, r.renter_phone].filter(Boolean).join(', ');
+  const label = type === 'PACKAGE' ? 'Package trip' : type === 'DAILY' ? 'Daily rent' : 'Night rent';
 
-  const row = {
-    txn_date: r.rental_date,
-    kind: 'income',
-    category_id: catId,
-    amount: Number(Number(r.amount || 0).toFixed(2)),
-    to_account_id: toAccId,
-    vehicle_id: r.vehicle_id || null,
-    driver_id: null,
-    payment_method: accType === 'upi' ? 'UPI' : accType === 'bank' ? 'Bank' : 'Cash',
-    status: 'posted',
-    void_reason: null,
-    source_table: 'vehicle_rentals',
-    source_id: r.id,
-    notes: `Night rent${who ? ` – ${who}` : ''}${r.km ? ` · ${r.km} km` : ''}${r.notes ? ` · ${r.notes}` : ''}`,
-    updated_at: new Date().toISOString(),
-  };
-  // The (source_table, source_id) unique index is partial, which PostgREST upsert can't target,
-  // so update the existing ledger row if there is one, else insert.
-  const { data: existing } = await admin
-    .from('account_transactions')
-    .select('id')
-    .eq('source_table', 'vehicle_rentals')
-    .eq('source_id', r.id)
-    .limit(1)
-    .maybeSingle();
-  const res = existing?.id
-    ? await admin.from('account_transactions').update(row).eq('id', existing.id)
-    : await admin.from('account_transactions').insert(row);
-  if (res.error) console.warn('syncRentalToLedger:', res.error.message);
+  const days = rentalDays(r as VehicleRental, getDateISTFromTimestamp(new Date().toISOString()));
+  const wanted = new Map<string, { date: string; amount: number }>();
+  if (type === 'NIGHT') {
+    wanted.set(r.id, { date: r.rental_date, amount: Number(r.amount || 0) });
+  } else {
+    for (const d of days) wanted.set(`${r.id}_${d.date}`, d);
+  }
+
+  for (const [sourceId, d] of wanted) {
+    const row = {
+      txn_date: d.date,
+      kind: 'income',
+      category_id: catId,
+      amount: Number(d.amount.toFixed(2)),
+      to_account_id: toAccId,
+      vehicle_id: r.vehicle_id || null,
+      driver_id: type === 'PACKAGE' ? r.driver_id || null : null,
+      payment_method: accType === 'upi' ? 'UPI' : accType === 'bank' ? 'Bank' : 'Cash',
+      status: 'posted',
+      void_reason: null,
+      source_table: 'vehicle_rentals',
+      source_id: sourceId,
+      notes: `${label}${who ? ` – ${who}` : ''}${type !== 'NIGHT' ? ` · ${d.date}` : ''}${r.km ? ` · ${r.km} km` : ''}${r.notes ? ` · ${r.notes}` : ''}`,
+      updated_at: new Date().toISOString(),
+    };
+    // The (source_table, source_id) unique index is partial, which PostgREST upsert can't target,
+    // so update the existing ledger row if there is one, else insert.
+    const ex = existing.get(sourceId);
+    const res = ex
+      ? await admin.from('account_transactions').update(row).eq('id', ex.id)
+      : await admin.from('account_transactions').insert(row);
+    if (res.error) console.warn('syncRentalToLedger:', res.error.message);
+  }
+
+  // Days no longer covered (type changed, dates shortened, car returned early) -> void
+  for (const [sourceId, row] of existing) {
+    if (!wanted.has(sourceId) && row.status !== 'void') {
+      await admin
+        .from('account_transactions')
+        .update({ status: 'void', void_reason: 'Rental day no longer covered', updated_at: new Date().toISOString() })
+        .eq('id', row.id);
+    }
+  }
 }

@@ -1,4 +1,5 @@
 import { fuelPerKmWindow } from '@/lib/fuelEfficiency';
+import { renterPaysFuel, VehicleRental } from '@/lib/rentals/types';
 import { normProfile, normVehicle } from '@/lib/server/rowNormalize';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getDateISTFromTimestamp, getTodayDateIST } from '@/lib/timezone';
@@ -380,12 +381,15 @@ export async function computeAccountsDashboard(params: {
   // Night rent km (renter pays fuel): left out of our fuel cost per km
   const rentalsRes = await admin
     .from('vehicle_rentals')
-    .select('vehicle_id, rental_date, km, status')
+    .select('vehicle_id, rental_date, km, status, rental_type, fuel_paid_by')
     .eq('status', 'approved')
     .gte('rental_date', bounds.monthStart)
     .lte('rental_date', bounds.monthEnd);
+  // Only rentals where the renter paid the fuel (night / daily rent); a package runs on our fuel, so its km stay costed
   const monthRentals: Array<{ vehicle_id: string | null; rental_date: string; km: number | null }> =
-    !rentalsRes.error && Array.isArray(rentalsRes.data) ? (rentalsRes.data as any[]) : [];
+    !rentalsRes.error && Array.isArray(rentalsRes.data)
+      ? (rentalsRes.data as any[]).filter((r) => renterPaysFuel(r as VehicleRental))
+      : [];
 
   if (isMissingRelation(catRes.error) || isMissingRelation(allTxnRes.error)) {
     return {
@@ -490,6 +494,7 @@ export async function computeAccountsDashboard(params: {
   let uberIncome = 0;
   let otherIncome = 0;
   let rentIncome = 0;
+  let packageIncome = 0;
 
   const expenseCatTotals = new Map<
     string,
@@ -534,6 +539,8 @@ export async function computeAccountsDashboard(params: {
         uberIncome = round2(uberIncome + amt);
       } else if (catName === 'Vehicle Rent') {
         rentIncome = round2(rentIncome + amt);
+      } else if (catName === 'Package Trip') {
+        packageIncome = round2(packageIncome + amt);
       } else {
         otherIncome = round2(otherIncome + amt);
       }
@@ -934,7 +941,7 @@ export async function computeAccountsDashboard(params: {
     })
   );
 
-  const shareTotal = round2(navyIncome + uberIncome + otherIncome + rentIncome);
+  const shareTotal = round2(navyIncome + uberIncome + otherIncome + rentIncome + packageIncome);
 
   return {
     tableMissing: false,
@@ -1011,11 +1018,13 @@ export async function computeAccountsDashboard(params: {
         uber: uberIncome,
         other: otherIncome,
         rent: rentIncome,
+        package: packageIncome,
         total: shareTotal,
         navyPct: shareTotal > 0 ? round2((navyIncome / shareTotal) * 100) : 0,
         uberPct: shareTotal > 0 ? round2((uberIncome / shareTotal) * 100) : 0,
         otherPct: shareTotal > 0 ? round2((otherIncome / shareTotal) * 100) : 0,
         rentPct: shareTotal > 0 ? round2((rentIncome / shareTotal) * 100) : 0,
+        packagePct: shareTotal > 0 ? round2((packageIncome / shareTotal) * 100) : 0,
       },
     },
     contextHelpers: {

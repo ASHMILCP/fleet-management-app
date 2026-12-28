@@ -184,7 +184,7 @@ export default function DriverMyEarningsPage() {
       : 0;
   const recentWorkedDays = [...summary.days]
     .reverse()
-    .filter((d) => (d.day_type === 'NAVY' || d.day_type === 'UBER') && d.date !== today.date);
+    .filter((d) => (d.day_type === 'NAVY' || d.day_type === 'UBER' || d.day_type === 'PACKAGE') && d.date !== today.date);
   const pendingLeaves = (summary.leave_requests || []).filter((l) => l.status === 'pending');
 
   // =========================================================================
@@ -577,7 +577,9 @@ export default function DriverMyEarningsPage() {
                     )}
                   </div>
                   <p className="text-xs text-[#475569]">
-                    {day.day_type === 'NAVY'
+                    {day.day_type === 'PACKAGE'
+                      ? L('Package trip', 'പാക്കേജ് ട്രിപ്പ്')
+                      : day.day_type === 'NAVY'
                       ? day.uber_earnings > 0
                         ? `${L('Navy + evening Uber', 'നേവി + വൈകുന്നേരം Uber')} · ${formatINRWhole(day.uber_earnings)}`
                         : L('Navy duty', 'നേവി ഡ്യൂട്ടി')

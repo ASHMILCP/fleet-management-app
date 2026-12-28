@@ -118,6 +118,8 @@ interface DashboardData {
       otherPct: number;
       rent?: number;
       rentPct?: number;
+      package?: number;
+      packagePct?: number;
     };
   };
 }
@@ -445,8 +447,11 @@ function IncomeShareDonut({
   const segments = [
     { label: 'Navy Duty', value: share.navy, pct: share.navyPct, color: '#2563eb', bg: 'bg-blue-600' },
     { label: 'Uber Earnings', value: share.uber, pct: share.uberPct, color: '#10b981', bg: 'bg-emerald-500' },
+    ...((share.package || 0) > 0
+      ? [{ label: 'Package trips', value: share.package || 0, pct: share.packagePct || 0, color: '#0ea5e9', bg: 'bg-sky-500' }]
+      : []),
     ...((share.rent || 0) > 0
-      ? [{ label: 'Night rent', value: share.rent || 0, pct: share.rentPct || 0, color: '#6366f1', bg: 'bg-indigo-500' }]
+      ? [{ label: 'Vehicle rent', value: share.rent || 0, pct: share.rentPct || 0, color: '#6366f1', bg: 'bg-indigo-500' }]
       : []),
     ...(share.other > 0
       ? [{ label: 'Other Income', value: share.other, pct: share.otherPct, color: '#f59e0b', bg: 'bg-amber-500' }]
@@ -681,7 +686,8 @@ export const AccountsDashboardTab: React.FC = () => {
                 <p className="text-[11px] text-slate-500 mt-1">
                   Navy {formatCurrencyINR(charts.incomeShare.navy)} · Uber{' '}
                   {formatCurrencyINR(charts.incomeShare.uber)}
-                  {(charts.incomeShare.rent || 0) > 0 ? ` · Night rent ${formatCurrencyINR(charts.incomeShare.rent || 0)}` : ''}
+                  {(charts.incomeShare.package || 0) > 0 ? ` · Package ${formatCurrencyINR(charts.incomeShare.package || 0)}` : ''}
+                  {(charts.incomeShare.rent || 0) > 0 ? ` · Rent ${formatCurrencyINR(charts.incomeShare.rent || 0)}` : ''}
                 </p>
               </div>
 

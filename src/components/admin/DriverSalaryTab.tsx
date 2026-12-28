@@ -580,7 +580,7 @@ export const DriverSalaryTab: React.FC = () => {
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge
                             variant={
-                              d.day_type === 'NAVY'
+                              d.day_type === 'NAVY' || d.day_type === 'PACKAGE'
                                 ? 'info'
                                 : d.day_type === 'UBER'
                                 ? 'success'
@@ -592,7 +592,7 @@ export const DriverSalaryTab: React.FC = () => {
                             }
                             size="sm"
                           >
-                            {d.day_type === 'PAID_LEAVE' ? 'PAID LEAVE' : d.day_type}
+                            {d.day_type === 'PAID_LEAVE' ? 'PAID LEAVE' : d.day_type === 'OFF_PAID' ? 'OFF · CAR RENTED (PAID)' : d.day_type}
                           </Badge>
                           {d.override_reason && (
                             <span className="text-[10px] text-slate-500 italic">

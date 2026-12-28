@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { ApplyLeaveDialog } from '@/components/driver/ApplyLeaveDialog';
 import { NightRentDialog } from '@/components/admin/NightRentDialog';
-import { fetchRentals, VehicleRental } from '@/lib/rentals/types';
+import { fetchRentals, VehicleRental, rentalDays, rentalTypeOf, sumRentals, RentalType } from '@/lib/rentals/types';
 import { RegulariseDayDialog } from '@/components/driver/RegulariseDayDialog';
 import { createClient } from '@/lib/supabase/client';
 import {
@@ -152,7 +152,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
 
   // ---------- Whole-day status (Navy / Uber / leave / LOP / pending) from the pay engine ----------
   type DayInfo = {
-    type: 'NAVY' | 'UBER' | 'PAID_LEAVE' | 'LOP' | 'TODAY' | null;
+    type: 'NAVY' | 'UBER' | 'PACKAGE' | 'OFF_PAID' | 'PAID_LEAVE' | 'LOP' | 'TODAY' | null;
     uber: number;
     incentive: number;
     leaveApproved: boolean;
@@ -604,15 +604,25 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
       alive = false;
     };
   }, [isAdmin, viewMonth, rentTick]);
+  // Every day a rental covers (night rent = 1 day; package / daily rent = each day), with that day's income
+  type RentDay = { rental: VehicleRental; type: RentalType; amount: number };
   const rentByDate = useMemo(() => {
-    const m = new Map<string, VehicleRental[]>();
+    const m = new Map<string, RentDay[]>();
     for (const r of rentals) {
       if (r.status !== 'approved') continue;
-      m.set(r.rental_date, [...(m.get(r.rental_date) || []), r]);
+      for (const d of rentalDays(r, todayIST)) {
+        if (d.date.slice(0, 7) !== viewMonth) continue;
+        m.set(d.date, [...(m.get(d.date) || []), { rental: r, type: rentalTypeOf(r), amount: d.amount }]);
+      }
     }
     return m;
-  }, [rentals]);
-  const monthRentTotal = useMemo(() => rentals.filter((r) => r.status === 'approved').reduce((a, r) => a + Number(r.amount || 0), 0), [rentals]);
+  }, [rentals, viewMonth, todayIST]);
+  const monthRent = useMemo(() => {
+    const [y, mo] = viewMonth.split('-').map(Number);
+    const last = new Date(y, mo, 0).getDate();
+    return sumRentals(rentals, todayIST, `${viewMonth}-01`, `${viewMonth}-${String(last).padStart(2, '0')}`);
+  }, [rentals, viewMonth, todayIST]);
+  const monthRentTotal = monthRent.amount;
 
   const isLockedDate = (d: string | null) => Boolean(d && lockedMonths.has(d.slice(0, 7)));
 
@@ -859,6 +869,8 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
             const days = statusData?.days || [];
             const navyDays = days.filter((d: any) => d.day_type === 'NAVY').length;
             const uberDays = days.filter((d: any) => d.day_type === 'UBER').length;
+            const packageDays = days.filter((d: any) => d.day_type === 'PACKAGE').length;
+            const offPaidDays = days.filter((d: any) => d.day_type === 'OFF_PAID').length;
             const leaveDays = days.filter((d: any) => d.day_type === 'PAID_LEAVE').length;
             const lopDays = days.filter((d: any) => d.day_type === 'LOP').length;
             const uberIncome = days.reduce((acc: number, d: any) => acc + Number(d.uber_earnings || 0), 0);
@@ -892,14 +904,17 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
               <div className={`grid grid-cols-2 ${isAdmin ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3`}>
                 <Tile
                   label="Worked days"
-                  value={navyDays + uberDays}
-                  note={`Navy ${navyDays} · Uber ${uberDays}`}
+                  value={navyDays + uberDays + packageDays}
+                  note={`Navy ${navyDays} · Uber ${uberDays}${packageDays ? ` · Package ${packageDays}` : ''}`}
                   tone="bg-blue-50/70 border-blue-200"
                 />
                 <Tile
                   label="Leave / LOP"
                   value={`${leaveDays} / ${lopDays}`}
-                  note={lopDays > 0 ? `₹${(lopDays * Number(totals.lop_per_day || 500)).toLocaleString('en-IN')} cut for LOP` : 'No LOP'}
+                  note={
+                    (lopDays > 0 ? `₹${(lopDays * Number(totals.lop_per_day || 500)).toLocaleString('en-IN')} cut for LOP` : 'No LOP') +
+                    (offPaidDays ? ` · ${offPaidDays} day${offPaidDays > 1 ? 's' : ''} off (car rented, paid)` : '')
+                  }
                   tone={lopDays > 0 ? 'bg-rose-50/70 border-rose-200' : 'bg-white border-slate-200'}
                 />
                 {isAdmin && (
@@ -907,8 +922,8 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                     label="Income"
                     value={formatCurrencyINR(monthSummary.totalRevenue + uberIncome + monthRentTotal).replace('.00', '')}
                     note={`Navy ${formatCurrencyINR(monthSummary.totalRevenue).replace('.00', '')} · Uber ${formatCurrencyINR(uberIncome).replace('.00', '')}${
-                      monthRentTotal > 0 ? ` · Night rent ${formatCurrencyINR(monthRentTotal).replace('.00', '')}` : ''
-                    }`}
+                      monthRent.package > 0 ? ` · Package ${formatCurrencyINR(monthRent.package).replace('.00', '')}` : ''
+                    }${monthRent.rent > 0 ? ` · Rent ${formatCurrencyINR(monthRent.rent).replace('.00', '')}` : ''}`}
                     tone="bg-emerald-50/70 border-emerald-200"
                   />
                 )}
@@ -955,6 +970,8 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
             <span>🔧 Service</span>
             {isAdmin && <span>💸 Expense claim</span>}
             {isAdmin && <span>🌙 Night rent</span>}
+            {isAdmin && <span>🧳 Package</span>}
+            {isAdmin && <span>🚗 Rented out</span>}
             <span>⚠️ Something missing</span>
             <span className="text-[11px] text-slate-400 sm:ml-auto">
               {isAdmin ? 'Tap a day to see everything and make changes' : 'Tap a day to apply leave or regularise'}
@@ -1025,6 +1042,10 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                         ? 'bg-blue-50/40'
                         : isUberDay
                         ? 'bg-emerald-50/50'
+                        : info?.type === 'PACKAGE'
+                        ? 'bg-sky-50/70'
+                        : info?.type === 'OFF_PAID'
+                        ? 'bg-slate-50'
                         : info?.type === 'LOP'
                         ? 'bg-rose-50/60'
                         : isLeave
@@ -1050,6 +1071,12 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                       <div className="px-1.5 py-0.5 rounded-md bg-emerald-500 text-white text-[10px] font-bold flex items-center justify-between gap-1 truncate">
                         <span>UBER</span>
                         <span className="font-mono hidden sm:inline">{info ? rs(info.uber) : ''}</span>
+                      </div>
+                    ) : info?.type === 'PACKAGE' ? (
+                      <div className="px-1.5 py-0.5 rounded-md bg-sky-600 text-white text-[10px] font-bold">PACKAGE</div>
+                    ) : info?.type === 'OFF_PAID' ? (
+                      <div className="px-1.5 py-0.5 rounded-md bg-slate-500 text-white text-[10px] font-bold truncate" title="Car rented out: off, paid (not LOP)">
+                        OFF · CAR RENTED
                       </div>
                     ) : info?.type === 'LOP' ? (
                       <div className="px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[10px] font-bold">LOP</div>
@@ -1085,20 +1112,27 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                         {ex?.fuel ? <span title={`Fuel ${rs(ex.fuel)}`}>⛽</span> : null}
                         {ex?.service ? <span title={`Service ${rs(ex.service)}`}>🔧</span> : null}
                         {isAdmin && ex?.expensePending ? <span title={`Expense claim ${rs(ex.expensePending)} waiting`}>💸</span> : null}
-                        {isAdmin && rentByDate.has(dateStr) ? (() => {
-                          const rs_ = rentByDate.get(dateStr)!;
-                          const amt = rs_.reduce((a, r) => a + Number(r.amount || 0), 0);
-                          const rkm = rs_.reduce((a, r) => a + Number(r.km || 0), 0);
-                          return (
-                            <span
-                              className="inline-flex items-center gap-0.5 px-1 rounded bg-indigo-50 text-indigo-800 text-[9px] font-bold"
-                              title={`Night rent ${rs(amt)}${rkm ? ` · renter drove ${rkm} km (not costed)` : ''}`}
-                            >
-                              🌙 {rs(amt).replace('.00', '')}
-                              {rkm ? <span className="hidden sm:inline font-mono font-normal"> · {Math.round(rkm)} km</span> : null}
-                            </span>
-                          );
-                        })() : null}
+                        {isAdmin && rentByDate.has(dateStr)
+                          ? rentByDate.get(dateStr)!.map((rd) => {
+                              const icon = rd.type === 'PACKAGE' ? '🧳' : rd.type === 'DAILY' ? '🚗' : '🌙';
+                              const name = rd.type === 'PACKAGE' ? 'Package' : rd.type === 'DAILY' ? 'Rented out' : 'Night rent';
+                              const tone =
+                                rd.type === 'PACKAGE' ? 'bg-sky-50 text-sky-800' : rd.type === 'DAILY' ? 'bg-teal-50 text-teal-800' : 'bg-indigo-50 text-indigo-800';
+                              const rkm = rd.type === 'NIGHT' ? Number(rd.rental.km || 0) : 0;
+                              return (
+                                <span
+                                  key={`${rd.rental.id}-${dateStr}`}
+                                  className={`inline-flex items-center gap-0.5 px-1 rounded text-[9px] font-bold ${tone}`}
+                                  title={`${name} ${rs(rd.amount)}${rd.rental.renter_name ? ` · ${rd.rental.renter_name}` : ''}${
+                                    rkm ? ` · renter drove ${rkm} km (not costed)` : ''
+                                  }`}
+                                >
+                                  {icon} {rs(rd.amount)}
+                                  {rkm ? <span className="hidden sm:inline font-mono font-normal"> · {Math.round(rkm)} km</span> : null}
+                                </span>
+                              );
+                            })
+                          : null}
                         {missingEarnings || missingReading ? (
                           <span title={missingEarnings ? 'Uber earnings missing' : 'No odometer reading'}>⚠️</span>
                         ) : null}
@@ -1145,13 +1179,17 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
           {isAdmin && activeDate && (() => {
             const info = statusDriverId ? dayInfoByDate.get(activeDate) : undefined;
             const isPastOrToday = activeDate <= todayIST;
-            const worked = info?.type === 'NAVY' || info?.type === 'UBER';
+            const worked = info?.type === 'NAVY' || info?.type === 'UBER' || info?.type === 'PACKAGE' || info?.type === 'OFF_PAID';
             const statusText = !statusDriverId
               ? 'Pick a driver at the top to see this day'
               : info?.type === 'NAVY'
               ? `Navy day${info.uber > 0 ? ` · evening Uber ${formatCurrencyINR(info.uber)}` : ''}`
               : info?.type === 'UBER'
               ? `Uber day · ${info.uber > 0 ? formatCurrencyINR(info.uber) : 'earnings missing'}`
+              : info?.type === 'PACKAGE'
+              ? 'Package trip · worked day'
+              : info?.type === 'OFF_PAID'
+              ? 'Off · car rented out (paid, not LOP)'
               : info?.type === 'PAID_LEAVE' || info?.leaveApproved
               ? 'Paid leave'
               : info?.type === 'LOP'
@@ -1166,6 +1204,10 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                 ? 'bg-blue-50 border-blue-200 text-blue-900'
                 : info?.type === 'UBER'
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : info?.type === 'PACKAGE'
+                ? 'bg-sky-50 border-sky-200 text-sky-900'
+                : info?.type === 'OFF_PAID'
+                ? 'bg-slate-50 border-slate-300 text-slate-800'
                 : info?.type === 'LOP'
                 ? 'bg-rose-50 border-rose-200 text-rose-900'
                 : info?.type === 'PAID_LEAVE' || info?.leaveApproved
@@ -1184,10 +1226,10 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                   )}
                 </div>
 
-                {/* Night rent on this day (company income, not driver pay) */}
+                {/* Rentals on this day: night rent, package, daily rent (company income, not driver pay) */}
                 <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-indigo-900">🌙 Night rent</span>
+                    <span className="text-sm font-bold text-indigo-900">🚗 Rentals &amp; packages</span>
                     {activeDate <= todayIST && !isLockedDate(activeDate) && (
                       <Button
                         type="button"
@@ -1203,25 +1245,38 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                     )}
                   </div>
                   {(rentByDate.get(activeDate) || []).length === 0 ? (
-                    <p className="text-xs text-indigo-800/80">Car not rented out this night.</p>
+                    <p className="text-xs text-indigo-800/80">No rental or package on this day.</p>
                   ) : (
-                    (rentByDate.get(activeDate) || []).map((r) => (
-                      <button
-                        key={r.id}
-                        type="button"
-                        onClick={() => {
-                          setEditingRental(r);
-                          setRentDialogOpen(true);
-                        }}
-                        className="w-full text-left flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-indigo-100 hover:border-indigo-300"
-                      >
-                        <span className="text-xs font-semibold text-slate-700">
-                          {r.renter_name || 'Renter'}
-                          {r.km ? ` · ${r.km} km` : ''}
-                        </span>
-                        <span className="text-sm font-extrabold text-indigo-900">{formatCurrencyINR(Number(r.amount || 0))}</span>
-                      </button>
-                    ))
+                    (rentByDate.get(activeDate) || []).map((rd) => {
+                      const r = rd.rental;
+                      const kind = rd.type === 'PACKAGE' ? '🧳 Package' : rd.type === 'DAILY' ? '🚗 Daily rent' : '🌙 Night rent';
+                      const range =
+                        rd.type === 'NIGHT'
+                          ? ''
+                          : ` · ${formatDateIST(r.rental_date)} → ${r.end_date ? formatDateIST(r.end_date) : 'still out'}`;
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => {
+                            setEditingRental(r);
+                            setRentDialogOpen(true);
+                          }}
+                          className="w-full text-left flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-indigo-100 hover:border-indigo-300"
+                        >
+                          <span className="text-xs font-semibold text-slate-700">
+                            {kind}
+                            {r.renter_name ? ` · ${r.renter_name}` : ''}
+                            {range}
+                            {rd.type === 'NIGHT' && r.km ? ` · ${r.km} km` : ''}
+                          </span>
+                          <span className="text-sm font-extrabold text-indigo-900 whitespace-nowrap">
+                            {formatCurrencyINR(rd.amount)}
+                            {rd.type !== 'NIGHT' && <span className="block text-[10px] font-semibold text-slate-500 text-right">this day</span>}
+                          </span>
+                        </button>
+                      );
+                    })
                   )}
                 </div>
 
@@ -1577,6 +1632,10 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
             ? 'Navy duty day'
             : info?.type === 'UBER'
             ? `Uber day · ${formatCurrencyINR(info.uber)}`
+            : info?.type === 'PACKAGE'
+            ? 'Package trip (worked day)'
+            : info?.type === 'OFF_PAID'
+            ? 'Off: car rented out. You are paid for this day.'
             : info?.type === 'PAID_LEAVE' || info?.leaveApproved
             ? 'Leave (approved)'
             : info?.type === 'LOP'
@@ -1584,7 +1643,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
             : driverDayDate === todayIST
             ? 'Today'
             : 'Upcoming day';
-        const worked = info?.type === 'NAVY' || info?.type === 'UBER';
+        const worked = info?.type === 'NAVY' || info?.type === 'UBER' || info?.type === 'PACKAGE' || info?.type === 'OFF_PAID';
         return (
           <Modal isOpen onClose={() => setDriverDayDate(null)} title={formatDateIST(driverDayDate)} subtitle={statusText}>
             <div className="space-y-3">
