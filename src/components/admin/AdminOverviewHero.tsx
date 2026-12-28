@@ -47,6 +47,9 @@ export const AdminOverviewHero: React.FC<Props> = (p) => {
   const load = async () => {
     setLoading(true);
     const get = (url: string) => fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    // A daily rent that is still running earns a new day every day. Loading the rentals brings its total
+    // and its ledger days up to date, so the income below (from the ledger) includes today's rent.
+    await get(`/api/admin/rentals?from=${month}-01&to=${today}`);
     const [d, a, r] = await Promise.all([
       get(`/api/admin/accounts/dashboard?month=${month}`),
       get(`/api/admin/accounts/automation?navyMonth=${month}`),
