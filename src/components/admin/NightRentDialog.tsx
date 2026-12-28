@@ -119,6 +119,7 @@ export function NightRentDialog({ isOpen, onClose, onSaved, defaultDate, default
   const changeType = (t: RentalType) => {
     setType(t);
     setFuelPaidBy(t === 'PACKAGE' ? 'company' : 'renter');
+    if (!editing) setPayment(t === 'PACKAGE' ? 'bank' : 'cash');
     if (!editing) {
       setAutoFilled(true);
       setStartOdo('');
