@@ -368,6 +368,8 @@ export function calculateMonthlyPayFromRows(params: {
   todayIST?: string;
   /** Date the driver joined (YYYY-MM-DD, IST). Days before it are not counted at all: no LOP, no salary. */
   joinDateIST?: string | null;
+  /** Last working day of a driver who left. Days after it are not counted at all: no LOP, no salary. */
+  lastWorkingDayIST?: string | null;
   /** Days this driver drove a trip package (worked days). */
   packageDates?: string[];
   /** Days this driver's car was rented out by the day (off, paid). */
@@ -411,8 +413,12 @@ export function calculateMonthlyPayFromRows(params: {
   // A driver who joins mid-month is paid only from the day he joined, and earlier days are never LOP.
   const joinDate = params.joinDateIST && /^\d{4}-\d{2}-\d{2}$/.test(params.joinDateIST) ? params.joinDateIST : null;
   const daysBeforeJoin = !joinDate || joinDate <= monthStart ? 0 : joinDate > monthEnd ? daysInMonth : Number(joinDate.slice(8, 10)) - 1;
-  const employedDaysInMonth = daysInMonth - daysBeforeJoin;
-  const evaluatedEmployedDays = Math.max(0, evaluatedDays - daysBeforeJoin);
+  // A driver who left is paid only up to his last working day; later days are not counted.
+  const lastDay =
+    params.lastWorkingDayIST && /^\d{4}-\d{2}-\d{2}$/.test(params.lastWorkingDayIST) ? params.lastWorkingDayIST : null;
+  const lastCountedDayNum = !lastDay || lastDay >= monthEnd ? daysInMonth : lastDay < monthStart ? 0 : Number(lastDay.slice(8, 10));
+  const employedDaysInMonth = Math.max(0, lastCountedDayNum - daysBeforeJoin);
+  const evaluatedEmployedDays = Math.max(0, Math.min(evaluatedDays, lastCountedDayNum) - daysBeforeJoin);
 
   // Index closed duty sessions by shift START date in Asia/Kolkata
   const sessionDateById = new Map<string, string>();
@@ -534,7 +540,7 @@ export function calculateMonthlyPayFromRows(params: {
   const packageDateSet = new Set(params.packageDates || []);
   const carRentedDateSet = new Set(params.carRentedDates || []);
 
-  for (let d = daysBeforeJoin + 1; d <= evaluatedDays; d++) {
+  for (let d = daysBeforeJoin + 1; d <= Math.min(evaluatedDays, lastCountedDayNum); d++) {
     const dateStr = `${month}-${String(d).padStart(2, '0')}`;
     const hasNavy = navyDates.has(dateStr);
     const hasUberSess = uberSessionDates.has(dateStr);
@@ -649,7 +655,7 @@ export function calculateMonthlyPayFromRows(params: {
   // plus the average incentive per worked day for each day still left this month (if he works them all),
   // plus the bonus only if it is still possible (no LOP yet).
   // (The old formula spread salary over worked days only, which over-counted pay after LOP days.)
-  const daysLeftInMonth = isCurrentMonth ? Math.max(0, daysInMonth - evaluatedDays) : 0;
+  const daysLeftInMonth = isCurrentMonth ? Math.max(0, lastCountedDayNum - evaluatedDays) : 0;
   const avgIncentivePerWorkedDay = daysWorked > 0 ? totalIncentives / daysWorked : 0;
   const projectedMonthTotal = round2(
     Math.max(0, monthSalaryForEmployment - lopDeduction) +
@@ -990,6 +996,7 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
   //   PACKAGE he drove -> worked days;  DAILY rent of his car -> off but paid
   const packageDates: string[] = [];
   const carRentedDates: string[] = [];
+  let lastWorkingDayIST: string | null = null;
   try {
     const { data: drvRow } = await adminClient
       .from('drivers')
@@ -998,6 +1005,13 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
       .limit(1)
       .maybeSingle();
     const myVehicle = drvRow?.vehicle_id || null;
+    const { data: lastRow, error: lastErr } = await adminClient
+      .from('drivers')
+      .select('last_working_day')
+      .or(`id.eq.${driverId},user_id.eq.${driverId}`)
+      .limit(1)
+      .maybeSingle();
+    if (!lastErr && lastRow?.last_working_day) lastWorkingDayIST = String(lastRow.last_working_day);
     const { data: rentRows, error: rentErr } = await adminClient
       .from('vehicle_rentals')
       .select('*')
@@ -1040,5 +1054,6 @@ export async function fetchAndComputeDriverMonthlyPay(params: {
     joinDateIST: joinDateIST,
     packageDates,
     carRentedDates,
+    lastWorkingDayIST,
   });
 }

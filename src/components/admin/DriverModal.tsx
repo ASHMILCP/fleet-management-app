@@ -29,6 +29,9 @@ export const DriverModal: React.FC<DriverModalProps> = ({
   const [assignedVehicleId, setAssignedVehicleId] = useState('');
   const [isActive, setIsActive] = useState(true);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  // Last working day of a driver who left (pay is counted only up to this day)
+  const [lastWorkingDay, setLastWorkingDay] = useState('');
+  const [initialLastWorkingDay, setInitialLastWorkingDay] = useState('');
 
   useEffect(() => {
     if (isOpen) {
@@ -42,6 +45,16 @@ export const DriverModal: React.FC<DriverModalProps> = ({
         setLicenseNumber(driver.license_number || '');
         setAssignedVehicleId(driver.assigned_vehicle_id || '');
         setIsActive(driver.is_active);
+        setLastWorkingDay('');
+        setInitialLastWorkingDay('');
+        fetch(`/api/admin/drivers/last-day?driver_id=${encodeURIComponent(driver.id)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((j) => {
+            const v = j?.last_working_day || '';
+            setLastWorkingDay(v);
+            setInitialLastWorkingDay(v);
+          })
+          .catch(() => null);
       } else {
         setFullName('');
         setUsername('');
@@ -93,7 +106,18 @@ export const DriverModal: React.FC<DriverModalProps> = ({
         throw new Error(data.error || 'Failed to save driver account');
       }
 
+      if (driver && lastWorkingDay !== initialLastWorkingDay) {
+        const r2 = await fetch('/api/admin/drivers/last-day', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ driver_id: driver.id, last_working_day: lastWorkingDay || null }),
+        });
+        const j2 = await r2.json().catch(() => ({}));
+        if (!r2.ok) throw new Error(j2.error || 'Could not save the last working day');
+      }
+
       await FleetStore.syncWithSupabase();
+      FleetStore.markDataChanged();
       onSave();
       onClose();
     } catch (err: any) {
@@ -218,6 +242,30 @@ export const DriverModal: React.FC<DriverModalProps> = ({
             ))}
           </select>
         </div>
+
+        {driver && (
+          <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider">
+              Last working day (if the driver left)
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="date"
+                value={lastWorkingDay}
+                onChange={(e) => setLastWorkingDay(e.target.value)}
+                className="flex-1 px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 font-semibold text-sm"
+              />
+              {lastWorkingDay && (
+                <Button type="button" variant="outline" onClick={() => setLastWorkingDay('')}>
+                  Clear
+                </Button>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Pay counts only up to this day. Later days are not counted at all: no salary and no LOP.
+            </p>
+          </div>
+        )}
 
         <div className="flex items-center gap-3 pt-2">
           <input
