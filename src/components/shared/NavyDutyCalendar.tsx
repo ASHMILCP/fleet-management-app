@@ -108,6 +108,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
   const [rentals, setRentals] = useState<VehicleRental[]>([]);
   const [rentDialogOpen, setRentDialogOpen] = useState(false);
   const [editingRental, setEditingRental] = useState<VehicleRental | null>(null);
+  const [rentDefaultType, setRentDefaultType] = useState<RentalType | undefined>(undefined);
   const [rentTick, setRentTick] = useState(0);
 
   const loadCalendarData = useCallback(async () => {
@@ -1237,6 +1238,7 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                         variant="outline"
                         onClick={() => {
                           setEditingRental(null);
+                          setRentDefaultType(undefined);
                           setRentDialogOpen(true);
                         }}
                       >
@@ -1331,6 +1333,29 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
                     >
                       {info?.type === 'NAVY' ? 'Add another Navy shift' : 'Mark a Navy shift'}
                     </button>
+
+                    {isAdmin && activeDate && activeDate <= todayIST && !isLockedDate(activeDate) && (
+                      <div className="grid grid-cols-3 gap-2">
+                        {([
+                          ['NIGHT', '🌙 Night rent'],
+                          ['PACKAGE', '🧳 Package'],
+                          ['DAILY', '🚗 Daily rent'],
+                        ] as [RentalType, string][]).map(([t, label]) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => {
+                              setEditingRental(null);
+                              setRentDefaultType(t);
+                              setRentDialogOpen(true);
+                            }}
+                            className="h-11 rounded-xl border-2 border-indigo-200 bg-indigo-50 text-indigo-900 text-xs sm:text-sm font-bold hover:bg-indigo-100"
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
                     {isPastOrToday && info?.type !== 'NAVY' && (
                       <div className="flex gap-2">
@@ -1717,9 +1742,11 @@ export const NavyDutyCalendar: React.FC<NavyDutyCalendarProps> = ({
           isOpen={rentDialogOpen}
           editing={editingRental}
           defaultDate={activeDate || undefined}
+          defaultType={rentDefaultType}
           onClose={() => {
             setRentDialogOpen(false);
             setEditingRental(null);
+            setRentDefaultType(undefined);
           }}
           onSaved={() => setRentTick((t) => t + 1)}
         />
